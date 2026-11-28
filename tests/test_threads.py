@@ -252,3 +252,6 @@ class AllRecordsOrderingAndMetricsTests(AppTestCase):
         self.assertIn("#2E7D32", html)
         self.assertIn("#F9A825", html)
         self.assertIn("#9E9E9E", html)
+        self.assertIn("background:#FFF6E0", html)
+        self.assertIn("background:#EAF6EC", html)
+        self.assertIn("background:#F2F2F2", html)

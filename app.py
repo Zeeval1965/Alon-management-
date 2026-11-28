@@ -184,6 +184,7 @@ ITEM_TYPE_SEED = ["הערה", "אי-דיוק", "בקשה למפרט", "נושא 
 CLOSED_STATUSES = ("בוצע", "בוטלה", "החלטה")
 INFO_STATUSES = ("לידיעה",)
 LED_DONE, LED_OPEN, LED_MUTED = "#2E7D32", "#F9A825", "#9E9E9E"
+LED_TINT = {LED_DONE: "#EAF6EC", LED_OPEN: "#FFF6E0", LED_MUTED: "#F2F2F2"}  # soft background per status block
 
 
 def led_color(status):
@@ -2296,6 +2297,7 @@ def site_search(site_id):
                 "history": matched,
                 "mentions": mentions,
                 "dot": led_color(t["status"]),
+                "tint": LED_TINT[led_color(t["status"])],
                 "link": url_for("site_search", site_id=s["id"], kind="משימות", q=t["public_no"] or ""),
             })
         task_groups.sort(key=lambda g: (g["last"] or dt.date.min, g["no"]), reverse=True)
@@ -2387,7 +2389,7 @@ def site_search(site_id):
 <p class="note"><span style="color:#2E7D32">●</span> בוצע &nbsp; <span style="color:#F9A825">●</span> פתוחה &nbsp; <span style="color:#9E9E9E">●</span> לידיעה / בוטלה</p>
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
 {% for g in task_groups %}
-<div style="border:0.5px solid var(--border);border-radius:12px;padding:10px 14px;margin:12px 0">
+<div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
 <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no }}</b> · {{ hl(g.text, terms) }}</div>
 <div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
 <div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
