@@ -183,6 +183,16 @@ SEVERITY_SEED = ["קריטי", "גבוה", "בינוני", "נמוך"]
 ITEM_TYPE_SEED = ["הערה", "אי-דיוק", "בקשה למפרט", "נושא חזית", "חניית יועץ", "ליקוי ביצוע", "פריט פתוח"]
 CLOSED_STATUSES = ("בוצע", "בוטלה", "החלטה")
 INFO_STATUSES = ("לידיעה",)
+LED_DONE, LED_OPEN, LED_MUTED = "#2E7D32", "#F9A825", "#9E9E9E"
+
+
+def led_color(status):
+    """Visual status dot: green = בוצע, gray = לידיעה/בוטלה, amber = still open."""
+    if status == "בוצע":
+        return LED_DONE
+    if status in ("לידיעה", "בוטלה"):
+        return LED_MUTED
+    return LED_OPEN
 
 
 def meeting_day(rows):
@@ -2235,6 +2245,7 @@ def site_search(site_id):
     # All record types: tasks, decisions, and every protocol row (drafts and rows that never became tasks).
     everything = []
     task_groups, dec_rows, draft_rows, loose_rows = [], [], [], []
+    mention_total = done_n = open_n = 0
     if kind == "הכל" and terms:
         first_dates = {}
         for tid, dates_list in _task_dates(site_id).items():
@@ -2269,7 +2280,8 @@ def site_search(site_id):
         for t in tasks:
             matched = [e for e in occ_all.get(t["id"], [])
                        if search_engine.matches(terms, search_engine.haystack([e["topic"], e["text"]], words), words)]
-            matched.sort(key=lambda e: (e["date"] or dt.date.max))
+            matched.sort(key=lambda e: (e["date"] or dt.date.min), reverse=True)
+            mentions = len(matched)
             if not matched:
                 matched = [{"date": None, "topic": t["topic"] or "", "text": t["text"] or ""}]
             days = [e["date"] for e in matched if e["date"]]
@@ -2282,13 +2294,18 @@ def site_search(site_id):
                 "last": max(days) if days else None,
                 "status_txt": " → ".join(status_log.get(t["id"], [])),
                 "history": matched,
+                "mentions": mentions,
+                "dot": led_color(t["status"]),
                 "link": url_for("site_search", site_id=s["id"], kind="משימות", q=t["public_no"] or ""),
             })
-        task_groups.sort(key=lambda g: (g["first"] or dt.date.max, g["no"]))
+        task_groups.sort(key=lambda g: (g["last"] or dt.date.min, g["no"]), reverse=True)
         occ_texts = {e["text"].strip() for lst in occ_all.values() for e in lst}
         dec_rows = [e for e in everything if e["type"] == "החלטה"]
         draft_rows = [e for e in everything if e["type"].endswith("(טיוטה)")]
         loose_rows = [e for e in everything if e["type"] == "שורת פרוטוקול" and e["text"].strip() not in occ_texts]
+        mention_total = sum(g["mentions"] for g in task_groups) + len(draft_rows) + len(loose_rows)
+        done_n = sum(1 for g in task_groups if g["dot"] == LED_DONE)
+        open_n = sum(1 for g in task_groups if g["dot"] == LED_OPEN)
 
     sort = request.args.get("sort", "")
     direction = "desc" if request.args.get("dir") == "desc" else "asc"
@@ -2358,10 +2375,16 @@ def site_search(site_id):
 {% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
 {% if kind == 'הכל' and terms %}
+<div class="kpi-row" style="display:flex;gap:10px;flex-wrap:wrap;margin:10px 0">
+<div style="border:0.5px solid var(--border);border-radius:10px;padding:8px 12px"><b>{{ mention_total }}</b> אזכורים של המילה</div>
+<div style="border:0.5px solid var(--border);border-radius:10px;padding:8px 12px"><b>{{ done_n }}</b> מתוך {{ task_groups|length }} משימות הושלמו (בוצע)</div>
+<div style="border:0.5px solid var(--border);border-radius:10px;padding:8px 12px"><b>{{ open_n }}</b> משימות פתוחות</div>
+</div>
+<p class="note"><span style="color:#2E7D32">●</span> בוצע &nbsp; <span style="color:#F9A825">●</span> פתוחה &nbsp; <span style="color:#9E9E9E">●</span> לידיעה / בוטלה</p>
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
 {% for g in task_groups %}
 <div style="border:0.5px solid var(--border);border-radius:12px;padding:10px 14px;margin:12px 0">
-<div><b>{{ g.no }}</b> · {{ hl(g.text, terms) }}</div>
+<div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no }}</b> · {{ hl(g.text, terms) }}</div>
 <div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
 <div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
@@ -2414,7 +2437,7 @@ def site_search(site_id):
 """, q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
-        loose_rows=loose_rows, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
+        loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
         task_heads=task_heads, dec_heads=dec_heads, sclass=STATUS_CLASS, status_options=task_status_names())
 
 

@@ -94,23 +94,33 @@ def merge_groups(threads, read=None):
     return out
 
 
-def keyword_thread(tasks, keyword, read=None, latest=None, history=None, words=None):
-    """The main thread for a keyword: every task whose topic or text matches the search rule (every term,
-    approved word pairs applied), in date order, whoever is responsible and whatever the topic says.
-    history maps a task id to the (topic, text) it was recorded with in each published protocol.
+def keyword_thread(tasks, keyword, read=None, latest=None, words=None, occurrences=None):
+    """The main thread for a keyword, one row per protocol entry that matches the search rule (every term,
+    approved word pairs applied), in date order. occurrences maps a task id to (protocol date, topic, text)
+    as each published protocol recorded it. A task with no matching protocol entry is shown once, with its
+    current wording. Each row carries the task's latest status and responsible person.
     Returns None when no keyword is given."""
     read = read or _raw
-    history = history or {}
+    occurrences = occurrences or {}
     terms = search_engine.search_terms(keyword)
     if not terms:
         return None
     rows = []
     for t in tasks:
         topic, text = read(t)
-        parts = [topic, text]
-        for old_topic, old_text in history.get(t["id"], []):
-            parts += [old_topic, old_text]
-        if search_engine.matches(terms, search_engine.haystack(parts, words), words):
-            rows.append(_row(t, latest))
-    rows.sort(key=lambda r: (r["first"] or dt.date.max, r["task"].get("public_no") or ""))
-    return {"name": keyword.strip(), "rows": rows, "count": len(rows)}
+        trail = sorted({d for d in (parse_date(x) for x, _, _ in occurrences.get(t["id"], [])) if d})
+        hits = [(parse_date(d), otopic, otext) for d, otopic, otext in occurrences.get(t["id"], [])
+                if search_engine.matches(terms, search_engine.haystack([otopic, otext], words), words)]
+        if not hits and search_engine.matches(terms, search_engine.haystack([topic, text], words), words):
+            hits = [(None, topic, text)]
+        for date, _, body in hits:
+            rows.append({
+                "task": t,
+                "date": date,
+                "text": body,
+                "split": task_hygiene.split_numbered(body),
+                "trail": trail,
+                "in_latest": bool(latest and date == latest),
+            })
+    rows.sort(key=lambda r: (r["date"] or dt.date.max, r["task"].get("public_no") or ""))
+    return {"name": keyword.strip(), "rows": rows, "count": len({r["task"]["id"] for r in rows})}
