@@ -235,7 +235,7 @@ class AllRecordsOrderingAndMetricsTests(AppTestCase):
             d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'O2', '', 'סקילייט חדש', 'בטיפול')")
             d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'O3', '', 'סקילייט לידיעה', 'לידיעה')")
             ids = {r["public_no"]: r["id"] for r in d.execute("SELECT id, public_no FROM tasks WHERE site_id=1").fetchall()}
-            for day, tid in (("01.02.26", ids["O1"]), ("15.06.26", ids["O2"]), ("20.03.26", ids["O3"])):
+            for day, tid in (("30.07.26", ids["O1"]), ("15.06.26", ids["O2"]), ("20.03.26", ids["O3"])):
                 cur = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status, meeting_date) "
                                 "VALUES (1,'שבועית','p.pdf','[]','published',?)", (day,))
                 d.execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target) "
@@ -243,7 +243,9 @@ class AllRecordsOrderingAndMetricsTests(AppTestCase):
             d.commit()
         html = self.login("sup@test").get("/sites/1/search?q=סקילייט&kind=הכל").get_data(as_text=True)
         self.assertLess(html.index("</mark> חדש"), html.index("</mark> לידיעה"))
+        # Open first, then gray, then done (green) even though the done task is the newest.
         self.assertLess(html.index("</mark> לידיעה"), html.index("</mark> ישן"))
+        self.assertLess(html.index("</mark> חדש"), html.index("</mark> ישן"))
         self.assertIn(">3</b><span>אזכורים של המילה", html)
         self.assertIn(">1</b><span>מתוך 3 משימות הושלמו", html)
         self.assertIn(">1</b><span>משימות פתוחות", html)

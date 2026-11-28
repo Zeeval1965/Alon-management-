@@ -2299,6 +2299,9 @@ def site_search(site_id):
                 "link": url_for("site_search", site_id=s["id"], kind="משימות", q=t["public_no"] or ""),
             })
         task_groups.sort(key=lambda g: (g["last"] or dt.date.min, g["no"]), reverse=True)
+        # Open tasks first, then the gray (info/cancelled), then done; newest first inside each block (stable sort).
+        block = {LED_OPEN: 0, LED_MUTED: 1, LED_DONE: 2}
+        task_groups.sort(key=lambda g: block.get(g["dot"], 0))
         occ_texts = {e["text"].strip() for lst in occ_all.values() for e in lst}
         dec_rows = [e for e in everything if e["type"] == "החלטה"]
         draft_rows = [e for e in everything if e["type"].endswith("(טיוטה)")]
