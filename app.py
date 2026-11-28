@@ -2382,13 +2382,13 @@ def site_search(site_id):
 {% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
 {% if kind == 'הכל' and terms %}
-<div class="kpis">
-<div class="kpi" style="border-top:4px solid #7A8699"><b style="color:#5B6676">{{ mention_total }}</b><span>אזכורים של המילה</span></div>
-<div class="kpi" style="border-top:4px solid #2E7D32"><b style="color:#2E7D32">{{ done_n }}</b><span>מתוך {{ task_groups|length }} משימות הושלמו (בוצע)</span>
-<div style="height:8px;background:#E9ECEF;border-radius:4px;overflow:hidden;margin-top:8px"><div style="height:100%;width:{{ (done_n * 100 // task_groups|length) if task_groups else 0 }}%;background:#2E7D32"></div></div></div>
-<div class="kpi{% if open_n %} warn{% endif %}" style="border-top:4px solid #F9A825"><b style="color:#B26A00">{{ open_n }}</b><span>משימות פתוחות</span></div>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
+<div style="background:linear-gradient(135deg,#4A5568,#7B8BA5);color:#fff;border-radius:16px;padding:16px 18px;box-shadow:0 6px 16px rgba(74,85,104,.35)"><div style="font-size:14px;opacity:.9">🔁 אזכורים</div><b style="display:block;font-size:52px;line-height:1.1">{{ mention_total }}</b><span style="font-size:15px">אזכורים של המילה</span></div>
+<div style="background:linear-gradient(135deg,#1B5E20,#43A047);color:#fff;border-radius:16px;padding:16px 18px;box-shadow:0 6px 16px rgba(46,125,50,.35)"><div style="font-size:14px;opacity:.9">✅ הושלמו · #2E7D32</div><b style="display:block;font-size:52px;line-height:1.1">{{ done_n }}</b><span style="font-size:15px">מתוך {{ task_groups|length }} משימות הושלמו (בוצע)</span>
+<div style="height:12px;background:rgba(255,255,255,.35);border-radius:6px;overflow:hidden;margin-top:10px"><div style="height:100%;width:{{ (done_n * 100 // task_groups|length) if task_groups else 0 }}%;background:#FFFFFF;border-radius:6px"></div></div></div>
+<div style="background:linear-gradient(135deg,#F9A825,#FF7043);color:#fff;border-radius:16px;padding:16px 18px;box-shadow:0 6px 16px rgba(249,168,37,.4)"><div style="font-size:14px;opacity:.9">🔥 פתוחות · #F9A825</div><b style="display:block;font-size:52px;line-height:1.1">{{ open_n }}</b><span style="font-size:15px">משימות פתוחות</span></div>
 </div>
-<p class="note"><span style="color:#2E7D32">●</span> בוצע &nbsp; <span style="color:#F9A825">●</span> פתוחה &nbsp; <span style="color:#9E9E9E">●</span> לידיעה / בוטלה</p>
+<p class="note" style="font-size:15px"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#2E7D32;vertical-align:middle"></span> בוצע &nbsp; <span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#F9A825;vertical-align:middle"></span> פתוחה &nbsp; <span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#9E9E9E;vertical-align:middle"></span> לידיעה / בוטלה</p>
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
 {% for g in task_groups %}
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
