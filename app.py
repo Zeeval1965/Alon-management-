@@ -829,7 +829,31 @@ def site_schedule(site_id):
         abort(400)
     db().execute("UPDATE sites SET digest_time=?, weekly_day=? WHERE id=?", (t, d, site_id))
     db().commit()
-    return redirect(url_for("site_view", site_id=site_id))
+    return redirect(url_for("site_manage", site_id=site_id))
+
+
+@app.route("/sites/<int:site_id>/manage")
+def site_manage(site_id):
+    """Site administration: guest link, daily and weekly digest settings, and the construction schedule."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    body = """
+<h3>ניהול אתר</h3>
+{% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
+<form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
+שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
+יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+<button>שמירה</button></form>
+<h3>לוח זמנים לבנייה</h3>
+<p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
+{% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
+<p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
+"""
+    return page("ניהול אתר - " + s["name"], body, s=s, is_admin=bool(me and me["is_admin"]), weekdays=WEEKDAYS,
+                land_txt=_dmy(s["land_date"]), delivery_txt=_dmy(s["delivery_date"]),
+                months_strip=construction_months_strip(s["land_date"], s["months_total"]),
+                month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
+                end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע")
 
 
 def digest_slots(site):
@@ -1346,7 +1370,7 @@ ROLE_WRITE = {
 
 # endpoint -> section it belongs to; endpoints not listed are administrator-only
 SECTION_OF = {
-    "site_view": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
+    "site_view": "tasks", "site_manage": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
@@ -3037,6 +3061,7 @@ main{flex:1;min-width:0}
 
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
+    ("אתר", "ניהול אתר", "site_manage", "tasks"),
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
     ("משימות", "חוטי נושא", "topic_threads_view", "tasks"),
     ("משימות", "ללא שיוך ותיקונים", "site_warnings", "tasks"),
@@ -3945,13 +3970,6 @@ def site_view(site_id):
 <input type="hidden" name="kind" value="הכל">
 <button style="width:100%;margin-top:10px;font-size:18px;padding:12px;border-radius:8px">חיפוש</button>
 </form>
-{% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
-<form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
-שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
-יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
-<button>שמירה</button></form>
-<p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
-{% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
 <p><a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · <a href="{{ url_for('continuity_view', site_id=s['id']) }}" style="background:#c62828;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700">הרץ בדיקת המשכיות</a></p>
 <h3>תוכניות האתר ({{ plan_rows|length }}) · <a href="{{ url_for('plans_view', site_id=s['id']) }}">רשימה והיסטוריית גרסאות</a></h3>
 {% if plan_rows %}<table class="cards"><tr><th>תחום</th><th>תוכנית</th><th>מהדורה</th><th>הועלה</th><th>מי</th><th>קובץ</th></tr>
@@ -4819,7 +4837,7 @@ def site_guest_link(site_id):
     link = url_for("guest_enter", token=token, _external=True)
     return page("קישור גישה לשעה", """<p>הקישור פעיל עד {{ expires }} בלבד, לצפייה בלבד ללא סיסמה.</p>
 <p><input value="{{ link }}" readonly style="width:100%" onclick="this.select()"></p>
-<p><a href="{{ url_for('site_view', site_id=site_id) }}">חזרה לאתר</a></p>""", expires=expires.replace("T", " "), link=link, site_id=site_id)
+<p><a href="{{ url_for('site_manage', site_id=site_id) }}">חזרה לניהול האתר</a></p>""", expires=expires.replace("T", " "), link=link, site_id=site_id)
 
 
 @app.route("/guest/<token>")

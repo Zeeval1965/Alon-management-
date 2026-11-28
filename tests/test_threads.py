@@ -274,7 +274,7 @@ class DashboardSearchBoxTests(AppTestCase):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
         self.assertIn('name="kind" value="הכל"', html)
         self.assertIn("חיפוש בכל הרשומות של האתר", html)
-        self.assertLess(html.index("חיפוש בכל הרשומות של האתר"), html.index("עלייה לקרקע"))
+        self.assertLess(html.index("חיפוש בכל הרשומות של האתר"), html.index("הרץ בדיקת המשכיות"))
 
 
 class MostRepeatedTasksTests(AppTestCase):
@@ -323,3 +323,14 @@ class DashboardEmbedsAllRecordsTests(AppTestCase):
         self.assertIn("מתוך", html)
         self.assertNotIn("משימות ישנות ופתוחות (מעל 30 יום)", html)
         self.assertNotIn("נושאים מעכבים (הכי הרבה פתוחים)", html)
+
+
+class SiteManagePageTests(AppTestCase):
+    def test_dashboard_no_longer_has_admin_controls_and_manage_page_has_them(self):
+        dash = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertNotIn("שעת שליחה לסיכומים", dash)
+        self.assertNotIn("עלייה לקרקע", dash)
+        manage = self.login("sup@test").get("/sites/1/manage").get_data(as_text=True)
+        self.assertIn("שעת שליחה לסיכומים", manage)
+        self.assertIn("עלייה לקרקע", manage)
+        self.assertIn("ניהול אתר", manage)
