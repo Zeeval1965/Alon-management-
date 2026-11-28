@@ -2132,6 +2132,18 @@ def search_terms(q):
     return search_engine.search_terms(q)
 
 
+def _task_dates(site_id):
+    """Task id -> the dates of the published protocols it appears in, oldest first."""
+    out = {}
+    for tid, day in db().execute(
+            "SELECT o.task_id, m.meeting_date FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+            "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
+        parsed = parse_date(day)
+        if parsed:
+            out.setdefault(tid, []).append(parsed)
+    return {tid: sorted(v) for tid, v in out.items()}
+
+
 def _task_history(site_id):
     """Task id -> (topic, text) as each published protocol recorded it, so an older wording is still found."""
     out = {}
@@ -2161,7 +2173,7 @@ def site_search(site_id):
     """Search and filter: tasks or decisions; by words, status, contact, topic; quick views."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     q = (request.args.get("q") or "").strip()
-    kind = request.args.get("kind") if request.args.get("kind") in ("משימות", "החלטות") else "משימות"
+    kind = request.args.get("kind") if request.args.get("kind") in ("משימות", "החלטות", "הכל") else "משימות"
     view = request.args.get("view") if request.args.get("view") in ("open", "done", "info", "repeat3", "awaiting", "aged", "repeat2") else ""
     status = request.args.get("status") or ""
     topic = request.args.get("topic") or ""
@@ -2179,7 +2191,7 @@ def site_search(site_id):
     contacts = _full_names(site_id)
 
     tasks, decisions = [], []
-    if kind == "משימות" and (active or not q):
+    if kind in ("משימות", "הכל") and (active or not q):
         linked = set()
         if contact_id:
             linked = {r[0] for r in db().execute(
@@ -2211,7 +2223,7 @@ def site_search(site_id):
                 parts += [old_topic, old_text]
             if search_engine.matches(terms, search_engine.haystack(parts, words), words):
                 tasks.append(t)
-    if kind == "החלטות":
+    if kind in ("החלטות", "הכל"):
         for d in db().execute("SELECT * FROM decisions WHERE site_id=? ORDER BY decided_on DESC, id DESC",
                               (site_id,)).fetchall():
             if topic and (d["topic"] or "") != topic:
@@ -2219,6 +2231,28 @@ def site_search(site_id):
             parts = [d[k] for k in ("topic", "text", "source", "decided_on")]
             if search_engine.matches(terms, search_engine.haystack(parts, words), words):
                 decisions.append(d)
+
+    # All record types: tasks, decisions, and every protocol row (drafts and rows that never became tasks).
+    everything = []
+    if kind == "הכל" and terms:
+        first_dates = {}
+        for tid, dates_list in _task_dates(site_id).items():
+            first_dates[tid] = dates_list[0] if dates_list else None
+        for t in tasks:
+            everything.append({"type": "משימה", "date": first_dates.get(t["id"]), "topic": t["topic"] or "",
+                               "text": t["text"] or "", "status": t["status"], "no": short_no(t["public_no"])})
+        for d in decisions:
+            everything.append({"type": "החלטה", "date": thread_engine.parse_date(d["decided_on"]), "topic": d["topic"] or "",
+                               "text": d["text"] or "", "status": "", "no": ""})
+        for m in db().execute("SELECT * FROM meetings WHERE site_id=? ORDER BY id", (site_id,)).fetchall():
+            for r in json.loads(m["staged_rows"] or "[]"):
+                text = " ".join(str(r.get(k) or "") for k in ("number", "topic", "task", "target", "meeting_date", "subject"))
+                if search_engine.matches(terms, search_engine.haystack([text], words), words):
+                    everything.append({
+                        "type": "שורת פרוטוקול" + (" (טיוטה)" if m["status"] == "draft" else ""),
+                        "date": thread_engine.parse_date(r.get("meeting_date")), "topic": r.get("topic") or "",
+                        "text": r.get("task") or "", "status": m["status"], "no": r.get("number") or ""})
+        everything.sort(key=lambda e: (e["date"] or dt.date.max))
 
     sort = request.args.get("sort", "")
     direction = "desc" if request.args.get("dir") == "desc" else "asc"
@@ -2271,7 +2305,8 @@ def site_search(site_id):
 <input name="q" value="{{ q }}" size="30" placeholder='מילה, או צמד מילים בגרשיים'>
 סוג <select name="kind">
 <option {% if kind == 'משימות' %}selected{% endif %}>משימות</option>
-<option {% if kind == 'החלטות' %}selected{% endif %}>החלטות</option></select>
+<option {% if kind == 'החלטות' %}selected{% endif %}>החלטות</option>
+<option {% if kind == 'הכל' %}selected{% endif %}>הכל</option></select>
 {% if kind == 'משימות' %}
 סטטוס <select name="status"><option value="">הכול</option>
 {% for st in statuses %}<option {% if st == status %}selected{% endif %}>{{ st }}</option>{% endfor %}</select>
@@ -2285,7 +2320,13 @@ def site_search(site_id):
 <button>חיפוש</button>
 </form>
 {% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
-{% if shown or active or kind == 'החלטות' %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
+{% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
+{% if kind == 'הכל' and terms %}
+<p class="note">נמצאו {{ everything|length }} רשומות מכל הסוגים: משימות, החלטות, ושורות בכל הפרוטוקולים (כולל טיוטות).</p>
+<table><tr><th>סוג</th><th>תאריך</th><th>מספר</th><th>נושא</th><th>טקסט</th><th>סטטוס</th></tr>
+{% for e in everything %}<tr><td>{{ e.type }}</td><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ e.no }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td><td>{{ e.status }}</td></tr>
+{% else %}<tr><td colspan="6">אין תוצאות</td></tr>{% endfor %}</table>
+{% endif %}
 {% if kind == 'משימות' and (active or not q) %}
 <table><tr>{% for h in task_heads %}<th><a href="{{ h['url'] }}">{{ h['label'] }} {{ h['arrow'] }}</a></th>{% endfor %}</tr>
 {% for t in tasks %}<tr><td>{{ hl(t['public_no']|pubno, terms) }}</td><td>{{ hl(t['topic'], terms) }}</td>
@@ -2313,7 +2354,7 @@ def site_search(site_id):
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
 """, q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
-        shown=shown, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
+        shown=shown, everything=everything, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
         task_heads=task_heads, dec_heads=dec_heads, sclass=STATUS_CLASS, status_options=task_status_names())
 
 
@@ -4274,12 +4315,13 @@ def topic_threads_view(site_id):
         d = thread_engine.parse_date(r[0])
         if d and (latest is None or d > latest):
             latest = d
-    dates, history = {}, {}
+    dates, history, occ = {}, {}, {}
     for r in db().execute(
             "SELECT o.task_id, m.meeting_date, o.topic, o.text FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
             "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
         dates.setdefault(r[0], []).append(r[1])
         history.setdefault(r[0], []).append((r[2] or "", r[3] or ""))
+        occ.setdefault(r[0], []).append((r[1] or "", r[2] or "", r[3] or ""))
     for t in tasks:
         t["dates"] = dates.get(t["id"], [])
     # Approved pairs only: topics and words are read as their approved canonical forms.
@@ -4293,20 +4335,20 @@ def topic_threads_view(site_id):
 
     # The keyword's main thread holds every task that mentions it; the other threads hold the rest, by topic.
     words = approved_equivalents(site_id, kind="word")
-    main = thread_engine.keyword_thread(tasks, keyword, read=read, latest=latest, history=history, words=words)
+    main = thread_engine.keyword_thread(tasks, keyword, read=read, latest=latest, words=words, occurrences=occ)
     in_main = {r["task"]["id"] for r in main["rows"]} if main else set()
     rest = [t for t in tasks if t["id"] not in in_main]
     threads = ([main] if main else []) + thread_engine.build_threads(rest, read=read, latest=latest)
     similar = thread_engine.suggestions(threads, read=read)
     main_rows = main["rows"] if main else []
-    firsts = [r["first"] for r in main_rows if r["first"]]
-    lasts = [r["last"] for r in main_rows if r["last"]]
+    main_tasks = {r["task"]["id"]: r["task"] for r in main_rows}
+    dates_seen = [r["date"] for r in main_rows if r["date"]]
     msum = {
-        "open": sum(1 for r in main_rows if r["task"]["status"] not in CLOSED_STATUSES + INFO_STATUSES),
-        "closed": sum(1 for r in main_rows if r["task"]["status"] in CLOSED_STATUSES),
-        "first": min(firsts) if firsts else None,
-        "last": max(lasts) if lasts else None,
-        "latest_in": sum(1 for r in main_rows if r["in_latest"]),
+        "open": sum(1 for t in main_tasks.values() if t["status"] not in CLOSED_STATUSES + INFO_STATUSES),
+        "closed": sum(1 for t in main_tasks.values() if t["status"] in CLOSED_STATUSES),
+        "first": min(dates_seen) if dates_seen else None,
+        "last": max(dates_seen) if dates_seen else None,
+        "latest_in": sum(1 for tid in main_tasks if any(r["in_latest"] for r in main_rows if r["task"]["id"] == tid)),
     }
     merges =[{"thread": name, "members": ids} for name, ids in thread_engine.merge_groups(threads, read=read)]
     label = {t["id"]: f"{t['public_no'] or ''}: {(t['text'] or '')[:90]}" for t in tasks}
@@ -4327,11 +4369,11 @@ def topic_threads_view(site_id):
 <div style="display:flex;gap:12px;margin-bottom:12px">
 <div style="width:4px;border-radius:2px;background:var(--border-strong)"></div>
 <div style="flex:1;min-width:0">
-<div style="font-weight:500;margin-bottom:6px">{{ r.first.strftime('%d.%m.%y') if r.first else '-' }}{% if r.trail|length > 1 %} · מסלול: {{ r.trail|map('dtfmt')|join(' ← ') }}{% endif %}</div>
+<div style="font-weight:500;margin-bottom:6px">{{ r.date.strftime('%d.%m.%y') if r.date else '-' }}{% if r.trail|length > 1 %} · מסלול: {{ r.trail|map('dtfmt')|join(' ← ') }}{% endif %}</div>
 <div style="border:0.5px solid var(--border);border-radius:12px;padding:10px 12px">
-<div style="line-height:1.6">{{ hl(r.task.text, [keyword]) }}</div>
+<div style="line-height:1.6">{{ hl(r.text, [keyword]) }}</div>
 {% if r.split %}<ol class="note">{% for n, body in r.split['items'] %}<li>{{ hl(body, [keyword]) }}</li>{% endfor %}</ol>{% endif %}
-<div class="note" style="margin-top:6px">אחראי: {{ r.task.assignee_text or '-' }} · בפרוטוקול האחרון: {% if r.in_latest is none %}-{% elif r.in_latest %}כן{% else %}לא{% endif %} · סטטוס: {{ r.task.status }}</div>
+<div class="note" style="margin-top:6px">אחראי: {{ r.task.assignee_text or '-' }} · בפרוטוקול האחרון: {% if r.in_latest %}כן{% else %}לא{% endif %} · סטטוס אחרון: {{ r.task.status }}</div>
 </div>
 </div>
 </div>

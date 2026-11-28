@@ -115,9 +115,21 @@ class KeywordMainThreadTests(unittest.TestCase):
 class KeywordHistoryTests(unittest.TestCase):
     def test_older_wording_in_a_protocol_still_puts_the_task_in_the_main_thread(self):
         tasks = [task(1, "", "צביעת חלונות בקומה שנייה", ["29.03.26", "12.04.26"])]
-        history = {1: [("", "סקילייט עבר לטיפול הנציגות"), ("", "צביעת חלונות בקומה שנייה")]}
-        main = T.keyword_thread(tasks, "סקילייט", history=history)
-        self.assertEqual([r["task"]["id"] for r in main["rows"]], [1])
+        occurrences = {1: [("29.03.26", "", "סקילייט עבר לטיפול הנציגות"),
+                           ("12.04.26", "", "צביעת חלונות בקומה שנייה")]}
+        main = T.keyword_thread(tasks, "סקילייט", occurrences=occurrences)
+        self.assertEqual([str(r["date"]) for r in main["rows"]], ["2026-03-29"])
+        self.assertEqual(main["count"], 1)
+
+    def test_one_row_per_protocol_entry_in_date_order(self):
+        import datetime as dt
+        tasks = [task(1, "", "צביעת חלונות", ["12.04.26", "29.03.26"])]
+        occurrences = {1: [("12.04.26", "", "סקילייט: תתקיים פגישה"),
+                           ("29.03.26", "", "סקילייט עבר לטיפול")]}
+        main = T.keyword_thread(tasks, "סקילייט", occurrences=occurrences, latest=dt.date(2026, 4, 12))
+        self.assertEqual([str(r["date"]) for r in main["rows"]], ["2026-03-29", "2026-04-12"])
+        self.assertEqual([r["in_latest"] for r in main["rows"]], [False, True])
+        self.assertEqual(main["count"], 1)
 
     def test_no_history_and_no_keyword_in_current_text_means_not_in_the_thread(self):
         tasks = [task(1, "", "צביעת חלונות")]
@@ -179,3 +191,35 @@ class KeywordTimelinePageTests(AppTestCase):
         self.assertIn("חוט ראשי: סקילייט", html)
         self.assertIn("<mark>סקילייט</mark>", html)
         self.assertIn("נמצאו 1 משימות", html)
+
+
+class FullHistoryTests(unittest.TestCase):
+    def test_every_protocol_entry_of_the_word_is_shown_with_no_cap(self):
+        import datetime as dt
+        days = [dt.date(2026, 1, 1) + dt.timedelta(days=7 * i) for i in range(12)]
+        tasks = [task(1, "", "סקילייט", [d.strftime("%d.%m.%y") for d in days])]
+        occurrences = {1: [(d.strftime("%d.%m.%y"), "", f"סקילייט שלב {i}") for i, d in enumerate(days)]}
+        main = T.keyword_thread(tasks, "סקילייט", occurrences=occurrences, latest=days[-1])
+        self.assertEqual(len(main["rows"]), 12)
+        self.assertEqual(main["count"], 1)
+        self.assertEqual([r["date"] for r in main["rows"]], days)
+        self.assertEqual(sum(r["in_latest"] for r in main["rows"]), 1)
+
+
+class AllRecordTypesSearchTests(AppTestCase):
+    def test_general_search_returns_tasks_decisions_and_every_protocol_row(self):
+        import json as _json
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'R1', '', 'סקילייט בדיקה', 'בטיפול')")
+            d.execute("INSERT INTO decisions(site_id, topic, text, decided_on, source) VALUES (1, 'נושא', 'החלטה על סקילייט', '12.04.26', 'פרוטוקול')")
+            rows = [{"number": "7", "topic": "חשמל", "task": "סקילייט בטיוטה", "meeting_date": "05.04.26"}]
+            d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status, meeting_date) "
+                      "VALUES (1,'שבועית','draft.pdf',?, 'draft','05.04.26')", (_json.dumps(rows, ensure_ascii=False),))
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?q=סקילייט&kind=הכל").get_data(as_text=True)
+        self.assertIn("החלטה על <mark>סקילייט</mark>", html)
+        self.assertIn("<mark>סקילייט</mark> בטיוטה", html)
+        self.assertIn("שורת פרוטוקול (טיוטה)", html)
+        self.assertIn("<mark>סקילייט</mark> בדיקה", html)
+        self.assertIn("נמצאו 3 רשומות", html)
