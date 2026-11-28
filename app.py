@@ -2384,7 +2384,7 @@ def site_search(site_id, embed=False):
 
     shown = tasks if kind == "משימות" else decisions
     search_body = """
-<p>
+{% if not embed %}<p>
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}">משימות פתוחות</a> ·
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}">משימות שבוצעו</a> ·
 <a href="{{ url_for('site_search', site_id=s['id'], view='info') }}">לידיעה</a> ·
@@ -2393,7 +2393,8 @@ def site_search(site_id, embed=False):
 <a href="{{ url_for('site_protocol_search', site_id=s['id']) }}">חיפוש בכל הפרוטוקולים</a> ·
 <a href="{{ url_for('site_warnings', site_id=s['id']) }}">ללא שיוך</a>
 </p>
-<form method="get">
+{% endif %}
+{% if not embed %}<form method="get">
 <input name="q" value="{{ q }}" size="30" placeholder='מילה, או צמד מילים בגרשיים'>
 סוג <select name="kind">
 <option {% if kind == 'משימות' %}selected{% endif %}>משימות</option>
@@ -2410,7 +2411,7 @@ def site_search(site_id, embed=False):
 <input type="hidden" name="view" value="{{ view }}">
 <input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ direction }}">
 <button>חיפוש</button>
-</form>
+</form>{% endif %}
 {% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
 {% if kind == 'הכל' %}
@@ -2485,7 +2486,7 @@ def site_search(site_id, embed=False):
 {% endif %}
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
 """
-    ctx = dict(q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
+    ctx = dict(embed=embed, q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
         loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, most_repeated=most_repeated, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
@@ -3971,11 +3972,6 @@ def site_view(site_id):
 <button style="width:100%;margin-top:10px;font-size:18px;padding:12px;border-radius:8px">חיפוש</button>
 </form>
 <p><a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · <a href="{{ url_for('continuity_view', site_id=s['id']) }}" style="background:#c62828;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700">הרץ בדיקת המשכיות</a></p>
-<h3>תוכניות האתר ({{ plan_rows|length }}) · <a href="{{ url_for('plans_view', site_id=s['id']) }}">רשימה והיסטוריית גרסאות</a></h3>
-{% if plan_rows %}<table class="cards"><tr><th>תחום</th><th>תוכנית</th><th>מהדורה</th><th>הועלה</th><th>מי</th><th>קובץ</th></tr>
-{% for p in plan_rows %}<tr><td data-label="תחום">{{ p['discipline'] or '' }}</td><td data-label="תוכנית">{{ p['title'] }}</td><td data-label="מהדורה">{{ p['version'] or '' }}</td><td data-label="הועלה">{{ p['uploaded_at'] or '' }}</td><td data-label="מי">{{ p['uploaded_by'] or '' }}</td><td data-label="קובץ">{% if p['drive_url'] %}<a href="{{ p['drive_url'] }}" target="_blank" rel="noopener">פתיחה בדרייב</a>{% else %}<a href="{{ url_for('plan_file', plan_id=p['id']) }}">הורדה</a>{% endif %}</td></tr>
-{% endfor %}</table>{% else %}<p class="note">עדיין לא הועלו תוכניות.</p>{% endif %}
-<p><a href="{{ url_for('plans_view', site_id=s['id']) }}">העלאת תוכנית</a></p>
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {{ search_html|safe }}
 <div class="kpis" style="display:none">

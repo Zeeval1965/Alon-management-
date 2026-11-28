@@ -334,3 +334,12 @@ class SiteManagePageTests(AppTestCase):
         self.assertIn("שעת שליחה לסיכומים", manage)
         self.assertIn("עלייה לקרקע", manage)
         self.assertIn("ניהול אתר", manage)
+
+
+class DashboardCleanupTests(AppTestCase):
+    def test_dashboard_has_no_plans_block_and_no_embedded_search_form(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertNotIn("תוכניות האתר", html)
+        self.assertNotIn("רשימה והיסטוריית גרסאות", html)
+        self.assertNotIn('<input name="q" value="', html)
+        self.assertIn("נמצאו", html)  # the all-records output itself is still shown
