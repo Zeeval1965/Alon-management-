@@ -58,12 +58,12 @@ class BoardTests(unittest.TestCase):
         self.assertEqual([r["topic"] for r in board], ["ב", "א"])
 
 
-class PilotPageTests(AppTestCase):
-    """The board is a pilot: only the site named for the pilot shows it."""
+class BoardPageTests(AppTestCase):
+    """The board page works on every site, drafts excluded."""
 
-    def _pilot_site(self):
+    def _site_with_protocols(self):
         with A.app.app_context():
-            cur = A.db().execute("INSERT INTO sites(name) VALUES (?)", (A.PILOT_SITE_NAME,))
+            cur = A.db().execute("INSERT INTO sites(name) VALUES (?)", ("אתר בדיקה",))
             sid = cur.lastrowid
             A.db().execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (?,?,?,?)",
                            (sid, "ביצוע", "2026-01-01", "approved"))
@@ -81,8 +81,8 @@ class PilotPageTests(AppTestCase):
             A.db().commit()
         return sid
 
-    def test_pilot_site_shows_board_and_counts_only_approved_protocols(self):
-        sid = self._pilot_site()
+    def test_board_counts_only_approved_protocols(self):
+        sid = self._site_with_protocols()
         c = self.login("admin@test")
         r = c.get(f"/sites/{sid}/progress-board")
         self.assertEqual(r.status_code, 200)
@@ -91,9 +91,13 @@ class PilotPageTests(AppTestCase):
         # latest approved protocol holds tasks 10 and 12: 10 carried, 12 new, 11 closed
         self.assertRegex(html, r"<td>אינסטלציה</td><td>2</td><td>1</td><td>1</td><td>1</td>")
 
-    def test_other_sites_do_not_get_the_pilot_board(self):
+    def test_every_site_gets_the_board(self):
         c = self.login("admin@test")
-        self.assertEqual(c.get("/sites/1/progress-board").status_code, 404)
+        self.assertEqual(c.get("/sites/1/progress-board").status_code, 200)
+
+    def test_unknown_site_is_404(self):
+        c = self.login("admin@test")
+        self.assertEqual(c.get("/sites/99999/progress-board").status_code, 404)
 
 
 if __name__ == "__main__":

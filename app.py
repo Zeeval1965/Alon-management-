@@ -2857,6 +2857,7 @@ SIDE_SITE_ITEMS = [
     ("פרוטוקולים", "תמונות לפי נושא", "site_images", "protocols"),
     ("פרוטוקולים", "ביקורת פרוטוקולים", "site_audit", "protocols"),
     ("פרוטוקולים", "צימודי מילים ונושאים", "site_equivalences", "protocols"),
+    ("פרוטוקולים", "לוח מעקב נושאים", "progress_board", "protocols"),
     ("אנשים ודוחות", "אנשי קשר של הפרויקט", "site_contacts", "tasks"),
     ("אנשים ודוחות", "שליחת קישורי עדכון", "site_send_links", "tasks"),
     ("אנשים ודוחות", "התרעות לתיקון", "site_warnings", "tasks"),
@@ -4209,15 +4210,10 @@ def apply_word_pairs(site_id, records):
     return records
 
 
-PILOT_SITE_NAME = "בית העמודים"  # the protocol progress board is a pilot on this site only
-
-
 @app.route("/sites/<int:site_id>/progress-board")
 def progress_board(site_id):
-    """Pilot: one row per topic, compared with the previous protocol. Drafts are not counted."""
+    """One row per topic, compared with the previous protocol. Drafts are not counted. Every site."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if (s["name"] or "").strip() != PILOT_SITE_NAME:
-        abort(404)
     if not is_task_manager(current_contact(), site_id):
         abort(403)
     meetings = [{"id": r["id"], "date": r["meeting_date"]} for r in db().execute(
@@ -4234,7 +4230,7 @@ def progress_board(site_id):
 
     board = protocol_engine.build_board(meetings, occs, canonical)
     return page("לוח מעקב פרוטוקולים - " + s["name"], """
-<p>השוואה לפרוטוקול הקודם, לפי נושא. פיילוט.</p>
+<p>השוואה לפרוטוקול הקודם, לפי נושא.</p>
 <table><tr><th>נושא</th><th>פתוחים</th><th>חדשים</th><th>נשארו מהקודם</th><th>נסגרו</th><th>חזרו</th></tr>
 {% for r in board %}<tr><td>{{ r.topic }}</td><td>{{ r.open }}</td><td>{{ r.new }}</td><td>{{ r.carried }}</td><td>{{ r.closed }}</td><td>{{ r.repeats }}</td></tr>{% endfor %}
 </table>
