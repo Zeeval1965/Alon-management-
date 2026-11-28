@@ -831,7 +831,8 @@ class OpenTasksSortTests(AppTestCase):
             d.execute("UPDATE tasks SET created_at='2026-02-01' WHERE public_no='S91'")
             d.commit()
         html = self.login("sup@test").get("/sites/1?sort=added").get_data(as_text=True)
-        self.assertLess(html.index(">ב<"), html.index(">א<"))
+        # S91 was added in February, S90 in January: newest first puts S91 above S90.
+        self.assertLess(html.index(">S91<"), html.index(">S90<"))
 
     def test_sort_control_is_shown(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
