@@ -96,3 +96,16 @@ class ContinuityAndMergeTests(unittest.TestCase):
         same = "החלפת דלת עץ בבניין הראשי"
         tasks = [task(1, "נגרות", same), task(2, "דלתות", same)]
         self.assertEqual(T.merge_groups(T.build_threads(tasks)), [])
+
+
+class KeywordMainThreadTests(unittest.TestCase):
+    def test_main_thread_holds_every_task_that_mentions_the_keyword(self):
+        tasks = [task(1, "", "סקילייט עבר לטיפול הנציגות", ["29.03.26"]),
+                 task(2, "חשמל", "בדיקת סקילייט מול הספק", ["12.04.26"]),
+                 task(3, "צביעה", "צביעת חלונות", ["01.02.26"])]
+        main = T.keyword_thread(tasks, "סקילייט")
+        self.assertEqual(main["name"], "סקילייט")
+        self.assertEqual([r["task"]["id"] for r in main["rows"]], [1, 2])
+
+    def test_main_thread_is_none_without_a_keyword(self):
+        self.assertIsNone(T.keyword_thread([task(1, "", "א")], ""))

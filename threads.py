@@ -23,6 +23,18 @@ def _raw(task):
     return (task.get("topic") or "").strip(), task.get("text") or ""
 
 
+def _row(t, latest):
+    dates = sorted({d for d in (parse_date(x) for x in t.get("dates", [])) if d})
+    return {
+        "task": t,
+        "first": dates[0] if dates else None,
+        "last": dates[-1] if dates else None,
+        "trail": dates,
+        "in_latest": (latest in dates) if latest else None,
+        "split": task_hygiene.split_numbered(t.get("text")),
+    }
+
+
 def build_threads(tasks, keyword="", read=None, latest=None):
     """tasks: dicts with id, public_no, topic, text, status, assignee_text and dates (meeting date strings).
     read(task) -> (topic, text) as the approved pairs read them; defaults to the raw values.
@@ -44,17 +56,7 @@ def build_threads(tasks, keyword="", read=None, latest=None):
         groups.setdefault(name, []).append(t)
     threads = []
     for name, items in groups.items():
-        rows = []
-        for t in items:
-            dates = sorted({d for d in (parse_date(x) for x in t.get("dates", [])) if d})
-            rows.append({
-                "task": t,
-                "first": dates[0] if dates else None,
-                "last": dates[-1] if dates else None,
-                "trail": dates,
-                "in_latest": (latest in dates) if latest else None,
-                "split": task_hygiene.split_numbered(t.get("text")),
-            })
+        rows = [_row(t, latest) for t in items]
         rows.sort(key=lambda r: (r["first"] or dt.date.max, r["task"].get("public_no") or ""))
         threads.append({"name": name, "rows": rows, "count": len(rows)})
     threads.sort(key=lambda g: (-g["count"], g["name"]))
@@ -89,3 +91,19 @@ def merge_groups(threads, read=None):
         for ids in task_hygiene.find_merge_groups(recs):
             out.append((g["name"], ids))
     return out
+
+
+def keyword_thread(tasks, keyword, read=None, latest=None):
+    """The main thread for a keyword: every task whose topic or text contains it, in date order,
+    whoever is responsible and whatever the topic says. Returns None when no keyword is given."""
+    read = read or _raw
+    kw = (keyword or "").strip()
+    if not kw:
+        return None
+    rows = []
+    for t in tasks:
+        topic, text = read(t)
+        if kw.lower() in (topic or "").lower() or kw.lower() in (text or "").lower():
+            rows.append(_row(t, latest))
+    rows.sort(key=lambda r: (r["first"] or dt.date.max, r["task"].get("public_no") or ""))
+    return {"name": kw, "rows": rows, "count": len(rows)}
