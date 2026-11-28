@@ -161,6 +161,18 @@ class EquivalenceTests(AppTestCase):
         c.post(f"/sites/1/equivalences/{self._eid('ביצוע')}/approve")
         self.assertEqual(self.db_val("SELECT COUNT(*) FROM intake_log WHERE event='צימוד' AND site_id=1"), 1)
 
+    def test_approved_variant_takes_canonical_topic_only_when_approved(self):
+        recs = [{"topic": "ביצוע"}, {"topic": "ביצועים"}]
+        self._add_pending("ביצוע", "ביצועים")
+        with A.app.app_context():
+            out = A.apply_topic_pairs(1, [dict(r) for r in recs])
+        self.assertEqual([r["topic"] for r in out], ["ביצוע", "ביצועים"])  # pending: unchanged
+        c = self.login("sup@test")
+        c.post(f"/sites/1/equivalences/{self._eid('ביצוע')}/approve")
+        with A.app.app_context():
+            out = A.apply_topic_pairs(1, [dict(r) for r in recs])
+        self.assertEqual([r["topic"] for r in out], ["ביצועים", "ביצועים"])
+
 
 if __name__ == "__main__":
     unittest.main()

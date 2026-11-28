@@ -245,6 +245,8 @@ def _seed_topic_equivalences(c):
     for site_name, pairs in TOPIC_EQUIVALENCE_SEED.items():
         row = c.execute("SELECT id FROM sites WHERE TRIM(name)=?", (site_name,)).fetchone()
         if row is None:
+            # not silent: the deploy log shows that the first suggestions did not load
+            print(f"equivalence seed: no site named {site_name!r}, suggestions not loaded", flush=True)
             continue
         for kind, variant, canonical in pairs:
             c.execute("INSERT OR IGNORE INTO equivalences(site_id, kind, variant, canonical, status, created_at) "
@@ -872,6 +874,7 @@ def task_hygiene_view(site_id):
                 "target": t["target_text"] or "", "buildings": [],
                 "first_date": t["created_at"], "last_date": t["published_at"]}
                for t in tasks if (t["status"] or "") != "בוטלה"]
+    apply_topic_pairs(site_id, records)
     by_id = {r["id"]: r for r in records}
     counts = Counter(r["status"] for r in records)
     no_target = [r for r in records
@@ -1008,6 +1011,7 @@ def task_hygiene_auto_merge(site_id):
     records = [{"id": t["id"], "status": t["status"] or "", "topic": t["topic"] or "", "text": t["text"] or "",
                 "responsible": t["assignee_text"] or "", "target": t["target_text"] or "", "buildings": [],
                 "first_date": t["created_at"], "last_date": t["published_at"]} for t in tasks]
+    apply_topic_pairs(site_id, records)
     by_id = {r["id"]: r for r in records}
     saved_all = {}
     for tid, kw in db().execute("SELECT k.task_id, k.keyword FROM task_keywords k JOIN tasks t ON t.id = k.task_id WHERE t.site_id=?", (site_id,)).fetchall():
@@ -1046,8 +1050,10 @@ def task_hygiene_review_csv(site_id):
     """Download the review list (what the rules could not classify) as CSV. Read only."""
     db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     rows = []
+    pairs = topic_pair_map(site_id)
     for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND COALESCE(status,'') != 'בוטלה' ORDER BY public_no", (site_id,)).fetchall():
-        topic = task_hygiene.normalize_topic(t["topic"])
+        raw_key = task_hygiene.normalize_topic(t["topic"])
+        topic = task_hygiene.normalize_topic(pairs.get(raw_key, raw_key))
         if topic == task_hygiene.TENANT_CATEGORY:
             why = "שינויי דיירים"
         elif not topic:
@@ -2849,6 +2855,7 @@ SIDE_SITE_ITEMS = [
     ("פרוטוקולים", "העלאת פרוטוקול", "meeting_upload", "protocols"),
     ("פרוטוקולים", "תמונות לפי נושא", "site_images", "protocols"),
     ("פרוטוקולים", "ביקורת פרוטוקולים", "site_audit", "protocols"),
+    ("פרוטוקולים", "צימודי מילים ונושאים", "site_equivalences", "protocols"),
     ("אנשים ודוחות", "אנשי קשר של הפרויקט", "site_contacts", "tasks"),
     ("אנשים ודוחות", "שליחת קישורי עדכון", "site_send_links", "tasks"),
     ("אנשים ודוחות", "התרעות לתיקון", "site_warnings", "tasks"),
@@ -4169,6 +4176,22 @@ def approved_equivalents(site_id, kind="topic"):
     return {r["variant"]: r["canonical"] for r in db().execute(
         "SELECT variant, canonical FROM equivalences WHERE site_id=? AND kind=? AND status='מאושר'",
         (site_id, kind)).fetchall()}
+
+
+def topic_pair_map(site_id):
+    """Normalized approved variant -> canonical topic name (approved pairs only)."""
+    return {task_hygiene.normalize_topic(v): c for v, c in approved_equivalents(site_id).items()}
+
+
+def apply_topic_pairs(site_id, records):
+    """Before any rule reads the topics: a record whose topic is an approved variant takes the canonical name.
+    Only approved pairs change anything; similar pairs stay for the supervisor."""
+    pairs = topic_pair_map(site_id)
+    for r in records:
+        key = task_hygiene.normalize_topic(r["topic"])
+        if key in pairs:
+            r["topic"] = pairs[key]
+    return records
 
 
 def _contact_label(contact):

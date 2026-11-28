@@ -143,7 +143,7 @@ def find_merge_groups(tasks, threshold=0.40, saved_keywords=None, bonus=0.10):
         if is_tenant(t):
             continue  # tenant-change items stay separate, always (any apartment, any spelling)
         exact = exact_text(t.get("text"))
-        if exact and text_counts[exact] > 1:
+        if exact and len(exact.split()) >= MIN_EXACT_WORDS and text_counts[exact] > 1:
             buckets[("exact", exact)].append(t)  # identical repeat: one bucket, topic and responsible ignored
             continue
         if not topic or not (t.get("responsible") or "").strip():
