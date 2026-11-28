@@ -300,3 +300,18 @@ class MostRepeatedTasksTests(AppTestCase):
         # The task mentioned once is not in the repeat list.
         block = html[html.index("משימות שחוזרות הכי הרבה"):html.index("נמצאו ", html.index("משימות שחוזרות הכי הרבה"))]
         self.assertNotIn("פעם אחת", block)
+
+
+class EmptySearchAllTasksTests(AppTestCase):
+    def test_empty_all_records_search_shows_status_summary_and_full_list(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'E1', '', 'משימה פתוחה ריקה', 'בטיפול')")
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'E2', '', 'משימה שבוצעה ריקה', 'בוצע')")
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?kind=הכל").get_data(as_text=True)
+        self.assertIn("משימה פתוחה ריקה", html)
+        self.assertIn("משימה שבוצעה ריקה", html)
+        self.assertIn("בטיפול</b>", html)
+        self.assertNotIn("אזכורים של המילה", html)
+        self.assertLess(html.index("משימה פתוחה ריקה"), html.index("משימה שבוצעה ריקה"))

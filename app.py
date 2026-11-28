@@ -2250,7 +2250,8 @@ def site_search(site_id):
     task_groups, dec_rows, draft_rows, loose_rows = [], [], [], []
     mention_total = done_n = open_n = 0
     most_repeated = []
-    if kind == "הכל" and terms:
+    status_summary = []
+    if kind == "הכל":
         first_dates = {}
         for tid, dates_list in _task_dates(site_id).items():
             first_dates[tid] = dates_list[0] if dates_list else None
@@ -2260,7 +2261,7 @@ def site_search(site_id):
         for d in decisions:
             everything.append({"type": "החלטה", "date": thread_engine.parse_date(d["decided_on"]), "topic": d["topic"] or "",
                                "text": d["text"] or "", "status": "", "no": ""})
-        for m in db().execute("SELECT * FROM meetings WHERE site_id=? ORDER BY id", (site_id,)).fetchall():
+        for m in (db().execute("SELECT * FROM meetings WHERE site_id=? ORDER BY id", (site_id,)).fetchall() if terms else []):
             for r in json.loads(m["staged_rows"] or "[]"):
                 text = " ".join(str(r.get(k) or "") for k in ("number", "topic", "task", "target", "meeting_date", "subject"))
                 if search_engine.matches(terms, search_engine.haystack([text], words), words):
@@ -2313,7 +2314,10 @@ def site_search(site_id):
         loose_rows = [e for e in everything if e["type"] == "שורת פרוטוקול" and e["text"].strip() not in occ_texts]
         mention_total = sum(g["mentions"] for g in task_groups) + len(draft_rows) + len(loose_rows)
         # Tasks that keep coming back for this word: most mentions first, then most protocols.
-        most_repeated = sorted((g for g in task_groups if g["mentions"] >= 2),
+        status_counts = Counter(g["current"] for g in task_groups)
+        status_summary = [{"name": n, "n": c, "dot": led_color(n)} for n, c in
+                          sorted(status_counts.items(), key=lambda kv: (block.get(led_color(kv[0]), 0), -kv[1], kv[0]))]
+        most_repeated = sorted((g for g in task_groups if terms and g["mentions"] >= 2),
                                key=lambda g: (-g["mentions"], -g["count"]))[:10]
         done_n = sum(1 for g in task_groups if g["dot"] == LED_DONE)
         open_n = sum(1 for g in task_groups if g["dot"] == LED_OPEN)
@@ -2385,14 +2389,17 @@ def site_search(site_id):
 </form>
 {% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
-{% if kind == 'הכל' and terms %}
+{% if kind == 'הכל' %}
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
-<div style="background:#F7F9FC;border:1px solid #E3E8F0;border-top:4px solid #7B8BA5;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#5B6676">אזכורים</div><b style="display:block;font-size:40px;line-height:1.15;color:#4A5568">{{ mention_total }}</b><span style="font-size:14px;color:#5B6676">אזכורים של המילה</span></div>
+{% if terms %}<div style="background:#F7F9FC;border:1px solid #E3E8F0;border-top:4px solid #7B8BA5;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#5B6676">אזכורים</div><b style="display:block;font-size:40px;line-height:1.15;color:#4A5568">{{ mention_total }}</b><span style="font-size:14px;color:#5B6676">אזכורים של המילה</span></div>{% endif %}
 <div style="background:#F3FAF4;border:1px solid #DDEFE0;border-top:4px solid #2E7D32;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#2E7D32">הושלמו</div><b style="display:block;font-size:40px;line-height:1.15;color:#2E7D32">{{ done_n }}</b><span style="font-size:14px;color:#3C6E40">מתוך {{ task_groups|length }} משימות הושלמו (בוצע)</span>
 <div style="height:8px;background:#DDEFE0;border-radius:4px;overflow:hidden;margin-top:10px"><div style="height:100%;width:{{ (done_n * 100 // task_groups|length) if task_groups else 0 }}%;background:#2E7D32;border-radius:4px"></div></div></div>
 <div style="background:#FFF9EE;border:1px solid #FBE7BE;border-top:4px solid #F9A825;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#B26A00">פתוחות</div><b style="display:block;font-size:40px;line-height:1.15;color:#B26A00">{{ open_n }}</b><span style="font-size:14px;color:#8A5A00">משימות פתוחות</span></div>
 </div>
 <p class="note" style="font-size:15px"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#2E7D32;vertical-align:middle"></span> בוצע &nbsp; <span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#F9A825;vertical-align:middle"></span> פתוחה &nbsp; <span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#9E9E9E;vertical-align:middle"></span> לידיעה / בוטלה</p>
+{% if status_summary %}
+<div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 14px">{% for st in status_summary %}<span style="display:inline-flex;align-items:center;gap:6px;border:1px solid #E0E0E0;border-radius:20px;padding:6px 12px;font-size:15px;background:#fff"><span style="width:12px;height:12px;border-radius:50%;background:{{ st.dot }}"></span>{{ st.name }} <b>{{ st.n }}</b></span>{% endfor %}</div>
+{% endif %}
 {% if most_repeated %}
 <h3>משימות שחוזרות הכי הרבה על המילה</h3>
 <table class="cards"><tr><th>משימה</th><th>איזכורים</th><th>פרוטוקולים</th><th>סטטוס</th><th>חיפוש</th></tr>
