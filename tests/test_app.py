@@ -797,9 +797,11 @@ class InformationOnlyTests(AppTestCase):
 
     def test_information_only_task_sits_under_information_heading_not_open(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        info_at = html.index("<h3>לידיעה</h3>")
-        self.assertGreater(html.index("לידיעה בלבד"), info_at)
-        self.assertLess(html.index("<h3>משימות פתוחות</h3>"), info_at)
+        open_at = html.index("<h3>משימות פתוחות")  # the open-tasks table
+        info_at = html.index("<h3>לידיעה</h3>")  # the information table, after the open list
+        text_at = html.index("לידיעה בלבד")
+        self.assertGreater(text_at, info_at)  # shown under the information heading
+        self.assertLess(open_at, info_at)  # which sits after the open list, so it is not in it
 
     def test_status_can_be_set_to_information_only(self):
         with A.app.app_context():

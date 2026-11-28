@@ -1341,7 +1341,7 @@ SECTION_OF = {
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
-    "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_view": "protocols",
+    "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -2850,19 +2850,29 @@ main{flex:1;min-width:0}
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
-    ("משימות", "ללא שיוך", "site_warnings", "tasks"),
+    ("משימות", "ללא שיוך ותיקונים", "site_warnings", "tasks"),
     ("משימות", "שיוך משימות", "assignments", "tasks"),
+    ("משימות", "להדפסה", "site_print", "tasks"),
     ("פרוטוקולים", "מאגר פרוטוקולים", "site_protocols", "protocols"),
+    ("פרוטוקולים", "סיכומי פגישות", "meetings_index", "protocols"),
     ("פרוטוקולים", "העלאת פרוטוקול", "meeting_upload", "protocols"),
-    ("פרוטוקולים", "תמונות לפי נושא", "site_images", "protocols"),
-    ("פרוטוקולים", "ביקורת פרוטוקולים", "site_audit", "protocols"),
-    ("פרוטוקולים", "צימודי מילים ונושאים", "site_equivalences", "protocols"),
     ("פרוטוקולים", "לוח מעקב נושאים", "progress_board", "protocols"),
+    ("פרוטוקולים", "צימודי מילים ונושאים", "site_equivalences", "protocols"),
+    ("פרוטוקולים", "תמונות לפי נושא", "site_images", "protocols"),
+    ("פרוטוקולים", "ביקורת פרוטוקולים", "site_audit", "tasks"),  # permission unchanged: SECTION_OF lists it under tasks
+    ("פיקוח והחלטות", "החלטות", "decisions_view", "decisions"),
+    ("פיקוח והחלטות", "דוחות פיקוח", "supervision_view", "supervision"),
+    ("פיקוח והחלטות", "התקדמות לפי קומה ושלב", "progress_view", "progress"),
     ("אנשים ודוחות", "אנשי קשר של הפרויקט", "site_contacts", "tasks"),
     ("אנשים ודוחות", "שליחת קישורי עדכון", "site_send_links", "tasks"),
-    ("אנשים ודוחות", "התרעות לתיקון", "site_warnings", "tasks"),
-    ("אנשים ודוחות", "להדפסה", "site_print", "tasks"),
+    ("אנשים ודוחות", "דוח מכותבים", "cc_report", "tasks"),
     ("תוכניות", "תוכניות וגרסאות", "plans_view", "plans"),
+]
+
+# Administrator-only tools for a site: shown in their own group, never to other roles.
+ADMIN_SITE_TOOLS = [
+    ("בדיקת כללי משימות", "task_hygiene_view"),
+    ("בדיקת המשכיות", "continuity_view"),
 ]
 
 
@@ -2889,10 +2899,16 @@ def _side_menu():
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint})
+            if me["is_admin"]:
+                for label, endpoint in ADMIN_SITE_TOOLS:
+                    side.append({"group": "כלי מנהל", "label": label, "url": url_for(endpoint, site_id=site_id),
+                                 "on": request.endpoint == endpoint})
     admin = []
     if me["is_admin"]:
         admin = [{"label": "ניהול כללי", "url": url_for("admin_overview"), "on": request.endpoint == "admin_overview"},
-                 {"label": "אתר חדש", "url": url_for("site_new"), "on": request.endpoint == "site_new"}]
+                 {"label": "אתר חדש", "url": url_for("site_new"), "on": request.endpoint == "site_new"},
+                 {"label": "תור מנהל", "url": url_for("admin_queue"), "on": request.endpoint == "admin_queue"},
+                 {"label": "בדיקת Gmail", "url": url_for("gmail_check"), "on": request.endpoint == "gmail_check"}]
     home_url = ""
     if side:
         home_url = url_for("site_view", site_id=site_id)
@@ -3742,7 +3758,6 @@ def site_view(site_id):
 <p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
 <p><a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · <a href="{{ url_for('continuity_view', site_id=s['id']) }}" style="background:#c62828;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700">הרץ בדיקת המשכיות</a></p>
-<form method="get" action="{{ url_for('task_hygiene_view', site_id=s['id']) }}" style="margin:6px 0"><button type="submit" style="background:#ADD8E6;color:#000;border:1px solid #7FB8D6;padding:6px 12px;border-radius:6px;font-weight:700">[זמני] בדיקת כללי משימות (ללא שינוי)</button></form>
 <h3>תוכניות האתר ({{ plan_rows|length }}) · <a href="{{ url_for('plans_view', site_id=s['id']) }}">רשימה והיסטוריית גרסאות</a></h3>
 {% if plan_rows %}<table class="cards"><tr><th>תחום</th><th>תוכנית</th><th>מהדורה</th><th>הועלה</th><th>מי</th><th>קובץ</th></tr>
 {% for p in plan_rows %}<tr><td data-label="תחום">{{ p['discipline'] or '' }}</td><td data-label="תוכנית">{{ p['title'] }}</td><td data-label="מהדורה">{{ p['version'] or '' }}</td><td data-label="הועלה">{{ p['uploaded_at'] or '' }}</td><td data-label="מי">{{ p['uploaded_by'] or '' }}</td><td data-label="קובץ">{% if p['drive_url'] %}<a href="{{ p['drive_url'] }}" target="_blank" rel="noopener">פתיחה בדרייב</a>{% else %}<a href="{{ url_for('plan_file', plan_id=p['id']) }}">הורדה</a>{% endif %}</td></tr>
