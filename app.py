@@ -16,6 +16,7 @@ from markupsafe import Markup, escape
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import drive_storage
+import protocol_engine
 import task_hygiene
 from protocol_parser import extract_rows, extract_supervision_items
 
@@ -1334,7 +1335,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "assign_task": "tasks",
     "decisions_view": "decisions",
@@ -3405,6 +3406,9 @@ def _topic_label(t):
     return topic or "ללא נושא"
 
 
+AGED_DAYS = 30  # one threshold for every "old open task" figure on the site pages
+
+
 def _age_days(t):
     try:
         return (dt.date.today() - dt.date.fromisoformat((t["created_at"] or "")[:10])).days
@@ -3441,8 +3445,8 @@ def continuity_analysis(site_id, key_mode="topic_resp", threshold=CONTINUITY_THR
         out = []
         if t["target_date"] and t["target_date"] < today:
             out.append("באיחור")
-        if _age_days(t) > 90:
-            out.append("מעל 90 יום")
+        if _age_days(t) > AGED_DAYS:
+            out.append(f"מעל {AGED_DAYS} יום")
         if occ.get(t["id"], 0) >= 3:
             out.append(f"חזרה ב-{occ.get(t['id'], 0)} פרוטוקולים")
         return out
@@ -3495,7 +3499,7 @@ def continuity_analysis(site_id, key_mode="topic_resp", threshold=CONTINUITY_THR
     crit_after = sum(1 for t in singles if reasons(t)) + len(crit_groups)
 
     def strict(t):
-        return bool(t["target_date"] and t["target_date"] < today and (occ.get(t["id"], 0) >= 3 or _age_days(t) > 90))
+        return bool(t["target_date"] and t["target_date"] < today and (occ.get(t["id"], 0) >= 3 or _age_days(t) > AGED_DAYS))
 
     crit_strict_after = sum(1 for t in singles if strict(t)) + sum(1 for g in groups if any(strict(t) for t in g))
 
@@ -3555,7 +3559,7 @@ def continuity_view(site_id):
 <table class="cards"><tr><th>מדד</th><th>לפני</th><th>אחרי איחוד</th><th>שינוי</th></tr>
 <tr><td data-label="מדד">משימות פתוחות</td><td data-label="לפני">{{ a.n_open }}</td><td data-label="אחרי">{{ a.units_after }}</td><td data-label="שינוי">{{ a.removed }} ({{ a.pct }}%)</td></tr>
 <tr><td data-label="מדד">משימות קריטיות</td><td data-label="לפני">{{ a.crit_before }}</td><td data-label="אחרי">{{ a.crit_after }}</td><td data-label="שינוי">{{ a.crit_before - a.crit_after }}</td></tr>
-<tr><td data-label="מדד">קריטיות מחמירות (באיחור וגם חוזרת או מעל 90 יום), אחרי איחוד</td><td data-label="לפני">-</td><td data-label="אחרי">{{ a.crit_strict_after }}</td><td data-label="שינוי">-</td></tr>
+<tr><td data-label="מדד">קריטיות מחמירות (באיחור וגם חוזרת או מעל 30 יום), אחרי איחוד</td><td data-label="לפני">-</td><td data-label="אחרי">{{ a.crit_strict_after }}</td><td data-label="שינוי">-</td></tr>
 </table>
 <p class="note">קבוצות המשכיות שנמצאו: {{ a.group_rows|length }}</p>
 <h3>השפעה לפי נושא</h3>
@@ -3722,7 +3726,7 @@ def site_view(site_id):
             return (dt.date.today() - dt.date.fromisoformat((t["created_at"] or "")[:10])).days
         except ValueError:
             return 0
-    aged_list = sorted([t for t in open_now if age_days(t) > 90], key=lambda t: -age_days(t))[:4]
+    aged_list = sorted([t for t in open_now if age_days(t) > AGED_DAYS], key=lambda t: -age_days(t))[:4]
     aged_rows = [{"t": t, "days": age_days(t)} for t in aged_list]
     topic_counts = Counter((t["topic"] or "ללא נושא") for t in open_now).most_common(5)
     top_topics = [name for name, _ in topic_counts[:3]]
@@ -3752,7 +3756,7 @@ def site_view(site_id):
 </div>
 <p class="note">ממתינות לאישור: <a href="{{ url_for('site_search', site_id=s['id'], view='awaiting') }}">{{ kp.awaiting_approval }}</a> · חזרו בפרוטוקולים: <a href="{{ url_for('site_search', site_id=s['id'], view='repeat2') }}">{{ kp.repeats_open }}</a> · אחוז סגירה: {{ pct }}%</p>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin:8px 0">
-<div class="kpi" style="text-align:right"><b style="font-size:16px">משימות ישנות ופתוחות (מעל 90 יום)</b>
+<div class="kpi" style="text-align:right"><b style="font-size:16px">משימות ישנות ופתוחות (מעל 30 יום)</b>
 {% for a in aged_rows %}<div style="padding:6px 0;border-top:1px solid #eee"><span style="color:#c62828;font-weight:700">{{ a.days }} יום</span> · {{ a.t['text'][:90] }}</div>{% else %}<div>אין משימות ישנות.</div>{% endfor %}
 <p class="note"><a href="{{ url_for('site_search', site_id=s['id'], view='aged') }}">לרשימה המלאה</a></p></div>
 <div class="kpi" style="text-align:right"><b style="font-size:16px">נושאים מעכבים (הכי הרבה פתוחים)</b>
@@ -4191,7 +4195,50 @@ def apply_topic_pairs(site_id, records):
         key = task_hygiene.normalize_topic(r["topic"])
         if key in pairs:
             r["topic"] = pairs[key]
+    return apply_word_pairs(site_id, records)
+
+
+def apply_word_pairs(site_id, records):
+    """Approved word pairs: each approved misspelled word in a task text is read as its canonical word,
+    so tenant-change detection and exact repeats catch misspellings too. Nothing changes without approval."""
+    words = approved_equivalents(site_id, kind="word")
+    if not words:
+        return records
+    for r in records:
+        r["text"] = " ".join(words.get(w, w) for w in (r["text"] or "").split())
     return records
+
+
+PILOT_SITE_NAME = "בית העמודים"  # the protocol progress board is a pilot on this site only
+
+
+@app.route("/sites/<int:site_id>/progress-board")
+def progress_board(site_id):
+    """Pilot: one row per topic, compared with the previous protocol. Drafts are not counted."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if (s["name"] or "").strip() != PILOT_SITE_NAME:
+        abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    meetings = [{"id": r["id"], "date": r["meeting_date"]} for r in db().execute(
+        "SELECT id, meeting_date FROM meetings WHERE site_id=? AND status != 'draft'", (site_id,)).fetchall()]
+    occs = [{"task_id": r["task_id"], "meeting_id": r["meeting_id"], "topic": r["topic"] or "", "text": r["text"] or ""}
+            for r in db().execute(
+                "SELECT o.task_id, o.meeting_id, o.topic, o.text FROM task_occurrences o "
+                "JOIN meetings m ON m.id = o.meeting_id WHERE m.site_id=? AND m.status != 'draft'", (site_id,)).fetchall()]
+    pairs = topic_pair_map(site_id)
+
+    def canonical(raw):
+        key = task_hygiene.normalize_topic(raw)
+        return task_hygiene.normalize_topic(pairs.get(key, key))
+
+    board = protocol_engine.build_board(meetings, occs, canonical)
+    return page("לוח מעקב פרוטוקולים - " + s["name"], """
+<p>השוואה לפרוטוקול הקודם, לפי נושא. פיילוט.</p>
+<table><tr><th>נושא</th><th>פתוחים</th><th>חדשים</th><th>נשארו מהקודם</th><th>נסגרו</th><th>חזרו</th></tr>
+{% for r in board %}<tr><td>{{ r.topic }}</td><td>{{ r.open }}</td><td>{{ r.new }}</td><td>{{ r.carried }}</td><td>{{ r.closed }}</td><td>{{ r.repeats }}</td></tr>{% endfor %}
+</table>
+""", s=s, board=board)
 
 
 def _contact_label(contact):

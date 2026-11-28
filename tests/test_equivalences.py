@@ -173,6 +173,19 @@ class EquivalenceTests(AppTestCase):
             out = A.apply_topic_pairs(1, [dict(r) for r in recs])
         self.assertEqual([r["topic"] for r in out], ["ביצועים", "ביצועים"])
 
+    def test_approved_word_pair_is_read_as_canonical_word_in_text(self):
+        self._add_pending("דירים", "דיירים", kind="word")
+        recs = [{"topic": "", "text": "שינוי דירים בקומה"}]
+        with A.app.app_context():
+            self.assertEqual(A.apply_word_pairs(1, [dict(recs[0])])[0]["text"], "שינוי דירים בקומה")
+        c = self.login("sup@test")
+        c.post(f"/sites/1/equivalences/{self._eid('דירים')}/approve")
+        with A.app.app_context():
+            self.assertEqual(A.apply_word_pairs(1, [dict(recs[0])])[0]["text"], "שינוי דיירים בקומה")
+
+    def test_aged_threshold_is_one_value_of_thirty_days(self):
+        self.assertEqual(A.AGED_DAYS, 30)
+
 
 if __name__ == "__main__":
     unittest.main()
