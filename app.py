@@ -156,6 +156,7 @@ def short_no(value):
 
 
 app.jinja_env.filters["pubno"] = short_no
+app.jinja_env.filters["dtfmt"] = lambda d: d.strftime("%d.%m.%y") if d else ""
 
 
 def db():
@@ -4254,8 +4255,12 @@ def topic_threads_view(site_id):
     if not is_task_manager(current_contact(), site_id):
         abort(403)
     keyword = request.args.get("q", "").strip()
-    tasks = [dict(r) for r in db().execute(
-        "SELECT id, public_no, topic, text, status, assignee_text FROM tasks WHERE site_id=?", (site_id,)).fetchall()]
+    tasks = [dict(r) for r in db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()]
+    latest = None
+    for r in db().execute("SELECT meeting_date FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchall():
+        d = thread_engine.parse_date(r[0])
+        if d and (latest is None or d > latest):
+            latest = d
     dates = {}
     for r in db().execute(
             "SELECT o.task_id, m.meeting_date FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
@@ -4272,8 +4277,9 @@ def topic_threads_view(site_id):
         r = read_by_id[t["id"]]
         return r["topic"], r["text"]
 
-    threads = thread_engine.build_threads(tasks, keyword=keyword, read=read)
+    threads = thread_engine.build_threads(tasks, keyword=keyword, read=read, latest=latest)
     similar = thread_engine.suggestions(threads, read=read)
+    merges = [{"thread": name, "members": ids} for name, ids in thread_engine.merge_groups(threads, read=read)]
     label = {t["id"]: f"{t['public_no'] or ''}: {(t['text'] or '')[:90]}" for t in tasks}
     return page("חוטי נושא - " + s["name"], """
 <form method="get" style="margin:8px 0">
@@ -4283,10 +4289,13 @@ def topic_threads_view(site_id):
 <p class="note">משימה נכנסת לחוט לפי הנושא שלה. משימה בלי נושא נכנסת לחוט רק אם מילת המפתח מופיעה בטקסט שלה.</p>
 {% for g in threads %}
 <h3>{{ g.name }} <span class="note">({{ g.count }} משימות)</span></h3>
-<table class="cards"><tr><th>פרוטוקול ראשון</th><th>#</th><th>משימה</th><th>אחראי</th><th>סטטוס</th></tr>
-{% for r in g.rows %}<tr><td data-label="פרוטוקול">{{ r.first.strftime('%d.%m.%y') if r.first else '' }}</td><td data-label="#">{{ r.task.public_no|pubno }}</td><td data-label="משימה" style="width:100%">{% if r.split %}{{ r.split.head }}<ol>{% for n, body in r.split['items'] %}<li>{{ body }}</li>{% endfor %}</ol>{% else %}{{ r.task.text }}{% endif %}</td><td data-label="אחראי">{{ r.task.assignee_text or '' }}</td><td data-label="סטטוס">{{ r.task.status }}</td></tr>{% endfor %}</table>
+<table class="cards"><tr><th>#</th><th>משימה</th><th>נמצאה בפרוטוקולים</th><th>בפרוטוקול האחרון</th><th>אחראי</th><th>סטטוס</th></tr>
+{% for r in g.rows %}<tr><td data-label="#">{{ r.task.public_no|pubno }}</td><td data-label="משימה" style="width:100%">{% if r.split %}{{ r.split.head }}<ol>{% for n, body in r.split['items'] %}<li>{{ body }}</li>{% endfor %}</ol>{% else %}{{ r.task.text }}{% endif %}</td><td data-label="נמצאה בפרוטוקולים">{{ r.trail|map('dtfmt')|join(' ← ') }}</td><td data-label="בפרוטוקול האחרון">{% if r.in_latest is none %}-{% elif r.in_latest %}כן{% else %}לא{% endif %}</td><td data-label="אחראי">{{ r.task.assignee_text or '' }}</td><td data-label="סטטוס">{{ r.task.status }}</td></tr>{% endfor %}</table>
 {% else %}<p>אין משימות להצגה. אפשר לחפש לפי מילת מפתח.</p>
 {% endfor %}
+<h3>לאיחוד: אותו טקסט חוזר בתוך החוט (לאישור המפקח)</h3>
+<table class="cards"><tr><th>חוט</th><th>משימות</th></tr>
+{% for m in merges %}<tr><td>{{ m.thread }}</td><td>{% for i in m.members %}{{ labels[i] }}<br>{% endfor %}</td></tr>{% else %}<tr><td colspan="2">אין חזרות טקסט בחוטים</td></tr>{% endfor %}</table>
 <h3>הצעות לאישור המפקח (דומות בחוטים שונים, לא מתמזגות אוטומטית)</h3>
 <table class="cards"><tr><th>משימה</th><th>דומה ל</th><th>דמיון</th></tr>
 {% for p in similar %}<tr><td>{{ labels[p.ids[0]] }}</td><td>{{ labels[p.ids[1]] }}</td><td>{{ '%.0f' % (p.score * 100) }}%</td></tr>{% else %}<tr><td colspan="3">אין הצעות</td></tr>{% endfor %}</table>

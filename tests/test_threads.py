@@ -70,3 +70,29 @@ class ThreadsPageTests(AppTestCase):
 
     def test_owner_cannot_open_threads_page(self):
         self.assertEqual(self.login("owner@test").get("/sites/1/threads").status_code, 403)
+
+
+class ContinuityAndMergeTests(unittest.TestCase):
+    def test_trail_lists_every_protocol_oldest_first(self):
+        threads = T.build_threads([task(1, "נגרות", "א", ["05.07.26", "11.01.26", "05.07.26"])])
+        self.assertEqual([str(d) for d in threads[0]["rows"][0]["trail"]], ["2026-01-11", "2026-07-05"])
+
+    def test_in_latest_says_whether_the_task_is_in_the_newest_protocol(self):
+        import datetime as dt
+        latest = dt.date(2026, 7, 5)
+        tasks = [task(1, "נגרות", "א", ["05.07.26"]), task(2, "נגרות", "ב", ["11.01.26"])]
+        rows = {r["task"]["id"]: r["in_latest"] for r in T.build_threads(tasks, latest=latest)[0]["rows"]}
+        self.assertEqual(rows, {1: True, 2: False})
+
+    def test_identical_text_inside_one_thread_is_a_merge_group(self):
+        same = "החלפת דלת עץ בבניין הראשי"
+        tasks = [task(1, "נגרות", same, ["11.01.26"]), task(2, "נגרות", same, ["05.07.26"]),
+                 task(3, "נגרות", "צביעת חלונות בקומה שנייה")]
+        groups = T.merge_groups(T.build_threads(tasks))
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(sorted(groups[0][1]), [1, 2])
+
+    def test_no_merge_group_across_threads(self):
+        same = "החלפת דלת עץ בבניין הראשי"
+        tasks = [task(1, "נגרות", same), task(2, "דלתות", same)]
+        self.assertEqual(T.merge_groups(T.build_threads(tasks)), [])

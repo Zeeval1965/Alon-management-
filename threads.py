@@ -23,9 +23,11 @@ def _raw(task):
     return (task.get("topic") or "").strip(), task.get("text") or ""
 
 
-def build_threads(tasks, keyword="", read=None):
+def build_threads(tasks, keyword="", read=None, latest=None):
     """tasks: dicts with id, public_no, topic, text, status, assignee_text and dates (meeting date strings).
     read(task) -> (topic, text) as the approved pairs read them; defaults to the raw values.
+    latest: the date of the newest published protocol. Each row gets its protocol trail (every date the
+    task appears in, oldest first) and whether it is in the newest protocol (continuity).
     Returns the threads, largest first, each with rows sorted by the first protocol they appear in."""
     read = read or _raw
     kw = (keyword or "").strip()
@@ -44,11 +46,13 @@ def build_threads(tasks, keyword="", read=None):
     for name, items in groups.items():
         rows = []
         for t in items:
-            dates = [d for d in (parse_date(x) for x in t.get("dates", [])) if d]
+            dates = sorted({d for d in (parse_date(x) for x in t.get("dates", [])) if d})
             rows.append({
                 "task": t,
-                "first": min(dates) if dates else None,
-                "last": max(dates) if dates else None,
+                "first": dates[0] if dates else None,
+                "last": dates[-1] if dates else None,
+                "trail": dates,
+                "in_latest": (latest in dates) if latest else None,
                 "split": task_hygiene.split_numbered(t.get("text")),
             })
         rows.sort(key=lambda r: (r["first"] or dt.date.max, r["task"].get("public_no") or ""))
@@ -69,3 +73,19 @@ def suggestions(threads, read=None, threshold=0.6):
             records[t["id"]] = {**t, "topic": topic, "text": text}
     pairs = task_hygiene.similar_pairs(list(records.values()), threshold=threshold)
     return [p for p in pairs if owner.get(p["ids"][0]) != owner.get(p["ids"][1])]
+
+
+def merge_groups(threads, read=None):
+    """Tasks inside one thread whose text repeats (the same merge rules as the task-hygiene page).
+    Returns a list of (thread name, [task ids]). Dry run: nothing is merged here."""
+    read = read or _raw
+    out = []
+    for g in threads:
+        recs = []
+        for r in g["rows"]:
+            t = r["task"]
+            topic, text = read(t)
+            recs.append({**t, "topic": topic, "text": text})
+        for ids in task_hygiene.find_merge_groups(recs):
+            out.append((g["name"], ids))
+    return out
