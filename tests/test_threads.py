@@ -343,3 +343,20 @@ class DashboardCleanupTests(AppTestCase):
         self.assertNotIn("רשימה והיסטוריית גרסאות", html)
         self.assertNotIn('<input name="q" value="', html)
         self.assertIn("נמצאו", html)  # the all-records output itself is still shown
+
+
+class CollapsedHistoryTests(AppTestCase):
+    def test_only_latest_protocol_open_rest_collapsed(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'C1', '', 'סקילייט מקופל', 'בטיפול')")
+            tid = d.execute("SELECT id FROM tasks WHERE public_no='C1'").fetchone()[0]
+            for day in ("01.02.26", "02.03.26", "03.04.26"):
+                cur = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status, meeting_date) "
+                                "VALUES (1,'שבועית','p.pdf','[]','published',?)", (day,))
+                d.execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target) "
+                          "VALUES (?, ?, '1', '', 'סקילייט', '')", (tid, cur.lastrowid))
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?q=סקילייט&kind=הכל").get_data(as_text=True)
+        self.assertIn("<details", html)
+        self.assertIn("עוד 2 פרוטוקולים", html)

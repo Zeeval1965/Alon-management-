@@ -2439,9 +2439,13 @@ def site_search(site_id, embed=False):
 <div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
 <div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
-{% for e in g.history %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
+{% for e in g.history[:1] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
+{% if g.history|length > 1 %}<details style="margin-top:6px"><summary style="cursor:pointer;color:#5B2C91">עוד {{ g.history|length - 1 }} פרוטוקולים</summary>
+<table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
+{% for e in g.history[1:] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table></details>{% endif %}
 <p><a href="{{ g.link }}">פתיחת המשימה</a></p>
 </div>
+<hr style="border:0;border-top:2px dashed #BDBDBD;margin:14px 0">
 {% else %}<p>אין משימות.</p>
 {% endfor %}
 {% if dec_rows %}
