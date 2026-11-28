@@ -2234,6 +2234,7 @@ def site_search(site_id):
 
     # All record types: tasks, decisions, and every protocol row (drafts and rows that never became tasks).
     everything = []
+    task_groups, dec_rows, draft_rows, loose_rows = [], [], [], []
     if kind == "הכל" and terms:
         first_dates = {}
         for tid, dates_list in _task_dates(site_id).items():
@@ -2253,6 +2254,41 @@ def site_search(site_id):
                         "date": thread_engine.parse_date(r.get("meeting_date")), "topic": r.get("topic") or "",
                         "text": r.get("task") or "", "status": m["status"], "no": r.get("number") or ""})
         everything.sort(key=lambda e: (e["date"] or dt.date.max))
+
+        # Grouped by task: the overall status, the status history, and every protocol entry that matches.
+        occ_all = {}
+        for tid, day, otopic, otext in db().execute(
+                "SELECT o.task_id, m.meeting_date, o.topic, o.text FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+                "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
+            occ_all.setdefault(tid, []).append({"date": thread_engine.parse_date(day), "topic": otopic or "", "text": otext or ""})
+        status_log = {}
+        for tid, st, at in db().execute(
+                "SELECT l.task_id, l.status, l.changed_at FROM task_status_log l JOIN tasks t ON t.id = l.task_id "
+                "WHERE t.site_id=? ORDER BY l.id", (site_id,)).fetchall():
+            status_log.setdefault(tid, []).append(f"{st} ({(at or '')[:10]})")
+        for t in tasks:
+            matched = [e for e in occ_all.get(t["id"], [])
+                       if search_engine.matches(terms, search_engine.haystack([e["topic"], e["text"]], words), words)]
+            matched.sort(key=lambda e: (e["date"] or dt.date.max))
+            if not matched:
+                matched = [{"date": None, "topic": t["topic"] or "", "text": t["text"] or ""}]
+            days = [e["date"] for e in matched if e["date"]]
+            task_groups.append({
+                "no": t["public_no"] or "",
+                "text": t["text"] or "",
+                "current": t["status"],
+                "count": len({e["date"] for e in occ_all.get(t["id"], []) if e["date"]}),
+                "first": min(days) if days else None,
+                "last": max(days) if days else None,
+                "status_txt": " → ".join(status_log.get(t["id"], [])),
+                "history": matched,
+                "link": url_for("site_search", site_id=s["id"], kind="משימות", q=t["public_no"] or ""),
+            })
+        task_groups.sort(key=lambda g: (g["first"] or dt.date.max, g["no"]))
+        occ_texts = {e["text"].strip() for lst in occ_all.values() for e in lst}
+        dec_rows = [e for e in everything if e["type"] == "החלטה"]
+        draft_rows = [e for e in everything if e["type"].endswith("(טיוטה)")]
+        loose_rows = [e for e in everything if e["type"] == "שורת פרוטוקול" and e["text"].strip() not in occ_texts]
 
     sort = request.args.get("sort", "")
     direction = "desc" if request.args.get("dir") == "desc" else "asc"
@@ -2322,10 +2358,33 @@ def site_search(site_id):
 {% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
 {% if kind == 'הכל' and terms %}
-<p class="note">נמצאו {{ everything|length }} רשומות מכל הסוגים: משימות, החלטות, ושורות בכל הפרוטוקולים (כולל טיוטות).</p>
-<table><tr><th>סוג</th><th>תאריך</th><th>מספר</th><th>נושא</th><th>טקסט</th><th>סטטוס</th></tr>
-{% for e in everything %}<tr><td>{{ e.type }}</td><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ e.no }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td><td>{{ e.status }}</td></tr>
-{% else %}<tr><td colspan="6">אין תוצאות</td></tr>{% endfor %}</table>
+<p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
+{% for g in task_groups %}
+<div style="border:0.5px solid var(--border);border-radius:12px;padding:10px 14px;margin:12px 0">
+<div><b>{{ g.no }}</b> · {{ hl(g.text, terms) }}</div>
+<div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
+<div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
+<table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
+{% for e in g.history %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
+<p><a href="{{ g.link }}">פתיחת המשימה</a></p>
+</div>
+{% else %}<p>אין משימות.</p>
+{% endfor %}
+{% if dec_rows %}
+<h3>החלטות</h3>
+<table><tr><th>תאריך</th><th>נושא</th><th>החלטה</th></tr>
+{% for e in dec_rows %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
+{% endif %}
+{% if draft_rows %}
+<h3>שורות בטיוטות (לא פורסמו)</h3>
+<table><tr><th>תאריך</th><th>מספר</th><th>נושא</th><th>רישום</th></tr>
+{% for e in draft_rows %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ e.no }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
+{% endif %}
+{% if loose_rows %}
+<h3>שורות פרוטוקול שלא הפכו למשימה</h3>
+<table><tr><th>תאריך</th><th>מספר</th><th>נושא</th><th>רישום</th></tr>
+{% for e in loose_rows %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ e.no }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
+{% endif %}
 {% endif %}
 {% if kind == 'משימות' and (active or not q) %}
 <table><tr>{% for h in task_heads %}<th><a href="{{ h['url'] }}">{{ h['label'] }} {{ h['arrow'] }}</a></th>{% endfor %}</tr>
@@ -2354,7 +2413,8 @@ def site_search(site_id):
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
 """, q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
-        shown=shown, everything=everything, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
+        shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
+        loose_rows=loose_rows, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
         task_heads=task_heads, dec_heads=dec_heads, sclass=STATUS_CLASS, status_options=task_status_names())
 
 
