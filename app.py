@@ -2184,11 +2184,13 @@ def site_search(site_id):
     """Search and filter: tasks or decisions; by words, status, contact, topic; quick views."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     q = (request.args.get("q") or "").strip()
-    kind = request.args.get("kind") if request.args.get("kind") in ("משימות", "החלטות", "הכל") else "משימות"
     view = request.args.get("view") if request.args.get("view") in ("open", "done", "info", "repeat3", "awaiting", "aged", "repeat2") else ""
     status = request.args.get("status") or ""
     topic = request.args.get("topic") or ""
     contact_id = request.args.get("contact", type=int)
+    # Default is the all-records search, unless a quick view or a task filter asks for the task list.
+    default_kind = "משימות" if (view or status or topic or contact_id) else "הכל"
+    kind = request.args.get("kind") if request.args.get("kind") in ("משימות", "החלטות", "הכל") else default_kind
     terms = search_terms(q)
     active = bool(terms or status or topic or contact_id or view)
     words = approved_equivalents(site_id, kind="word")

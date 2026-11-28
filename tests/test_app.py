@@ -1288,9 +1288,9 @@ class SearchSortTests(AppTestCase):
             A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'S2','א','משימה א','בטיפול')")
             A.db().commit()
         c = self.login("sup@test")
-        asc = c.get("/sites/1/search?view=&sort=topic&dir=asc").get_data(as_text=True)
+        asc = c.get("/sites/1/search?kind=משימות&view=&sort=topic&dir=asc").get_data(as_text=True)
         self.assertLess(asc.index(">משימה א<"), asc.index(">משימה ב<"))
-        desc = c.get("/sites/1/search?sort=topic&dir=desc").get_data(as_text=True)
+        desc = c.get("/sites/1/search?kind=משימות&sort=topic&dir=desc").get_data(as_text=True)
         self.assertLess(desc.index(">משימה ב<"), desc.index(">משימה א<"))
         self.assertIn("sort=topic", asc)
 
@@ -1300,7 +1300,7 @@ class SearchStatusPopupTests(AppTestCase):
         with A.app.app_context():
             A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'Q1','חשמל','בדיקת חלון','פתוחה')")
             A.db().commit()
-        html = self.login("sup@test").get("/sites/1/search").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1/search?kind=משימות").get_data(as_text=True)
         self.assertIn("<dialog", html)
         self.assertIn("showModal()", html)
         self.assertIn("data-ajax", html)
@@ -1429,7 +1429,7 @@ class TaskSearchTests(AppTestCase):
             d.commit()
 
     def search(self, q):
-        return self.login("owner@test").get("/sites/1/search", query_string={"q": q}).get_data(as_text=True)
+        return self.login("owner@test").get("/sites/1/search", query_string={"q": q, "kind": "משימות"}).get_data(as_text=True)
 
     def test_single_word_finds_task(self):
         self.assertIn(">S1<", self.search("דיפון"))
@@ -1501,7 +1501,7 @@ class FilterTests(AppTestCase):
             d.commit()
 
     def get(self, **params):
-        return self.login("owner@test").get("/sites/1/search", query_string=params).get_data(as_text=True)
+        return self.login("owner@test").get("/sites/1/search", query_string={"kind": "משימות", **params}).get_data(as_text=True)
 
     def test_open_view_hides_done_tasks(self):
         html = self.get(view="open")
