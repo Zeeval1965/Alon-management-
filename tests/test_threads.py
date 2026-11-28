@@ -275,3 +275,28 @@ class DashboardSearchBoxTests(AppTestCase):
         self.assertIn('name="kind" value="הכל"', html)
         self.assertIn("חיפוש בכל הרשומות של האתר", html)
         self.assertLess(html.index("חיפוש בכל הרשומות של האתר"), html.index("עלייה לקרקע"))
+
+
+class MostRepeatedTasksTests(AppTestCase):
+    def test_tasks_with_most_mentions_listed_with_search_link(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'M1', '', 'סקילייט חוזר', 'פתוחה')")
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'M2', '', 'סקילייט פעם אחת', 'פתוחה')")
+            ids = {r["public_no"]: r["id"] for r in d.execute("SELECT id, public_no FROM tasks WHERE site_id=1").fetchall()}
+            for day in ("01.02.26", "02.03.26", "03.04.26"):
+                cur = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status, meeting_date) "
+                                "VALUES (1,'שבועית','p.pdf','[]','published',?)", (day,))
+                d.execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target) "
+                          "VALUES (?, ?, '1', '', 'סקילייט', '')", (ids["M1"], cur.lastrowid))
+            cur = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status, meeting_date) "
+                            "VALUES (1,'שבועית','p.pdf','[]','published','04.05.26')")
+            d.execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target) "
+                      "VALUES (?, ?, '1', '', 'סקילייט', '')", (ids["M2"], cur.lastrowid))
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?q=סקילייט&kind=הכל").get_data(as_text=True)
+        self.assertIn("משימות שחוזרות הכי הרבה על המילה", html)
+        self.assertIn("</mark> חוזר", html[html.index("משימות שחוזרות הכי הרבה"):])
+        # The task mentioned once is not in the repeat list.
+        block = html[html.index("משימות שחוזרות הכי הרבה"):html.index("נמצאו ", html.index("משימות שחוזרות הכי הרבה"))]
+        self.assertNotIn("פעם אחת", block)

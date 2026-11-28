@@ -2249,6 +2249,7 @@ def site_search(site_id):
     everything = []
     task_groups, dec_rows, draft_rows, loose_rows = [], [], [], []
     mention_total = done_n = open_n = 0
+    most_repeated = []
     if kind == "הכל" and terms:
         first_dates = {}
         for tid, dates_list in _task_dates(site_id).items():
@@ -2311,6 +2312,9 @@ def site_search(site_id):
         draft_rows = [e for e in everything if e["type"].endswith("(טיוטה)")]
         loose_rows = [e for e in everything if e["type"] == "שורת פרוטוקול" and e["text"].strip() not in occ_texts]
         mention_total = sum(g["mentions"] for g in task_groups) + len(draft_rows) + len(loose_rows)
+        # Tasks that keep coming back for this word: most mentions first, then most protocols.
+        most_repeated = sorted((g for g in task_groups if g["mentions"] >= 2),
+                               key=lambda g: (-g["mentions"], -g["count"]))[:10]
         done_n = sum(1 for g in task_groups if g["dot"] == LED_DONE)
         open_n = sum(1 for g in task_groups if g["dot"] == LED_OPEN)
 
@@ -2389,6 +2393,13 @@ def site_search(site_id):
 <div style="background:#FFF9EE;border:1px solid #FBE7BE;border-top:4px solid #F9A825;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#B26A00">פתוחות</div><b style="display:block;font-size:40px;line-height:1.15;color:#B26A00">{{ open_n }}</b><span style="font-size:14px;color:#8A5A00">משימות פתוחות</span></div>
 </div>
 <p class="note" style="font-size:15px"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#2E7D32;vertical-align:middle"></span> בוצע &nbsp; <span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#F9A825;vertical-align:middle"></span> פתוחה &nbsp; <span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:#9E9E9E;vertical-align:middle"></span> לידיעה / בוטלה</p>
+{% if most_repeated %}
+<h3>משימות שחוזרות הכי הרבה על המילה</h3>
+<table class="cards"><tr><th>משימה</th><th>איזכורים</th><th>פרוטוקולים</th><th>סטטוס</th><th>חיפוש</th></tr>
+{% for g in most_repeated %}<tr style="background:{{ g.tint }}"><td data-label="משימה"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no }}</b> · {{ hl(g.text, terms) }}</td>
+<td data-label="איזכורים"><b>{{ g.mentions }}</b></td><td data-label="פרוטוקולים">{{ g.count }}</td><td data-label="סטטוס">{{ g.current }}</td>
+<td data-label="חיפוש"><a href="{{ g.link }}">לחיפוש המשימה</a></td></tr>{% endfor %}</table>
+{% endif %}
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
 {% for g in task_groups %}
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
@@ -2445,7 +2456,7 @@ def site_search(site_id):
 """, q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
-        loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
+        loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, most_repeated=most_repeated, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
         task_heads=task_heads, dec_heads=dec_heads, sclass=STATUS_CLASS, status_options=task_status_names())
 
 
