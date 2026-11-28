@@ -2375,10 +2375,11 @@ def site_search(site_id):
 {% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
 {% if kind == 'הכל' and terms %}
-<div class="kpi-row" style="display:flex;gap:10px;flex-wrap:wrap;margin:10px 0">
-<div style="border:0.5px solid var(--border);border-radius:10px;padding:8px 12px"><b>{{ mention_total }}</b> אזכורים של המילה</div>
-<div style="border:0.5px solid var(--border);border-radius:10px;padding:8px 12px"><b>{{ done_n }}</b> מתוך {{ task_groups|length }} משימות הושלמו (בוצע)</div>
-<div style="border:0.5px solid var(--border);border-radius:10px;padding:8px 12px"><b>{{ open_n }}</b> משימות פתוחות</div>
+<div class="kpis">
+<div class="kpi" style="border-top:4px solid #7A8699"><b style="color:#5B6676">{{ mention_total }}</b><span>אזכורים של המילה</span></div>
+<div class="kpi" style="border-top:4px solid #2E7D32"><b style="color:#2E7D32">{{ done_n }}</b><span>מתוך {{ task_groups|length }} משימות הושלמו (בוצע)</span>
+<div style="height:8px;background:#E9ECEF;border-radius:4px;overflow:hidden;margin-top:8px"><div style="height:100%;width:{{ (done_n * 100 // task_groups|length) if task_groups else 0 }}%;background:#2E7D32"></div></div></div>
+<div class="kpi{% if open_n %} warn{% endif %}" style="border-top:4px solid #F9A825"><b style="color:#B26A00">{{ open_n }}</b><span>משימות פתוחות</span></div>
 </div>
 <p class="note"><span style="color:#2E7D32">●</span> בוצע &nbsp; <span style="color:#F9A825">●</span> פתוחה &nbsp; <span style="color:#9E9E9E">●</span> לידיעה / בוטלה</p>
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
