@@ -255,3 +255,21 @@ class AllRecordsOrderingAndMetricsTests(AppTestCase):
         self.assertIn("background:#FFF6E0", html)
         self.assertIn("background:#EAF6EC", html)
         self.assertIn("background:#F2F2F2", html)
+
+
+class SearchDefaultKindTests(AppTestCase):
+    def test_plain_search_page_defaults_to_all_records(self):
+        html = self.login("sup@test").get("/sites/1/search").get_data(as_text=True)
+        self.assertIn("<option selected>הכל</option>", html)
+
+    def test_quick_view_keeps_task_list(self):
+        html = self.login("sup@test").get("/sites/1/search?view=open").get_data(as_text=True)
+        self.assertIn("<option selected>משימות</option>", html)
+
+
+class DashboardSearchBoxTests(AppTestCase):
+    def test_site_dashboard_opens_with_all_records_search(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn('name="kind" value="הכל"', html)
+        self.assertIn("חיפוש בכל הרשומות של האתר", html)
+        self.assertLess(html.index("חיפוש בכל הרשומות של האתר"), html.index("עלייה לקרקע"))

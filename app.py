@@ -3917,6 +3917,12 @@ def site_view(site_id):
     topic_top = max((c for _, c in topic_counts), default=1)
     topic_rows = [{"name": n, "n": c, "w": round(100 * c / topic_top)} for n, c in topic_counts]
     return page(s["name"], """
+<form method="get" action="{{ url_for('site_search', site_id=s['id']) }}" role="search" style="background:#FBE9E9;border:2px solid #C62828;border-radius:12px;padding:14px;margin:6px 0 16px">
+<label for="home-q" style="display:block;font-size:20px;font-weight:700;color:#C62828;margin-bottom:8px">חיפוש בכל הרשומות של האתר</label>
+<input id="home-q" name="q" placeholder="הקלידו מילה, או צמד מילים בגרשיים" style="width:100%;box-sizing:border-box;font-size:18px;padding:12px;border:1px solid #C62828;border-radius:8px">
+<input type="hidden" name="kind" value="הכל">
+<button style="width:100%;margin-top:10px;font-size:18px;padding:12px;border-radius:8px">חיפוש</button>
+</form>
 {% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
