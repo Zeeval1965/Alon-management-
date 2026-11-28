@@ -1,0 +1,72 @@
+"""Topic threads: grouping by topic, keyword for tasks with no topic, sub-items, and suggestions only.
+Run from the app folder:  python3 -m unittest discover -s tests -p "test_threads.py" """
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+
+import threads as T  # noqa: E402
+from test_app import AppTestCase  # noqa: E402
+
+
+def task(i, topic, text, dates=(), status="בטיפול", public_no=None):
+    return {"id": i, "public_no": public_no or f"S{i}", "topic": topic, "text": text,
+            "status": status, "assignee_text": "", "dates": list(dates)}
+
+
+class BuildThreadsTests(unittest.TestCase):
+    def test_tasks_group_by_topic_and_sort_by_first_protocol(self):
+        tasks = [task(1, "נגרות שימור", "חלון לדוגמה", ["05.07.26"]),
+                 task(2, "נגרות שימור", "הדגם הנבחר", ["11.01.26"]),
+                 task(3, "חשמל", "לוח ראשי", ["01.02.26"])]
+        threads = T.build_threads(tasks)
+        self.assertEqual([g["name"] for g in threads], ["נגרות שימור", "חשמל"])
+        self.assertEqual([r["task"]["id"] for r in threads[0]["rows"]], [2, 1])
+
+    def test_blank_topic_joins_only_when_keyword_is_in_text(self):
+        tasks = [task(1, "", "נגרות שימור: חלון"), task(2, "", "צבע חוץ")]
+        threads = T.build_threads(tasks, keyword="נגרות")
+        self.assertEqual(len(threads), 1)
+        self.assertEqual(threads[0]["name"], "נגרות")
+        self.assertEqual([r["task"]["id"] for r in threads[0]["rows"]], [1])
+        self.assertEqual(T.build_threads(tasks), [])
+
+    def test_numbered_items_become_sub_items(self):
+        tasks = [task(1, "נגרות", "נגרות שימור - 1. הקבלן נדרש 2. לבצע בדיקה")]
+        row = T.build_threads(tasks)[0]["rows"][0]
+        self.assertIsNotNone(row["split"])
+        self.assertEqual([body for _, body in row["split"]["items"]], ["הקבלן נדרש", "לבצע בדיקה"])
+
+    def test_first_and_last_dates_come_from_protocols(self):
+        threads = T.build_threads([task(1, "נגרות", "א", ["11.01.26", "05.07.26"])])
+        row = threads[0]["rows"][0]
+        self.assertEqual(str(row["first"]), "2026-01-11")
+        self.assertEqual(str(row["last"]), "2026-07-05")
+
+
+class SuggestionsTests(unittest.TestCase):
+    def test_similar_tasks_in_different_threads_are_suggested_not_merged(self):
+        tasks = [task(1, "נגרות", "החלפת דלת עץ בבניין הראשי"),
+                 task(2, "דלתות", "החלפת דלת עץ בבניין הראשי הקיים")]
+        threads = T.build_threads(tasks)
+        pairs = T.suggestions(threads)
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(sorted(pairs[0]["ids"]), [1, 2])
+
+    def test_similar_tasks_in_the_same_thread_are_not_suggested(self):
+        tasks = [task(1, "נגרות", "החלפת דלת עץ בבניין הראשי"),
+                 task(2, "נגרות", "החלפת דלת עץ בבניין הראשי הקיים")]
+        self.assertEqual(T.suggestions(T.build_threads(tasks)), [])
+
+
+class ThreadsPageTests(AppTestCase):
+    def test_supervisor_sees_threads_page(self):
+        r = self.login("sup@test").get("/sites/1/threads?q=נגרות")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("חוטי נושא", r.get_data(as_text=True))
+
+    def test_owner_cannot_open_threads_page(self):
+        self.assertEqual(self.login("owner@test").get("/sites/1/threads").status_code, 403)

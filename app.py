@@ -18,6 +18,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import drive_storage
 import protocol_engine
 import task_hygiene
+import threads as thread_engine
 from protocol_parser import extract_rows, extract_supervision_items
 
 DB_PATH = os.environ.get("APP_DB", os.path.join(os.path.dirname(__file__), "app.db"))
@@ -1335,7 +1336,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "assign_task": "tasks",
     "decisions_view": "decisions",
@@ -2869,6 +2870,7 @@ main{flex:1;min-width:0}
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
+    ("משימות", "חוטי נושא", "topic_threads_view", "tasks"),
     ("משימות", "ללא שיוך ותיקונים", "site_warnings", "tasks"),
     ("משימות", "שיוך משימות", "assignments", "tasks"),
     ("משימות", "להדפסה", "site_print", "tasks"),
@@ -4242,6 +4244,54 @@ def apply_word_pairs(site_id, records):
     for r in records:
         r["text"] = " ".join(words.get(w, w) for w in (r["text"] or "").split())
     return records
+
+
+@app.route("/sites/<int:site_id>/threads")
+def topic_threads_view(site_id):
+    """Main-topic threads: tasks grouped by topic (or by a keyword for tasks with no topic), in date order,
+    with numbered sub-items. Similar tasks in different threads are suggestions for the supervisor."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    keyword = request.args.get("q", "").strip()
+    tasks = [dict(r) for r in db().execute(
+        "SELECT id, public_no, topic, text, status, assignee_text FROM tasks WHERE site_id=?", (site_id,)).fetchall()]
+    dates = {}
+    for r in db().execute(
+            "SELECT o.task_id, m.meeting_date FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+            "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
+        dates.setdefault(r[0], []).append(r[1])
+    for t in tasks:
+        t["dates"] = dates.get(t["id"], [])
+    # Approved pairs only: topics and words are read as their approved canonical forms.
+    reads = [{"id": t["id"], "topic": t["topic"] or "", "text": t["text"] or ""} for t in tasks]
+    apply_topic_pairs(site_id, reads)
+    read_by_id = {r["id"]: r for r in reads}
+
+    def read(t):
+        r = read_by_id[t["id"]]
+        return r["topic"], r["text"]
+
+    threads = thread_engine.build_threads(tasks, keyword=keyword, read=read)
+    similar = thread_engine.suggestions(threads, read=read)
+    label = {t["id"]: f"{t['public_no'] or ''}: {(t['text'] or '')[:90]}" for t in tasks}
+    return page("חוטי נושא - " + s["name"], """
+<form method="get" style="margin:8px 0">
+<input name="q" value="{{ keyword }}" placeholder="מילת מפתח למשימות בלי נושא, למשל: נגרות" style="padding:8px;width:100%;max-width:420px">
+<button>הצג</button>
+</form>
+<p class="note">משימה נכנסת לחוט לפי הנושא שלה. משימה בלי נושא נכנסת לחוט רק אם מילת המפתח מופיעה בטקסט שלה.</p>
+{% for g in threads %}
+<h3>{{ g.name }} <span class="note">({{ g.count }} משימות)</span></h3>
+<table class="cards"><tr><th>פרוטוקול ראשון</th><th>#</th><th>משימה</th><th>אחראי</th><th>סטטוס</th></tr>
+{% for r in g.rows %}<tr><td data-label="פרוטוקול">{{ r.first.strftime('%d.%m.%y') if r.first else '' }}</td><td data-label="#">{{ r.task.public_no|pubno }}</td><td data-label="משימה" style="width:100%">{% if r.split %}{{ r.split.head }}<ol>{% for n, body in r.split['items'] %}<li>{{ body }}</li>{% endfor %}</ol>{% else %}{{ r.task.text }}{% endif %}</td><td data-label="אחראי">{{ r.task.assignee_text or '' }}</td><td data-label="סטטוס">{{ r.task.status }}</td></tr>{% endfor %}</table>
+{% else %}<p>אין משימות להצגה. אפשר לחפש לפי מילת מפתח.</p>
+{% endfor %}
+<h3>הצעות לאישור המפקח (דומות בחוטים שונים, לא מתמזגות אוטומטית)</h3>
+<table class="cards"><tr><th>משימה</th><th>דומה ל</th><th>דמיון</th></tr>
+{% for p in similar %}<tr><td>{{ labels[p.ids[0]] }}</td><td>{{ labels[p.ids[1]] }}</td><td>{{ '%.0f' % (p.score * 100) }}%</td></tr>{% else %}<tr><td colspan="3">אין הצעות</td></tr>{% endfor %}</table>
+<p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
+""", threads=threads, similar=similar, labels=label, keyword=keyword, s=s)
 
 
 @app.route("/sites/<int:site_id>/progress-board")
