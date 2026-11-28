@@ -6,6 +6,7 @@ suggestions for the supervisor; nothing is merged here.
 """
 import datetime as dt
 
+import search_engine
 import task_hygiene
 
 
@@ -93,21 +94,23 @@ def merge_groups(threads, read=None):
     return out
 
 
-def keyword_thread(tasks, keyword, read=None, latest=None, history=None):
-    """The main thread for a keyword: every task whose topic or text contains it, in date order,
-    whoever is responsible and whatever the topic says. history maps a task id to the (topic, text)
-    it was recorded with in each published protocol, so an older wording still counts.
+def keyword_thread(tasks, keyword, read=None, latest=None, history=None, words=None):
+    """The main thread for a keyword: every task whose topic or text matches the search rule (every term,
+    approved word pairs applied), in date order, whoever is responsible and whatever the topic says.
+    history maps a task id to the (topic, text) it was recorded with in each published protocol.
     Returns None when no keyword is given."""
     read = read or _raw
     history = history or {}
-    kw = (keyword or "").strip().lower()
-    if not kw:
+    terms = search_engine.search_terms(keyword)
+    if not terms:
         return None
     rows = []
     for t in tasks:
         topic, text = read(t)
-        seen = [(topic, text)] + list(history.get(t["id"], []))
-        if any(kw in (a or "").lower() or kw in (b or "").lower() for a, b in seen):
+        parts = [topic, text]
+        for old_topic, old_text in history.get(t["id"], []):
+            parts += [old_topic, old_text]
+        if search_engine.matches(terms, search_engine.haystack(parts, words), words):
             rows.append(_row(t, latest))
     rows.sort(key=lambda r: (r["first"] or dt.date.max, r["task"].get("public_no") or ""))
-    return {"name": kw, "rows": rows, "count": len(rows)}
+    return {"name": keyword.strip(), "rows": rows, "count": len(rows)}

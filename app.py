@@ -18,6 +18,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import drive_storage
 import protocol_engine
 import task_hygiene
+import search_engine
 import threads as thread_engine
 from protocol_parser import extract_rows, extract_supervision_items
 
@@ -2127,9 +2128,18 @@ def assignments(site_id):
 
 
 def search_terms(q):
-    """Words, or quoted phrases ("ליאור ישראלי"). Every term must appear in the task."""
-    terms = [m.group(1) or m.group(2) for m in re.finditer(r'"([^"]+)"|(\S+)', q or "")]
-    return [t.strip() for t in terms if t and t.strip()]
+    """Words, or quoted phrases ("ליאור ישראלי"). Every term must appear. Shared with every search screen."""
+    return search_engine.search_terms(q)
+
+
+def _task_history(site_id):
+    """Task id -> (topic, text) as each published protocol recorded it, so an older wording is still found."""
+    out = {}
+    for r in db().execute(
+            "SELECT o.task_id, o.topic, o.text FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+            "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
+        out.setdefault(r[0], []).append((r[1] or "", r[2] or ""))
+    return out
 
 
 def highlight(value, terms):
@@ -2158,6 +2168,8 @@ def site_search(site_id):
     contact_id = request.args.get("contact", type=int)
     terms = search_terms(q)
     active = bool(terms or status or topic or contact_id or view)
+    words = approved_equivalents(site_id, kind="word")
+    history = _task_history(site_id)
 
     statuses = [r[0] for r in db().execute(
         "SELECT DISTINCT status FROM tasks WHERE site_id=? AND status IS NOT NULL ORDER BY status", (site_id,)).fetchall()]
@@ -2194,17 +2206,18 @@ def site_search(site_id):
                 continue
             if contact_id and t["id"] not in linked:
                 continue
-            haystack = " ".join(str(t[k] or "") for k in ("public_no", "topic", "text", "assignee_text",
-                                                          "status", "target_text")).lower()
-            if all(term.lower() in haystack for term in terms):
+            parts = [t[k] for k in ("public_no", "topic", "text", "assignee_text", "status", "target_text")]
+            for old_topic, old_text in history.get(t["id"], []):
+                parts += [old_topic, old_text]
+            if search_engine.matches(terms, search_engine.haystack(parts, words), words):
                 tasks.append(t)
     if kind == "החלטות":
         for d in db().execute("SELECT * FROM decisions WHERE site_id=? ORDER BY decided_on DESC, id DESC",
                               (site_id,)).fetchall():
             if topic and (d["topic"] or "") != topic:
                 continue
-            haystack = " ".join(str(d[k] or "") for k in ("topic", "text", "source", "decided_on")).lower()
-            if all(term.lower() in haystack for term in terms):
+            parts = [d[k] for k in ("topic", "text", "source", "decided_on")]
+            if search_engine.matches(terms, search_engine.haystack(parts, words), words):
                 decisions.append(d)
 
     sort = request.args.get("sort", "")
@@ -4279,7 +4292,8 @@ def topic_threads_view(site_id):
         return r["topic"], r["text"]
 
     # The keyword's main thread holds every task that mentions it; the other threads hold the rest, by topic.
-    main = thread_engine.keyword_thread(tasks, keyword, read=read, latest=latest, history=history)
+    words = approved_equivalents(site_id, kind="word")
+    main = thread_engine.keyword_thread(tasks, keyword, read=read, latest=latest, history=history, words=words)
     in_main = {r["task"]["id"] for r in main["rows"]} if main else set()
     rest = [t for t in tasks if t["id"] not in in_main]
     threads = ([main] if main else []) + thread_engine.build_threads(rest, read=read, latest=latest)

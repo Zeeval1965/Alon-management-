@@ -124,6 +124,51 @@ class KeywordHistoryTests(unittest.TestCase):
         self.assertEqual(T.keyword_thread(tasks, "סקילייט")["rows"], [])
 
 
+class SharedSearchRuleTests(unittest.TestCase):
+    def test_approved_variant_in_text_matches_the_canonical_term(self):
+        words = {"סקיליייט": "סקילייט"}
+        text = T.search_engine.haystack(["סקיליייט: תתקיים פגישה"], words)
+        self.assertTrue(T.search_engine.matches(["סקילייט"], text, words))
+
+    def test_canonical_text_matches_a_variant_term(self):
+        words = {"סקיליייט": "סקילייט"}
+        text = T.search_engine.haystack(["סקילייט עבר לטיפול"], words)
+        self.assertTrue(T.search_engine.matches(["סקיליייט"], text, words))
+
+    def test_without_approved_pairs_a_variant_does_not_match(self):
+        text = T.search_engine.haystack(["סקיליייט עבר לטיפול"])
+        self.assertFalse(T.search_engine.matches(["סקילייט"], text))
+
+    def test_every_term_must_appear_and_phrases_stay_together(self):
+        text = T.search_engine.haystack(["צביעת חלונות בקומה שנייה"])
+        self.assertTrue(T.search_engine.matches(["צביעת", "שנייה"], text))
+        self.assertFalse(T.search_engine.matches(["צביעת", "מטבח"], text))
+        self.assertEqual(T.search_engine.search_terms('"צביעת חלונות" שנייה'), ["צביעת חלונות", "שנייה"])
+
+
+class SharedSearchPageTests(AppTestCase):
+    def test_task_search_finds_an_older_wording_from_a_published_protocol(self):
+        with A.app.app_context():
+            d = A.db()
+            tid = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'H7', '', 'צביעה', 'בטיפול')").lastrowid
+            mid = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status, meeting_date) "
+                            "VALUES (1,'שבועית','h.pdf','[]','published','12.04.26')").lastrowid
+            d.execute("INSERT INTO task_occurrences(task_id, meeting_id, topic, text) VALUES (?,?,?,?)",
+                      (tid, mid, "", "סקילייט עבר לטיפול הנציגות"))
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?q=סקילייט").get_data(as_text=True)
+        self.assertIn(">H7<", html)
+
+    def test_task_search_applies_an_approved_word_pair(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'H8', '', 'סקיליייט בדיקה', 'בטיפול')")
+            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status) VALUES (1,'word','סקיליייט','סקילייט','מאושר')")
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?q=סקילייט").get_data(as_text=True)
+        self.assertIn(">H8<", html)
+
+
 class KeywordTimelinePageTests(AppTestCase):
     def test_keyword_page_shows_timeline_with_highlighted_word(self):
         with A.app.app_context():
