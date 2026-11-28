@@ -2180,7 +2180,7 @@ def highlight(value, terms):
 
 
 @app.route("/sites/<int:site_id>/search")
-def site_search(site_id):
+def site_search(site_id, embed=False):
     """Search and filter: tasks or decisions; by words, status, contact, topic; quick views."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     q = (request.args.get("q") or "").strip()
@@ -2359,7 +2359,7 @@ def site_search(site_id):
     dec_heads = heads([("נושא", "topic"), ("החלטה", "text"), ("תאריך", "date"), ("מקור", "source")])
 
     shown = tasks if kind == "משימות" else decisions
-    return page("חיפוש וחיתוך - " + s["name"], """
+    search_body = """
 <p>
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}">משימות פתוחות</a> ·
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}">משימות שבוצעו</a> ·
@@ -2403,14 +2403,14 @@ def site_search(site_id):
 {% if most_repeated %}
 <h3>משימות שחוזרות הכי הרבה על המילה</h3>
 <table class="cards"><tr><th>משימה</th><th>איזכורים</th><th>פרוטוקולים</th><th>סטטוס</th><th>חיפוש</th></tr>
-{% for g in most_repeated %}<tr style="background:{{ g.tint }}"><td data-label="משימה"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no }}</b> · {{ hl(g.text, terms) }}</td>
+{% for g in most_repeated %}<tr style="background:{{ g.tint }}"><td data-label="משימה"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · {{ hl(g.text, terms) }}</td>
 <td data-label="איזכורים"><b>{{ g.mentions }}</b></td><td data-label="פרוטוקולים">{{ g.count }}</td><td data-label="סטטוס">{{ g.current }}</td>
 <td data-label="חיפוש"><a href="{{ g.link }}">לחיפוש המשימה</a></td></tr>{% endfor %}</table>
 {% endif %}
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
 {% for g in task_groups %}
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
-<div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no }}</b> · {{ hl(g.text, terms) }}</div>
+<div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · {{ hl(g.text, terms) }}</div>
 <div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
 <div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
@@ -2460,11 +2460,15 @@ def site_search(site_id):
 {% else %}<tr><td colspan="4">אין החלטות תואמות</td></tr>{% endfor %}</table>
 {% endif %}
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
-""", q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
+"""
+    ctx = dict(q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
         loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, most_repeated=most_repeated, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
         task_heads=task_heads, dec_heads=dec_heads, sclass=STATUS_CLASS, status_options=task_status_names())
+    if embed:
+        return render_template_string(search_body, **ctx)
+    return page("חיפוש וחיתוך - " + s["name"], search_body, **ctx)
 
 
 @app.route("/sites/<int:site_id>/audit")
@@ -3955,24 +3959,7 @@ def site_view(site_id):
 {% endfor %}</table>{% else %}<p class="note">עדיין לא הועלו תוכניות.</p>{% endif %}
 <p><a href="{{ url_for('plans_view', site_id=s['id']) }}">העלאת תוכנית</a></p>
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:8px 0">
-<a class="kpi warn" href="{{ url_for('site_view', site_id=s['id'], sort='target') }}" style="border:1px solid #c62828"><b data-live="late" style="color:#c62828">{{ kp.late }}</b><span>משימות באיחור</span></a>
-<a class="kpi warn" href="{{ url_for('site_search', site_id=s['id'], view='aged') }}"><b data-live="aged_over_30">{{ kp.aged_over_30 }}</b><span>פתוחות מעל 30 יום</span></a>
-<a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><b data-live="open">{{ kp.open }}</b><span>סה"כ משימות פתוחות</span></a>
-<a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><b data-live="closed">{{ kp.closed }}</b><span>נסגרו</span></a>
-</div>
-<p class="note">ממתינות לאישור: <a href="{{ url_for('site_search', site_id=s['id'], view='awaiting') }}">{{ kp.awaiting_approval }}</a> · חזרו בפרוטוקולים: <a href="{{ url_for('site_search', site_id=s['id'], view='repeat2') }}">{{ kp.repeats_open }}</a> · אחוז סגירה: {{ pct }}%</p>
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin:8px 0">
-<div class="kpi" style="text-align:right"><b style="font-size:16px">משימות ישנות ופתוחות (מעל 30 יום)</b>
-{% for a in aged_rows %}<div style="padding:6px 0;border-top:1px solid #eee"><span style="color:#c62828;font-weight:700">{{ a.days }} יום</span> · {{ a.t['text'][:90] }}</div>{% else %}<div>אין משימות ישנות.</div>{% endfor %}
-<p class="note"><a href="{{ url_for('site_search', site_id=s['id'], view='aged') }}">לרשימה המלאה</a></p></div>
-<div class="kpi" style="text-align:right"><b style="font-size:16px">נושאים מעכבים (הכי הרבה פתוחים)</b>
-{% for t in topic_rows %}<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><b style="width:36px;color:#c62828">{{ t.n }}</b><span style="flex:1;background:#eee;height:10px;border-radius:5px"><span style="display:block;height:10px;border-radius:5px;background:#e57373;width:{{ t.w }}%"></span></span><span style="min-width:90px">{{ t.name }}</span></div>{% else %}<div>אין משימות פתוחות.</div>{% endfor %}</div>
-<div class="kpi" style="text-align:right"><b style="font-size:16px">סיכום והמלצות לפעולה</b>
-<div style="padding:6px 0"><span style="color:#c62828;font-weight:700">{{ kp.late }}</span> משימות באיחור – נדרש טיפול מיידי מול האחראים</div>
-<div style="padding:6px 0"><span style="color:#c62828;font-weight:700">{{ kp.aged_over_30 }}</span> משימות פתוחות מעל 30 יום – מומלץ ישיבת סטטוס ממוקדת</div>
-<div style="padding:6px 0">נושאים מרכזיים מעכבים: {{ top_topics|join(', ') or 'אין' }}</div></div>
-</div>
+{{ search_html|safe }}
 <div class="kpis" style="display:none">
 <a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><b data-live="open">{{ kp.open }}</b><span>משימות פתוחות</span></a>
 <a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='awaiting') }}"><b data-live="awaiting_approval">{{ kp.awaiting_approval }}</b><span>ממתינות לאישור</span></a>
@@ -4043,7 +4030,7 @@ def site_view(site_id):
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
 {% for t in done_t %}<tr class="done"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
-        s=s, kp=kp, pct=pct, status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        s=s, kp=kp, pct=pct, search_html=site_search(site_id, embed=True), status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",

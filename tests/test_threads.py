@@ -315,3 +315,11 @@ class EmptySearchAllTasksTests(AppTestCase):
         self.assertIn("בטיפול</b>", html)
         self.assertNotIn("אזכורים של המילה", html)
         self.assertLess(html.index("משימה פתוחה ריקה"), html.index("משימה שבוצעה ריקה"))
+
+
+class DashboardEmbedsAllRecordsTests(AppTestCase):
+    def test_dashboard_shows_all_records_output_in_place_of_old_kpi_block(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn("מתוך", html)
+        self.assertNotIn("משימות ישנות ופתוחות (מעל 30 יום)", html)
+        self.assertNotIn("נושאים מעכבים (הכי הרבה פתוחים)", html)
