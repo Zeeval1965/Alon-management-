@@ -68,6 +68,12 @@ CREATE TABLE IF NOT EXISTS intake_log (
   id INTEGER PRIMARY KEY, created_at TEXT, site_id INTEGER, meeting_id INTEGER,
   event TEXT, summary TEXT
 );
+CREATE TABLE IF NOT EXISTS equivalences (
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, kind TEXT NOT NULL,
+  variant TEXT NOT NULL, canonical TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ממתין', created_at TEXT, decided_by TEXT, decided_at TEXT,
+  UNIQUE(site_id, kind, variant)
+);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY, site_id INTEGER, contact_id INTEGER, channel TEXT,
   body TEXT, mode TEXT DEFAULT 'מיידי', status TEXT DEFAULT 'queued', created TEXT
@@ -209,9 +215,46 @@ def backfill_dates(c):
     c.execute("UPDATE tasks SET published_at=created_at WHERE published_at IS NULL")
 
 
+# First suggestions for the supervisor's table: spelling variants found in the task export of בית העמודים.
+# They load as pending. Nothing is applied until the supervisor approves it.
+TOPIC_EQUIVALENCE_SEED = {
+    "בית העמודים": [
+        ("topic", "שינויי דיירים", "שינוי דיירים"),
+        ("topic", "פיקוח שינוי דירים", "שינוי דיירים"),
+        ("topic", "תיאום מערכוות", "תיאום מערכות"),
+        ("topic", "תאום מערכות", "תיאום מערכות"),
+        ("topic", "קונסטרוציה", "קונסטרוקציה"),
+        ("topic", "קונסרוקציה", "קונסטרוקציה"),
+        ("topic", "קונסטרוקצי ה", "קונסטרוקציה"),
+        ("topic", "אינסטצליה", "אינסטלציה"),
+        ("topic", "אנסטלציה", "אינסטלציה"),
+        ("topic", "אינסטלצי ה", "אינסטלציה"),
+        ("topic", "אלומניום", "אלומיניום"),
+        ("topic", "קונסטורקטור", "קונסטרוקטור"),
+        ("topic", "קונסטרוקט ור", "קונסטרוקטור"),
+        ("topic", "תיקי דייר", "תיק דייר"),
+        ("topic", "אדריכל שימור", "אדריכלות שימור"),
+    ],
+}
+
+
+def _seed_topic_equivalences(c):
+    """Load the seed as pending, once. INSERT OR IGNORE keeps every earlier decision: an approved, rejected or
+    separated pair is never reset by a restart."""
+    now = dt.datetime.now().isoformat(timespec="minutes")
+    for site_name, pairs in TOPIC_EQUIVALENCE_SEED.items():
+        row = c.execute("SELECT id FROM sites WHERE TRIM(name)=?", (site_name,)).fetchone()
+        if row is None:
+            continue
+        for kind, variant, canonical in pairs:
+            c.execute("INSERT OR IGNORE INTO equivalences(site_id, kind, variant, canonical, status, created_at) "
+                      "VALUES (?,?,?,?,'ממתין',?)", (row[0], kind, variant, canonical, now))
+
+
 def init_db():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA)
+    _seed_topic_equivalences(c)
     c.execute("UPDATE tasks SET status='בוטלה' WHERE status='לא רלוונטי'")
     c.execute("UPDATE task_status_options SET name='בוטלה' WHERE name='לא רלוונטי'")
     for i, (name, kind) in enumerate(TASK_STATUS_SEED):
@@ -1285,7 +1328,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "assign_task": "tasks",
     "decisions_view": "decisions",
@@ -2902,14 +2945,31 @@ def sites():
 """, rows=rows, url_for=url_for)
 
 
+def copy_equivalence_base(c, new_site_id):
+    """A new site starts from the pairing table that was updated most recently (the base). Copies its rows
+    with their status and decision. Returns how many rows were copied; 0 if no site has a table yet."""
+    latest = c.execute(
+        "SELECT site_id FROM equivalences WHERE site_id != ? GROUP BY site_id "
+        "ORDER BY MAX(COALESCE(decided_at, created_at)) DESC LIMIT 1", (new_site_id,)).fetchone()
+    if latest is None:
+        return 0
+    rows = c.execute("SELECT kind, variant, canonical, status, created_at, decided_by, decided_at "
+                     "FROM equivalences WHERE site_id=?", (latest[0],)).fetchall()
+    for r in rows:
+        c.execute("INSERT OR IGNORE INTO equivalences(site_id, kind, variant, canonical, status, created_at, "
+                  "decided_by, decided_at) VALUES (?,?,?,?,?,?,?,?)", (new_site_id, *tuple(r)))
+    return len(rows)
+
+
 @app.route("/sites/new", methods=["GET", "POST"])
 def site_new():
     if request.method == "POST":
         f = request.form
-        db().execute(
+        cur = db().execute(
             "INSERT INTO sites(name, address, land_date, delivery_date, months_total, contract_ref) VALUES (?,?,?,?,?,?)",
             (f["name"], f.get("address", ""), parse_date(f.get("land_date", "")),
              parse_date(f.get("delivery_date", "")), int(f.get("months_total") or 0), f.get("contract_ref", "")))
+        copy_equivalence_base(db(), cur.lastrowid)
         db().commit()
         return redirect(url_for("sites"))
     return page("אתר חדש", """
@@ -4091,6 +4151,151 @@ def site_role_permissions(site_id):
 <button>שמירה</button>
 </form>
 """, s=s, roles=roles, sections=SECTION_LABELS, checked=checked)
+
+
+# ---------- word and topic pairings: only the site's supervisor approves or separates ----------
+EQUIV_KINDS = {"topic": "נושא", "word": "מילה", "sentence": "משפט"}
+# action -> (status it leads to, statuses it may start from)
+EQUIV_TRANSITIONS = {
+    "approve": ("מאושר", {"ממתין", "הופרד", "נדחה"}),
+    "reject": ("נדחה", {"ממתין"}),
+    "separate": ("הופרד", {"מאושר"}),
+}
+EQUIV_ACTION_LABEL = {"approve": "אושר", "reject": "נדחה", "separate": "הופרד"}
+
+
+def approved_equivalents(site_id, kind="topic"):
+    """Variant -> canonical name, for approved pairs only. Nothing else counts."""
+    return {r["variant"]: r["canonical"] for r in db().execute(
+        "SELECT variant, canonical FROM equivalences WHERE site_id=? AND kind=? AND status='מאושר'",
+        (site_id, kind)).fetchall()}
+
+
+def _contact_label(contact):
+    return f"{contact['first_name'] or ''} {contact['last_name'] or ''}".strip() or "מפקח"
+
+
+@app.route("/sites/<int:site_id>/equivalences")
+def site_equivalences(site_id):
+    """Supervisor's table: pairs waiting for approval, approved pairs (can be separated), rejected or separated."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    rows = db().execute("SELECT * FROM equivalences WHERE site_id=? ORDER BY kind, variant",
+                        (site_id,)).fetchall()
+    return page("צימודי מילים ונושאים - " + s["name"], """
+<p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה ללוח הבקרה</a></p>
+<p class="note">רק המפקח מאשר, דוחה או מפריד צימוד. צימוד שאושר משמש לנרמול בפרוטוקולים הבאים. שום דבר לא נשמר בלי אישור.</p>
+<h3>ממתינים לאישור</h3>
+<table><tr><th>סוג</th><th>כתיב או מילה</th><th>שם קנוני</th><th>פעולה</th></tr>
+{% for r in pending %}<tr><td>{{ kinds[r['kind']] }}</td><td>{{ r['variant'] }}</td><td>{{ r['canonical'] }}</td>
+<td><form method="post" action="{{ url_for('equivalence_decide', site_id=s['id'], eid=r['id'], action='approve') }}" style="display:inline"><button>אישור צימוד</button></form>
+<form method="post" action="{{ url_for('equivalence_decide', site_id=s['id'], eid=r['id'], action='reject') }}" style="display:inline"><button>דחייה</button></form></td></tr>
+{% else %}<tr><td colspan="4">אין פריטים ממתינים</td></tr>{% endfor %}</table>
+<h3>מאושרים</h3>
+<table><tr><th>סוג</th><th>כתיב או מילה</th><th>שם קנוני</th><th>אושר ע"י</th><th>פעולה</th></tr>
+{% for r in approved %}<tr><td>{{ kinds[r['kind']] }}</td><td>{{ r['variant'] }}</td><td>{{ r['canonical'] }}</td><td>{{ r['decided_by'] or '' }}</td>
+<td><form method="post" action="{{ url_for('equivalence_decide', site_id=s['id'], eid=r['id'], action='separate') }}" style="display:inline"><button>הפרדה</button></form></td></tr>
+{% else %}<tr><td colspan="5">אין צימודים מאושרים</td></tr>{% endfor %}</table>
+<h3>נדחו או הופרדו</h3>
+<table><tr><th>סוג</th><th>כתיב או מילה</th><th>שם קנוני</th><th>מצב</th><th>פעולה</th></tr>
+{% for r in other %}<tr><td>{{ kinds[r['kind']] }}</td><td>{{ r['variant'] }}</td><td>{{ r['canonical'] }}</td><td>{{ r['status'] }}</td>
+<td><form method="post" action="{{ url_for('equivalence_decide', site_id=s['id'], eid=r['id'], action='approve') }}" style="display:inline"><button>אישור צימוד</button></form></td></tr>
+{% else %}<tr><td colspan="5">אין</td></tr>{% endfor %}</table>
+<h3>הוספת צימוד ידני</h3>
+<p class="note">צימוד שהמפקח מוסיף בעצמו נכנס כמאושר מיד.</p>
+<form method="post" action="{{ url_for('equivalence_add', site_id=s['id']) }}">
+<select name="kind">{% for k, label in kinds.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select>
+<input name="variant" required placeholder="הכתיב או המילה">
+<input name="canonical" required placeholder="השם הקנוני">
+<button>הוספה כמאושר</button>
+</form>
+""", s=s, kinds=EQUIV_KINDS,
+        pending=[r for r in rows if r["status"] == "ממתין"],
+        approved=[r for r in rows if r["status"] == "מאושר"],
+        other=[r for r in rows if r["status"] in ("נדחה", "הופרד")])
+
+
+@app.route("/sites/<int:site_id>/equivalences/add", methods=["POST"])
+def equivalence_add(site_id):
+    """Supervisor adds a pair by hand: it is approved at once, and replaces an earlier decision on the same variant."""
+    me = current_contact()
+    if not is_task_manager(me, site_id):
+        abort(403)
+    db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    kind = request.form.get("kind") or ""
+    variant = (request.form.get("variant") or "").strip()
+    canonical = (request.form.get("canonical") or "").strip()
+    if kind not in EQUIV_KINDS or not variant or not canonical or variant == canonical:
+        abort(400)
+    now = dt.datetime.now().isoformat(timespec="minutes")
+    who = _contact_label(me)
+    d = db()
+    d.execute("""INSERT INTO equivalences(site_id, kind, variant, canonical, status, created_at, decided_by, decided_at)
+                 VALUES (?,?,?,?,'מאושר',?,?,?)
+                 ON CONFLICT(site_id, kind, variant) DO UPDATE SET canonical=excluded.canonical,
+                 status='מאושר', decided_by=excluded.decided_by, decided_at=excluded.decided_at""",
+              (site_id, kind, variant, canonical, now, who, now))
+    _log_intake(site_id, "צימוד", f"נוסף ואושר ({EQUIV_KINDS[kind]}): {variant} ← {canonical}, על ידי {who}")
+    d.commit()
+    return redirect(url_for("site_equivalences", site_id=site_id))
+
+
+@app.route("/sites/<int:site_id>/equivalences/<int:eid>/<action>", methods=["POST"])
+def equivalence_decide(site_id, eid, action):
+    """Approve, reject or separate one pairing. Only the site's supervisor; every decision is logged."""
+    me = current_contact()
+    if not is_task_manager(me, site_id):
+        abort(403)
+    if action not in EQUIV_TRANSITIONS:
+        abort(400)
+    r = db().execute("SELECT * FROM equivalences WHERE id=? AND site_id=?", (eid, site_id)).fetchone() or abort(404)
+    new_status, allowed_from = EQUIV_TRANSITIONS[action]
+    if r["status"] not in allowed_from:
+        abort(400)
+    who = _contact_label(me)
+    now = dt.datetime.now().isoformat(timespec="minutes")
+    d = db()
+    d.execute("UPDATE equivalences SET status=?, decided_by=?, decided_at=? WHERE id=?",
+              (new_status, who, now, eid))
+    _log_intake(site_id, "צימוד", f"{EQUIV_ACTION_LABEL[action]} ({EQUIV_KINDS[r['kind']]}): "
+                f"{r['variant']} ← {r['canonical']}, על ידי {who}")
+    d.commit()
+    return redirect(url_for("site_equivalences", site_id=site_id))
+
+
+@app.route("/admin/equivalences")
+def admin_equivalences():
+    """Administrator only: pairings of every site in one place, with a link to each site's supervisor table."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    sites = db().execute("SELECT id, name FROM sites ORDER BY name").fetchall()
+    rows = db().execute("SELECT * FROM equivalences ORDER BY site_id, kind, variant").fetchall()
+    by_site = {s["id"]: {"name": s["name"], "pending": 0, "approved": 0, "other": 0, "items": []} for s in sites}
+    for r in rows:
+        entry = by_site.get(r["site_id"])
+        if entry is None:
+            continue
+        if r["status"] == "ממתין":
+            entry["pending"] += 1
+        elif r["status"] == "מאושר":
+            entry["approved"] += 1
+        else:
+            entry["other"] += 1
+        entry["items"].append(r)
+    return page("צימודים בכל האתרים", """
+<p><a href="{{ url_for('admin_overview') }}">חזרה לניהול</a></p>
+<p class="note">סיכום הצימודים לכל אתר. אישור, דחייה והפרדה נעשים רק על ידי המפקח של כל אתר, בטבלה של האתר.</p>
+<table><tr><th>אתר</th><th>ממתינים</th><th>מאושרים</th><th>נדחו או הופרדו</th><th></th></tr>
+{% for sid, s in by_site.items() %}<tr><td>{{ s['name'] }}</td><td>{{ s['pending'] }}</td><td>{{ s['approved'] }}</td><td>{{ s['other'] }}</td>
+<td><a href="{{ url_for('site_equivalences', site_id=sid) }}">פתיחת הטבלה</a></td></tr>
+{% else %}<tr><td colspan="5">אין אתרים</td></tr>{% endfor %}</table>
+{% for sid, s in by_site.items() %}{% if s['items'] %}
+<h3>{{ s['name'] }}</h3>
+<table><tr><th>סוג</th><th>כתיב או מילה</th><th>שם קנוני</th><th>מצב</th></tr>
+{% for r in s['items'] %}<tr><td>{{ kinds[r['kind']] }}</td><td>{{ r['variant'] }}</td><td>{{ r['canonical'] }}</td><td>{{ r['status'] }}</td></tr>{% endfor %}</table>
+{% endif %}{% endfor %}
+""", by_site=by_site, kinds=EQUIV_KINDS)
 
 
 @app.route("/admin/intake-log")
