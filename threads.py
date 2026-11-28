@@ -93,17 +93,21 @@ def merge_groups(threads, read=None):
     return out
 
 
-def keyword_thread(tasks, keyword, read=None, latest=None):
+def keyword_thread(tasks, keyword, read=None, latest=None, history=None):
     """The main thread for a keyword: every task whose topic or text contains it, in date order,
-    whoever is responsible and whatever the topic says. Returns None when no keyword is given."""
+    whoever is responsible and whatever the topic says. history maps a task id to the (topic, text)
+    it was recorded with in each published protocol, so an older wording still counts.
+    Returns None when no keyword is given."""
     read = read or _raw
-    kw = (keyword or "").strip()
+    history = history or {}
+    kw = (keyword or "").strip().lower()
     if not kw:
         return None
     rows = []
     for t in tasks:
         topic, text = read(t)
-        if kw.lower() in (topic or "").lower() or kw.lower() in (text or "").lower():
+        seen = [(topic, text)] + list(history.get(t["id"], []))
+        if any(kw in (a or "").lower() or kw in (b or "").lower() for a, b in seen):
             rows.append(_row(t, latest))
     rows.sort(key=lambda r: (r["first"] or dt.date.max, r["task"].get("public_no") or ""))
     return {"name": kw, "rows": rows, "count": len(rows)}

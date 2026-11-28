@@ -109,3 +109,15 @@ class KeywordMainThreadTests(unittest.TestCase):
 
     def test_main_thread_is_none_without_a_keyword(self):
         self.assertIsNone(T.keyword_thread([task(1, "", "א")], ""))
+
+
+class KeywordHistoryTests(unittest.TestCase):
+    def test_older_wording_in_a_protocol_still_puts_the_task_in_the_main_thread(self):
+        tasks = [task(1, "", "צביעת חלונות בקומה שנייה", ["29.03.26", "12.04.26"])]
+        history = {1: [("", "סקילייט עבר לטיפול הנציגות"), ("", "צביעת חלונות בקומה שנייה")]}
+        main = T.keyword_thread(tasks, "סקילייט", history=history)
+        self.assertEqual([r["task"]["id"] for r in main["rows"]], [1])
+
+    def test_no_history_and_no_keyword_in_current_text_means_not_in_the_thread(self):
+        tasks = [task(1, "", "צביעת חלונות")]
+        self.assertEqual(T.keyword_thread(tasks, "סקילייט")["rows"], [])

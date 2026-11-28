@@ -4261,11 +4261,12 @@ def topic_threads_view(site_id):
         d = thread_engine.parse_date(r[0])
         if d and (latest is None or d > latest):
             latest = d
-    dates = {}
+    dates, history = {}, {}
     for r in db().execute(
-            "SELECT o.task_id, m.meeting_date FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+            "SELECT o.task_id, m.meeting_date, o.topic, o.text FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
             "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
         dates.setdefault(r[0], []).append(r[1])
+        history.setdefault(r[0], []).append((r[2] or "", r[3] or ""))
     for t in tasks:
         t["dates"] = dates.get(t["id"], [])
     # Approved pairs only: topics and words are read as their approved canonical forms.
@@ -4278,7 +4279,7 @@ def topic_threads_view(site_id):
         return r["topic"], r["text"]
 
     # The keyword's main thread holds every task that mentions it; the other threads hold the rest, by topic.
-    main = thread_engine.keyword_thread(tasks, keyword, read=read, latest=latest)
+    main = thread_engine.keyword_thread(tasks, keyword, read=read, latest=latest, history=history)
     in_main = {r["task"]["id"] for r in main["rows"]} if main else set()
     rest = [t for t in tasks if t["id"] not in in_main]
     threads = ([main] if main else []) + thread_engine.build_threads(rest, read=read, latest=latest)
