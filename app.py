@@ -4284,7 +4284,17 @@ def topic_threads_view(site_id):
     rest = [t for t in tasks if t["id"] not in in_main]
     threads = ([main] if main else []) + thread_engine.build_threads(rest, read=read, latest=latest)
     similar = thread_engine.suggestions(threads, read=read)
-    merges = [{"thread": name, "members": ids} for name, ids in thread_engine.merge_groups(threads, read=read)]
+    main_rows = main["rows"] if main else []
+    firsts = [r["first"] for r in main_rows if r["first"]]
+    lasts = [r["last"] for r in main_rows if r["last"]]
+    msum = {
+        "open": sum(1 for r in main_rows if r["task"]["status"] not in CLOSED_STATUSES + INFO_STATUSES),
+        "closed": sum(1 for r in main_rows if r["task"]["status"] in CLOSED_STATUSES),
+        "first": min(firsts) if firsts else None,
+        "last": max(lasts) if lasts else None,
+        "latest_in": sum(1 for r in main_rows if r["in_latest"]),
+    }
+    merges =[{"thread": name, "members": ids} for name, ids in thread_engine.merge_groups(threads, read=read)]
     label = {t["id"]: f"{t['public_no'] or ''}: {(t['text'] or '')[:90]}" for t in tasks}
     return page("חוטי נושא - " + s["name"], """
 <form method="get" style="margin:8px 0">
@@ -4292,11 +4302,31 @@ def topic_threads_view(site_id):
 <button>הצג</button>
 </form>
 <p class="note">משימה נכנסת לחוט לפי הנושא שלה. משימה בלי נושא נכנסת לחוט רק אם מילת המפתח מופיעה בטקסט שלה.</p>
-{% for g in threads %}
-<h3>{{ g.name }}{% if keyword and g.name == keyword %} · נושא ראשי{% endif %} <span class="note">({{ g.count }} משימות)</span></h3>
+{% if not main and not threads %}<p>אין משימות להצגה. אפשר לחפש לפי מילת מפתח.</p>{% endif %}
+{% if main %}
+<h3>חוט ראשי: {{ main.name }}</h3>
+<div style="background:var(--bg-neutral);border-radius:12px;padding:12px 14px;margin:8px 0">
+<div>נמצאו {{ main.count }} משימות · פתוחות {{ msum.open }} · סגורות {{ msum.closed }}</div>
+<div class="note">{% if msum.first %}הופיעה לראשונה ב-{{ msum.first.strftime('%d.%m.%y') }}{% endif %}{% if msum.last %} · לאחרונה ב-{{ msum.last.strftime('%d.%m.%y') }}{% endif %} · בפרוטוקול האחרון: {{ msum.latest_in }}</div>
+</div>
+{% for r in main.rows %}
+<div style="display:flex;gap:12px;margin-bottom:12px">
+<div style="width:4px;border-radius:2px;background:var(--border-strong)"></div>
+<div style="flex:1;min-width:0">
+<div style="font-weight:500;margin-bottom:6px">{{ r.first.strftime('%d.%m.%y') if r.first else '-' }}{% if r.trail|length > 1 %} · מסלול: {{ r.trail|map('dtfmt')|join(' ← ') }}{% endif %}</div>
+<div style="border:0.5px solid var(--border);border-radius:12px;padding:10px 12px">
+<div style="line-height:1.6">{{ hl(r.task.text, [keyword]) }}</div>
+{% if r.split %}<ol class="note">{% for n, body in r.split['items'] %}<li>{{ hl(body, [keyword]) }}</li>{% endfor %}</ol>{% endif %}
+<div class="note" style="margin-top:6px">אחראי: {{ r.task.assignee_text or '-' }} · בפרוטוקול האחרון: {% if r.in_latest is none %}-{% elif r.in_latest %}כן{% else %}לא{% endif %} · סטטוס: {{ r.task.status }}</div>
+</div>
+</div>
+</div>
+{% endfor %}
+{% endif %}
+{% for g in threads if not (keyword and g.name == keyword) %}
+<h3>{{ g.name }} <span class="note">({{ g.count }} משימות)</span></h3>
 <table class="cards"><tr><th>#</th><th>משימה</th><th>נמצאה בפרוטוקולים</th><th>בפרוטוקול האחרון</th><th>אחראי</th><th>סטטוס</th></tr>
 {% for r in g.rows %}<tr><td data-label="#">{{ r.task.public_no|pubno }}</td><td data-label="משימה" style="width:100%">{% if r.split %}{{ r.split.head }}<ol>{% for n, body in r.split['items'] %}<li>{{ body }}</li>{% endfor %}</ol>{% else %}{{ r.task.text }}{% endif %}</td><td data-label="נמצאה בפרוטוקולים">{{ r.trail|map('dtfmt')|join(' ← ') }}</td><td data-label="בפרוטוקול האחרון">{% if r.in_latest is none %}-{% elif r.in_latest %}כן{% else %}לא{% endif %}</td><td data-label="אחראי">{{ r.task.assignee_text or '' }}</td><td data-label="סטטוס">{{ r.task.status }}</td></tr>{% endfor %}</table>
-{% else %}<p>אין משימות להצגה. אפשר לחפש לפי מילת מפתח.</p>
 {% endfor %}
 <h3>לאיחוד: אותו טקסט חוזר בתוך החוט (לאישור המפקח)</h3>
 <table class="cards"><tr><th>חוט</th><th>משימות</th></tr>
@@ -4305,7 +4335,7 @@ def topic_threads_view(site_id):
 <table class="cards"><tr><th>משימה</th><th>דומה ל</th><th>דמיון</th></tr>
 {% for p in similar %}<tr><td>{{ labels[p.ids[0]] }}</td><td>{{ labels[p.ids[1]] }}</td><td>{{ '%.0f' % (p.score * 100) }}%</td></tr>{% else %}<tr><td colspan="3">אין הצעות</td></tr>{% endfor %}</table>
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
-""", threads=threads, similar=similar, labels=label, keyword=keyword, s=s)
+""", threads=threads, similar=similar, labels=label, keyword=keyword, s=s, main=main, msum=msum, hl=highlight)
 
 
 @app.route("/sites/<int:site_id>/progress-board")

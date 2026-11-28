@@ -9,6 +9,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 
 import threads as T  # noqa: E402
+import app as A  # noqa: E402
 from test_app import AppTestCase  # noqa: E402
 
 
@@ -121,3 +122,15 @@ class KeywordHistoryTests(unittest.TestCase):
     def test_no_history_and_no_keyword_in_current_text_means_not_in_the_thread(self):
         tasks = [task(1, "", "צביעת חלונות")]
         self.assertEqual(T.keyword_thread(tasks, "סקילייט")["rows"], [])
+
+
+class KeywordTimelinePageTests(AppTestCase):
+    def test_keyword_page_shows_timeline_with_highlighted_word(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'K1', '', 'סקילייט עבר לטיפול הנציגות', 'בוצע')")
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/threads?q=סקילייט").get_data(as_text=True)
+        self.assertIn("חוט ראשי: סקילייט", html)
+        self.assertIn("<mark>סקילייט</mark>", html)
+        self.assertIn("נמצאו 1 משימות", html)
