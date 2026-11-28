@@ -63,3 +63,11 @@ class AdminMenuTests(AppTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WarningsSearchTests(AppTestCase):
+    def test_warnings_page_has_a_search_box_that_filters_rows(self):
+        html = self.login("sup@test").get("/sites/1/warnings").get_data(as_text=True)
+        self.assertIn('id="warn-q"', html)
+        self.assertIn("warn-act", html)
+        self.assertIn("getElementById('warn-q')", html)

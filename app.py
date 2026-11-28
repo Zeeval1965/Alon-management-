@@ -2626,6 +2626,7 @@ def site_warnings(site_id):
         """SELECT t.id, t.public_no, t.topic, t.text FROM task_closure_pending p
            JOIN tasks t ON t.id = p.task_id WHERE t.site_id=? ORDER BY t.public_no""", (site_id,)).fetchall()
     return page("התרעות - " + s["name"], """
+<p><input id="warn-q" type="search" placeholder="חיפוש בכל הדף: שם, משימה, מייל, מספר..." style="width:100%;max-width:460px;padding:8px"> <span id="warn-n" class="note"></span></p>
 <h3>אנשי קשר כפולים (אותו שם, יותר מרשומה אחת) - מומלץ למחוק את הכפילות</h3>
 <table><tr><th>שם</th><th>רשומות</th></tr>
 {% for d in duplicates %}<tr><td>{{ d['name'] }}</td><td>{% for r in d['records'] %}{{ r['email'] if show_email else '' }} ({{ r['org'] }}: {{ r['roles']|join(', ') }})<br>{% endfor %}</td></tr>
@@ -2633,7 +2634,7 @@ def site_warnings(site_id):
 <h3>לבדיקה: לא הופיעה בפרוטוקול המלא האחרון (לא נסגרה אוטומטית)</h3>
 <table><tr><th>משימה</th><th>תיאור</th></tr>
 {% for c in closures %}<tr><td>{{ c['public_no']|pubno }}</td><td>{{ c['topic'] or '' }}: {{ c['text'] }}{{ pic_mark(c['id']) }}</td></tr>
-<tr><td colspan="2" style="background:#fafafa;padding:4px"><div style="display:flex;gap:6px;flex-wrap:wrap">
+<tr class="warn-act"><td colspan="2" style="background:#fafafa;padding:4px"><div style="display:flex;gap:6px;flex-wrap:wrap">
 <form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='approve') }}" style="margin:0"><button>סגור כבוצע</button></form>
 <form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='keep') }}" style="margin:0"><button>השאר פתוחה</button></form>
 <form method="post" data-ajax action="{{ url_for('task_triage', task_id=c['id']) }}" style="margin:0"><button name="action" value="info">לידיעה</button></form>
@@ -2659,6 +2660,24 @@ def site_warnings(site_id):
 <button name="action" value="delete">2 - בטל</button></form></td></tr>
 {% else %}<tr><td colspan="4">כל המשימות הפתוחות משויכות</td></tr>{% endfor %}</table>
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
+<script>
+(function(){
+  var q=document.getElementById('warn-q'), n=document.getElementById('warn-n');
+  if(!q) return;
+  q.addEventListener('input', function(){
+    var term=q.value.trim().toLowerCase(), shown=0, total=0, last=true;
+    document.querySelectorAll('table tr').forEach(function(r){
+      if(!r.querySelector('td')) return;
+      if(r.classList.contains('warn-act')){ r.style.display = last ? '' : 'none'; return; }
+      var hit = !term || r.textContent.toLowerCase().indexOf(term) !== -1;
+      last = hit;
+      r.style.display = hit ? '' : 'none';
+      total++; if(hit) shown++;
+    });
+    n.textContent = term ? ('נמצאו ' + shown + ' מתוך ' + total + ' שורות') : '';
+  });
+})();
+</script>
 """, duplicates=duplicates, unassigned=unassigned, pending=pending, choices=choices, closures=closures,
         show_email=can_see_emails(site_id), s=s, url_for=url_for)
 
