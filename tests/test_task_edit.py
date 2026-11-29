@@ -56,6 +56,40 @@ class TaskEditTests(AppTestCase):
         self.assertEqual(c.post("/task-statuses", data={"name": "סגור חדש", "kind": "closed"}).status_code, 400)
 
 
+class SearchByContactTests(AppTestCase):
+    def test_contact_filter_shows_for_all_types_and_filters_tasks(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO contacts(first_name, last_name, email) VALUES ('דנה', 'לוי', 'dana@test')")
+            cid = d.execute("SELECT id FROM contacts WHERE first_name='דנה'").fetchone()[0]
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'מפקח')", (cid,))
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'CT1', 'חשמל', 'משימה של דנה', 'בטיפול')")
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'CT2', 'חשמל', 'משימה אחרת', 'בטיפול')")
+            t1 = d.execute("SELECT id FROM tasks WHERE public_no='CT1'").fetchone()[0]
+            d.execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?, ?, 'דנה', 1)", (t1, cid))
+            d.commit()
+        c = self.login("sup@test")
+        html = c.get("/sites/1/search?kind=הכל").get_data(as_text=True)
+        self.assertIn('name="contact"', html)
+        filtered = c.get(f"/sites/1/search?kind=הכל&contact={cid}").get_data(as_text=True)
+        self.assertIn("משימה של דנה", filtered)
+        self.assertNotIn("משימה אחרת", filtered)
+
+    def test_contact_filter_matches_decisions_by_name(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO contacts(first_name, last_name, email) VALUES ('רונית', 'כהן', 'ronit@test')")
+            cid = d.execute("SELECT id FROM contacts WHERE first_name='רונית'").fetchone()[0]
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'מפקח')", (cid,))
+            d.execute("INSERT INTO decisions(site_id, topic, text, decided_on, source, created) VALUES (1, 'אישור', 'רונית תאשר את הדגם', '2026-01-01', 'פרוטוקול', '2026-01-01')")
+            d.execute("INSERT INTO decisions(site_id, topic, text, decided_on, source, created) VALUES (1, 'אישור', 'החלטה כללית', '2026-01-01', 'פרוטוקול', '2026-01-01')")
+            d.commit()
+        c = self.login("sup@test")
+        filtered = c.get(f"/sites/1/search?kind=החלטות&contact={cid}").get_data(as_text=True)
+        self.assertIn("רונית תאשר את הדגם", filtered)
+        self.assertNotIn("החלטה כללית", filtered)
+
+
 class DashboardPickedTasksTests(AppTestCase):
     def _task(self, code, text, status="בטיפול"):
         with A.app.app_context():

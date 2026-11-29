@@ -2362,6 +2362,12 @@ def site_search(site_id, embed=False):
     contacts = _full_names(site_id)
 
     tasks, decisions = [], []
+    contact_names = []
+    if contact_id:
+        crow = db().execute("SELECT first_name, last_name FROM contacts WHERE id=?", (contact_id,)).fetchone()
+        if crow:
+            fn, ln = (crow["first_name"] or "").strip(), (crow["last_name"] or "").strip()
+            contact_names = [n for n in (f"{fn} {ln}".strip(), fn) if n]
     if kind in ("משימות", "הכל") and (active or not q):
         linked = set()
         if contact_id:
@@ -2400,6 +2406,8 @@ def site_search(site_id, embed=False):
             if topic and (d["topic"] or "") != topic:
                 continue
             parts = [d[k] for k in ("topic", "text", "source", "decided_on")]
+            if contact_id and not any(n in " ".join(p or "" for p in parts) for n in contact_names):
+                continue
             if search_engine.matches(terms, search_engine.haystack(parts, words), words):
                 decisions.append(d)
 
@@ -2546,19 +2554,19 @@ def site_search(site_id, embed=False):
 <option {% if kind == 'משימות' %}selected{% endif %}>משימות</option>
 <option {% if kind == 'החלטות' %}selected{% endif %}>החלטות</option>
 <option {% if kind == 'הכל' %}selected{% endif %}>הכל</option></select>
-{% if kind == 'משימות' %}
+{% if kind != 'החלטות' %}
 סטטוס <select name="status"><option value="">הכול</option>
 {% for st in statuses %}<option {% if st == status %}selected{% endif %}>{{ st }}</option>{% endfor %}</select>
+{% endif %}
 איש קשר <select name="contact"><option value="">הכול</option>
 {% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == contact_id %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select>
-{% endif %}
 נושא <select name="topic"><option value="">הכול</option>
 {% for tp in topics %}<option {% if tp == topic %}selected{% endif %}>{{ tp }}</option>{% endfor %}</select>
 <input type="hidden" name="view" value="{{ view }}">
 <input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ direction }}">
 <button>חיפוש</button>
 </form>{% endif %}
-{% if kind == 'החלטות' %}<p class="note">להחלטות אין שיוך לאנשי קשר, ולכן הסינון לפי סטטוס ואיש קשר לא חל עליהן.</p>{% endif %}
+{% if kind == 'החלטות' %}<p class="note">להחלטות הסינון לפי איש קשר מחפש את שמו בנוסח ההחלטה, בנושא או במקור. הסינון לפי סטטוס לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
 {% if kind == 'הכל' %}
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
