@@ -36,10 +36,10 @@ class SupervisorMenuTests(AppTestCase):
                      "/sites/1/search", "/sites/1/contacts", "/sites/1/plans",
                      "/sites/1/print", "/sites/1/audit"):
             self.assertEqual(c.get(path).status_code, 200, path)
-        html = c.get("/sites/1").get_data(as_text=True)  # the dashboard uses the page menu
-        for label in ("החלטות", "דוחות פיקוח", "התקדמות לפי קומה ושלב", "צימודי מילים ונושאים", "לוח מעקב נושאים"):
+        html = c.get("/sites/1/updates").get_data(as_text=True)  # the updates page side bar holds the screens
+        for label in ("החלטות", "פיקוח", "התקדמות", "צימודי מילים ונושאים", "לוח התקדמות"):
             self.assertIn(label, html)
-        self.assertNotIn("בדיקת כללי משימות", html)  # administrator tools stay out of a supervisor's menu
+        self.assertNotIn("בדיקת כללי משימות", c.get("/sites/1").get_data(as_text=True))  # admin tools stay out of a supervisor's menu
 
 
 class OwnerMenuTests(AppTestCase):

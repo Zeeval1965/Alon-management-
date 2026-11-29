@@ -889,7 +889,6 @@ def site_updates(site_id):
 .upd nav h4{margin:12px 0 4px;color:#6B6B6B;font-size:13px}
 @media (max-width:700px){.upd{grid-template-columns:1fr}}
 </style>
-<h3>עדכוני משימות ופרוטוקולים</h3>
 <div class="upd">
 <nav>{% for g, row in nav %}<h4>{{ g }}</h4>{% for i, label, ep in row %}<a id="updnav{{ i }}" onclick="showTab({{ i }})">{{ label }}</a>{% endfor %}{% endfor %}</nav>
 <div>{% for i, label, ep in flat %}<iframe id="updtab{{ i }}" data-src="{{ url_for(ep, site_id=s['id'], embed=1) }}" title="{{ label }}" style="width:100%;height:80vh;border:1px solid #ddd;border-radius:8px;display:none"></iframe>{% endfor %}</div>
@@ -3131,24 +3130,8 @@ SIDE_SITE_ITEMS = [
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
     ("משימות", "עדכוני משימות ופרוטוקולים", "site_updates", "tasks"),
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
-    ("משימות", "חוטי נושא", "topic_threads_view", "tasks"),
-    ("משימות", "ללא שיוך ותיקונים", "site_warnings", "tasks"),
-    ("משימות", "שיוך משימות", "assignments", "tasks"),
-    ("משימות", "להדפסה", "site_print", "tasks"),
-    ("פרוטוקולים", "מאגר פרוטוקולים", "site_protocols", "protocols"),
-    ("פרוטוקולים", "סיכומי פגישות", "meetings_index", "protocols"),
-    ("פרוטוקולים", "העלאת פרוטוקול", "meeting_upload", "protocols"),
-    ("פרוטוקולים", "לוח מעקב נושאים", "progress_board", "protocols"),
-    ("פרוטוקולים", "צימודי מילים ונושאים", "site_equivalences", "protocols"),
-    ("פרוטוקולים", "תמונות לפי נושא", "site_images", "protocols"),
-    ("פרוטוקולים", "ביקורת פרוטוקולים", "site_audit", "tasks"),  # permission unchanged: SECTION_OF lists it under tasks
-    ("פיקוח והחלטות", "החלטות", "decisions_view", "decisions"),
-    ("פיקוח והחלטות", "דוחות פיקוח", "supervision_view", "supervision"),
-    ("פיקוח והחלטות", "התקדמות לפי קומה ושלב", "progress_view", "progress"),
-    ("אנשים ודוחות", "אנשי קשר של הפרויקט", "site_contacts", "tasks"),
-    ("אנשים ודוחות", "שליחת קישורי עדכון", "site_send_links", "tasks"),
-    ("אנשים ודוחות", "דוח מכותבים", "cc_report", "tasks"),
-    ("תוכניות", "תוכניות וגרסאות", "plans_view", "plans"),
+    # Every other protocol, task and report page is reached from the updates page's side bar,
+    # so it is not repeated here (kept routable, with the same permissions).
 ]
 
 # Administrator-only tools for a site: shown in their own group, never to other roles.

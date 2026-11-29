@@ -422,8 +422,8 @@ class SiteContactsTests(AppTestCase):
 
     def test_main_site_page_links_to_contacts(self):
         owner = self.login("owner@test")
-        html = owner.get("/sites/1").get_data(as_text=True)
-        self.assertIn("/sites/1/contacts", html)
+        html = owner.get("/sites/1/updates").get_data(as_text=True)  # contacts sit in the updates side bar
+        self.assertIn("/sites/1/contacts?embed=1", html)
 
     def test_contacts_list_is_not_writable(self):
         owner = self.login("owner@test")
