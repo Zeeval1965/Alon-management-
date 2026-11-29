@@ -2310,6 +2310,14 @@ def site_search(site_id, embed=False):
             matched = [e for e in occ_all.get(t["id"], [])
                        if search_engine.matches(terms, search_engine.haystack([e["topic"], e["text"]], words), words)]
             matched.sort(key=lambda e: (e["date"] or dt.date.min), reverse=True)
+            # The same protocol line (date + text) shows once per task.
+            seen_rows, unique_rows = set(), []
+            for e in matched:
+                key = (e["date"], e["text"].strip())
+                if key not in seen_rows:
+                    seen_rows.add(key)
+                    unique_rows.append(e)
+            matched = unique_rows
             mentions = len(matched)
             if not matched:
                 matched = [{"date": None, "topic": t["topic"] or "", "text": t["text"] or ""}]
@@ -2333,7 +2341,8 @@ def site_search(site_id, embed=False):
         block = {LED_OPEN: 0, LED_MUTED: 1, LED_DONE: 2}
         task_groups.sort(key=lambda g: block.get(g["dot"], 0))
         occ_texts = {e["text"].strip() for lst in occ_all.values() for e in lst}
-        dec_rows = [e for e in everything if e["type"] == "החלטה"]
+        # A decision whose text already shows as a protocol line under a task is not repeated.
+        dec_rows = [e for e in everything if e["type"] == "החלטה" and e["text"].strip() not in occ_texts]
         draft_rows = [e for e in everything if e["type"].endswith("(טיוטה)")]
         loose_rows = [e for e in everything if e["type"] == "שורת פרוטוקול" and e["text"].strip() not in occ_texts]
         mention_total = sum(g["mentions"] for g in task_groups) + len(draft_rows) + len(loose_rows)
@@ -2435,7 +2444,8 @@ def site_search(site_id, embed=False):
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
 {% for g in task_groups %}
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
-<div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · {{ hl(g.text, terms) }}</div>
+<div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · {{ hl(g.text, terms) }}
+<div style="margin-top:6px"><span style="display:inline-block;padding:3px 12px;border-radius:14px;background:{{ g.dot }};color:#fff;font-weight:700;font-size:14px">סטטוס אחרון: {{ g.current }}</span></div></div>
 <div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
 <div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>

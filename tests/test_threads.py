@@ -360,3 +360,29 @@ class CollapsedHistoryTests(AppTestCase):
         html = self.login("sup@test").get("/sites/1/search?q=סקילייט&kind=הכל").get_data(as_text=True)
         self.assertIn("<details", html)
         self.assertIn("עוד 2 פרוטוקולים", html)
+
+
+class DeduplicatedRowsTests(AppTestCase):
+    def test_same_protocol_line_shows_once_per_task(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'D1', '', 'שכפול מעלית', 'בטיפול')")
+            tid = d.execute("SELECT id FROM tasks WHERE public_no='D1'").fetchone()[0]
+            for _ in range(2):
+                cur = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status, meeting_date) "
+                                "VALUES (1,'שבועית','p.pdf','[]','published','05.05.26')")
+                d.execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target) "
+                          "VALUES (?, ?, '1', '', 'מעלית זהה', '')", (tid, cur.lastrowid))
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?q=מעלית&kind=הכל").get_data(as_text=True)
+        self.assertEqual(html.count("מעלית</mark> זהה"), 1)
+
+
+class LatestStatusBadgeTests(AppTestCase):
+    def test_each_task_card_shows_latest_status_badge(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, 'S1', '', 'סטטוס אחרון מעלית', 'בוצע')")
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/search?q=מעלית&kind=הכל").get_data(as_text=True)
+        self.assertIn("סטטוס אחרון: בוצע", html)
