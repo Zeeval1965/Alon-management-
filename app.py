@@ -1425,6 +1425,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
+    "task_edit": "tasks", "task_cancel": "tasks",
     "assign_task": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -1836,11 +1837,73 @@ def task_print_flag(task_id):
 def task_cancel(task_id):
     """'Delete' from the list: the task is set to בוטלה and kept in the database, so it can be restored."""
     t = db().execute("SELECT site_id, status FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
     if t["status"] != "בוטלה":
         db().execute("UPDATE tasks SET status='בוטלה' WHERE id=?", (task_id,))
         log_task_status(task_id, "בוטלה", "בוטלה מרשימת המשימות")
         db().commit()
     return redirect(_safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])))
+
+
+@app.route("/tasks/<int:task_id>/edit", methods=["GET", "POST"])
+def task_edit(task_id):
+    """Supervisor edits a task's wording, topic, target, responsible and status. Every save is logged."""
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
+    back = _safe_next(request.values.get("next"), url_for("site_view", site_id=t["site_id"]))
+    if request.method == "POST":
+        text = (request.form.get("text") or "").strip()
+        status = request.form.get("status") or ""
+        if not text or status not in task_status_names():
+            abort(400)
+        topic = (request.form.get("topic") or "").strip()
+        target = (request.form.get("target_text") or "").strip()
+        who = (request.form.get("assignee_text") or "").strip()
+        db().execute("UPDATE tasks SET topic=?, text=?, target_text=?, assignee_text=?, status=? WHERE id=?",
+                     (topic, text, target, who, status, task_id))
+        if status in CLOSED_STATUSES and status != t["status"]:
+            db().execute("UPDATE tasks SET closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
+        log_task_status(task_id, status, "עריכה ידנית")
+        db().commit()
+        return redirect(back)
+    return page("עריכת משימה", """
+<p><a href="{{ back }}">חזרה</a></p>
+<form method="post" action="{{ url_for('task_edit', task_id=t['id']) }}" style="max-width:720px">
+<input type="hidden" name="next" value="{{ back }}">
+<p>נושא <input name="topic" value="{{ t['topic'] or '' }}"></p>
+<p>משימה<br><textarea name="text" rows="4" style="width:100%">{{ t['text'] or '' }}</textarea></p>
+<p>יעד <input name="target_text" value="{{ t['target_text'] or '' }}"></p>
+<p>לטיפול <input name="assignee_text" value="{{ t['assignee_text'] or '' }}"></p>
+<p>סטטוס <select name="status">{% for o in options %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></p>
+<p><button>שמירה</button></p></form>
+""", t=t, back=back, options=task_status_names())
+
+
+@app.route("/task-statuses", methods=["GET", "POST"])
+def task_statuses_view():
+    """Administrator only (not in SECTION_OF). Adds a status tasks can use. Only open or info kinds:
+    the closing statuses are fixed in the code (CLOSED_STATUSES)."""
+    if request.method == "POST":
+        name = (request.form.get("name") or "").strip()
+        kind = request.form.get("kind") or ""
+        if not name or kind not in ("open", "info"):
+            abort(400)
+        nxt = db().execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM task_status_options").fetchone()[0]
+        db().execute("INSERT OR IGNORE INTO task_status_options(name, kind, sort) VALUES (?,?,?)", (name, kind, nxt))
+        db().commit()
+        return redirect(url_for("task_statuses_view"))
+    rows = db().execute("SELECT name, kind FROM task_status_options ORDER BY sort").fetchall()
+    return page("סטטוסים של משימות", """
+<p><a href="javascript:history.back()">חזרה</a></p>
+<table class="cards"><tr><th>סטטוס</th><th>סוג</th></tr>
+{% for r in rows %}<tr><td data-label="סטטוס">{{ r['name'] }}</td><td data-label="סוג">{{ {'open': 'פעילה', 'info': 'לידיעה', 'closed': 'סגורה'}.get(r['kind'], r['kind']) }}</td></tr>{% endfor %}</table>
+<h3>סטטוס חדש</h3>
+<form method="post"><input name="name" placeholder="שם הסטטוס" required>
+<select name="kind"><option value="open">פעילה (מופיעה למעלה)</option><option value="info">לידיעה</option></select>
+<button>הוספה</button></form>
+<p class="note">סטטוסים שסוגרים משימה נקבעים בקוד ואינם ניתנים להוספה כאן.</p>""", rows=rows)
 
 
 def _meeting_day(text):
@@ -4041,11 +4104,14 @@ def site_view(site_id):
 <p class="note live-strip"><span class="live-dot"></span> חי · עודכן <span id="live-time">{{ now_txt }}</span> · מתרענן כל דקה</p>
 <div class="dash"><div class="dash-latest">
 <h3>משימות מהפרוטוקול האחרון{% if latest_date %} · {{ latest_date }}{% endif %}</h3>
+{% if can_manage %}<p class="note"><a href="{{ url_for('task_statuses_view') }}">סטטוסים: הוספת סטטוס חדש</a></p>{% endif %}
 {% if latest_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס</th></tr>
 {% for t in latest_tasks %}<tr><td data-label="תאריך פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
-<input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td></tr>{% endfor %}</table>
+<input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form>
+{% if can_manage %}<div style="margin-top:6px"><a href="{{ url_for('task_edit', task_id=t['id'], next=request.full_path) }}">עריכה</a> ·
+<form method="post" action="{{ url_for('task_cancel', task_id=t['id']) }}" style="display:inline" onsubmit="return confirm('למחוק את המשימה מהרשימה? אפשר לשחזר אותה.')"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828;padding:2px 8px">מחיקה</button></form></div>{% endif %}</td></tr>{% endfor %}</table>
 {% elif latest %}<p class="note">בפרוטוקול זה אין משימות מקושרות.</p>{% else %}<p class="note">אין פרוטוקול מפורסם לאתר.</p>{% endif %}
 </div><div class="dash-rest">
 <h3>נסגרו או לידיעה בשני הפרוטוקולים האחרונים</h3>
@@ -4113,7 +4179,8 @@ def site_view(site_id):
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
-        latest=latest, latest_tasks=latest_tasks, latest_date=latest_date, closing_tasks=closing_tasks, now_txt=dt.datetime.now().strftime("%H:%M:%S"))
+        latest=latest, latest_tasks=latest_tasks, latest_date=latest_date, closing_tasks=closing_tasks, now_txt=dt.datetime.now().strftime("%H:%M:%S"),
+        can_manage=is_task_manager(current_contact(), site_id))
 
 
 PROTOCOL_STEPS = ["העלאת מסמך", "פענוח תוכן", "השוואה להיסטוריה", "בקרת קליטה", "אישור הפיקוח", "עדכון כלל המשתמשים"]
