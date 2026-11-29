@@ -4004,6 +4004,10 @@ def site_view(site_id):
     status_rows = [{"name": n, "n": c, "w": round(100 * c / top)} for n, c in counts.most_common()]
     site_image = next((url_for("static", filename=f) for k, f in SITE_IMAGES.items() if k in s["name"]), None)
     open_names = task_status_names("open")
+    # Latest-protocol list: active tasks first, other statuses grouped by status, closed tasks last.
+    latest_tasks = sorted(latest_tasks, key=lambda t: (
+        0 if t["status"] in open_names else 2 if t["status"] in CLOSED_STATUSES else 1,
+        t["status"] or "", t["public_no"] or ""))
     open_now = [t for t in tasks if t["status"] in open_names]
 
     def age_days(t):
@@ -4019,6 +4023,7 @@ def site_view(site_id):
     topic_rows = [{"name": n, "n": c, "w": round(100 * c / topic_top)} for n, c in topic_counts]
     return page(s["name"], """
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
+{% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div><p class="note">חודש ביצוע נוכחי: {{ month_txt }}</p>{% endif %}
 <a href="{{ url_for('site_search', site_id=s['id']) }}" style="display:block;text-align:center;background:#C62828;color:#fff;border-radius:12px;padding:18px;margin:8px 0 16px;font-size:20px;font-weight:700;text-decoration:none">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}" style="text-decoration:none;color:inherit;display:block;background:#F3FAF4;border:1px solid #DDEFE0;border-top:4px solid #2E7D32;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#2E7D32">הושלמו</div><b data-live="closed" style="display:block;font-size:40px;line-height:1.15;color:#2E7D32">{{ kp.closed }}</b><span style="font-size:14px;color:#3C6E40">מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</span>
