@@ -1123,7 +1123,7 @@ class SiteDashboardTests(AppTestCase):
             A.db().commit()
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
         self.assertIn("התפלגות סטטוסים", html)
-        self.assertIn("אחוז סגירה", html)
+        self.assertIn("הושלמו", html)
         self.assertIn("site-hilel14.jpg", html)
         self.assertIn('class="pill s-prog"', html)
         self.assertEqual(self.login("sup@test").get("/static/site-hilel14.jpg").status_code, 200)
@@ -1222,7 +1222,7 @@ class DashboardLinksTests(AppTestCase):
             A.db().commit()
         c = self.login("sup@test")
         html = c.get("/sites/1").get_data(as_text=True)
-        for view in ("open", "awaiting", "aged", "repeat2", "done"):
+        for view in ("open", "done"):  # the summary cards on the dashboard
             self.assertIn(f"view={view}", html)
         aged = c.get("/sites/1/search?view=aged").get_data(as_text=True)
         self.assertIn(">L1<", aged)
@@ -1542,7 +1542,7 @@ class LiveHomeTests(AppTestCase):
         html = c.get("/sites/1").get_data(as_text=True)
         self.assertIn("משימות מהפרוטוקול האחרון", html)
         self.assertIn("העברת תוכניות", html)
-        self.assertIn('data-live="late"', html)
+        self.assertIn("משימות דחופות", html)
         data = c.get("/sites/1/live").get_json()
         self.assertEqual(data["kpis"]["late"], 1)
         self.assertEqual(data["latest_meeting_id"], mid)

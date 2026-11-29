@@ -282,6 +282,7 @@ def init_db():
         c.execute("INSERT OR IGNORE INTO item_types(name, sort) VALUES (?,?)", (name, i))
     for stmt in ("ALTER TABLE task_assignments ADD COLUMN is_responsible INTEGER DEFAULT 0",
                  "ALTER TABLE tasks ADD COLUMN print_flag INTEGER DEFAULT 0",
+                 "ALTER TABLE tasks ADD COLUMN dash_flag INTEGER DEFAULT 0",
                  "ALTER TABLE task_assignments ADD COLUMN is_cc INTEGER DEFAULT 0",
                  "ALTER TABLE memberships ADD COLUMN notify_freq TEXT",
                  "ALTER TABLE sites ADD COLUMN digest_time TEXT DEFAULT '08:00'",
@@ -1425,7 +1426,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
-    "task_edit": "tasks", "task_cancel": "tasks",
+    "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks",
     "assign_task": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -1831,6 +1832,26 @@ def task_print_flag(task_id):
     db().execute("UPDATE tasks SET print_flag=CASE WHEN print_flag=1 THEN 0 ELSE 1 END WHERE id=?", (task_id,))
     db().commit()
     return redirect(_safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])))
+
+
+DASHBOARD_PIN_LIMIT = 10  # most tasks the dashboard shows as urgent
+
+
+@app.route("/tasks/<int:task_id>/dash-flag", methods=["POST"])
+def task_dash_flag(task_id):
+    """Supervisor picks a task from the search results to show on the dashboard, up to DASHBOARD_PIN_LIMIT."""
+    t = db().execute("SELECT site_id, dash_flag FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
+    back = _safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"]))
+    if not t["dash_flag"]:
+        n = db().execute("SELECT COUNT(*) FROM tasks WHERE site_id=? AND dash_flag=1", (t["site_id"],)).fetchone()[0]
+        if n >= DASHBOARD_PIN_LIMIT:
+            flash(f"בלוח הבקרה כבר מוצגות {DASHBOARD_PIN_LIMIT} משימות. הסירו אחת כדי להוסיף.")
+            return redirect(back)
+    db().execute("UPDATE tasks SET dash_flag=CASE WHEN dash_flag=1 THEN 0 ELSE 1 END WHERE id=?", (task_id,))
+    db().commit()
+    return redirect(back)
 
 
 @app.route("/tasks/<int:task_id>/cancel", methods=["POST"])
@@ -2448,6 +2469,8 @@ def site_search(site_id, embed=False):
                 "dot": led_color(t["status"]),
                 "tint": LED_TINT[led_color(t["status"])],
                 "link": url_for("site_search", site_id=s["id"], kind="משימות", q=t["public_no"] or ""),
+                "id": t["id"],
+                "dash": t["dash_flag"] or 0,
             })
         task_groups.sort(key=lambda g: (g["last"] or dt.date.min, g["no"]), reverse=True)
         # Open tasks first, then the gray (info/cancelled), then done; newest first inside each block (stable sort).
@@ -2568,6 +2591,7 @@ def site_search(site_id, embed=False):
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
 {% for e in g.history[1:] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table></details>{% endif %}
 <p><a href="{{ g.link }}">פתיחת המשימה</a></p>
+{% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=g.id) }}" style="margin:0 0 8px"><input type="hidden" name="next" value="{{ request.full_path }}"><label><input type="checkbox" {% if g.dash %}checked{% endif %} onchange="this.form.submit()"> הצג בלוח הבקרה (דחוף)</label></form>{% endif %}
 </div>
 <hr style="border:0;border-top:2px dashed #BDBDBD;margin:14px 0">
 {% else %}<p>אין משימות.</p>
@@ -2614,7 +2638,7 @@ def site_search(site_id, embed=False):
 {% endif %}
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
 """
-    ctx = dict(embed=embed, q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
+    ctx = dict(embed=embed, can_manage=is_task_manager(current_contact(), site_id), q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
         loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, most_repeated=most_repeated, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
@@ -4072,6 +4096,7 @@ def site_view(site_id):
         0 if t["status"] in open_names else 2 if t["status"] in CLOSED_STATUSES else 1,
         t["status"] or "", t["public_no"] or ""))
     open_now = [t for t in tasks if t["status"] in open_names]
+    dash_tasks = sorted([t for t in open_now if t["dash_flag"]], key=lambda t: t["public_no"] or "")[:DASHBOARD_PIN_LIMIT]
 
     def age_days(t):
         try:
@@ -4093,13 +4118,11 @@ def site_view(site_id):
 <div style="height:8px;background:#DDEFE0;border-radius:4px;overflow:hidden;margin-top:10px"><div style="height:100%;width:{{ pct }}%;background:#2E7D32;border-radius:4px"></div></div></a>
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}" style="text-decoration:none;color:inherit;display:block;background:#FFF9EE;border:1px solid #FBE7BE;border-top:4px solid #F9A825;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#B26A00">פתוחות</div><b data-live="open" style="display:block;font-size:40px;line-height:1.15;color:#B26A00">{{ kp.open }}</b><span style="font-size:14px;color:#8A5A00">משימות פתוחות</span></a>
 </div>
-<div class="kpis">
-<a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='awaiting') }}"><b data-live="awaiting_approval">{{ kp.awaiting_approval }}</b><span>ממתינות לאישור</span></a>
-<a class="kpi warn" href="{{ url_for('site_search', site_id=s['id'], view='aged') }}"><b data-live="aged_over_30">{{ kp.aged_over_30 }}</b><span>פתוחות מעל 30 יום</span></a>
-<a class="kpi warn" href="{{ url_for('site_view', site_id=s['id'], sort='target') }}"><b data-live="late">{{ kp.late }}</b><span>באיחור (מועד היעד עבר)</span></a>
-<a class="kpi warn" href="{{ url_for('site_search', site_id=s['id'], view='repeat2') }}"><b>{{ kp.repeats_open }}</b><span>פתוחות שחזרו בפרוטוקולים</span></a>
-<div class="kpi"><b>{{ pct }}%</b><span>אחוז סגירה</span></div>
-</div>
+<h3>משימות דחופות (נבחרו מהחיפוש)</h3>
+{% if dash_tasks %}<table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>סטטוס</th>{% if can_manage %}<th></th>{% endif %}</tr>
+{% for t in dash_tasks %}<tr><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td>{% if can_manage %}<td data-label=""><form method="post" action="{{ url_for('task_dash_flag', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828;padding:2px 8px">הסר</button></form></td>{% endif %}</tr>{% endfor %}</table>
+{% else %}<p class="note">אין משימות דחופות מוצגות. סמנו "הצג בלוח הבקרה" בתוצאות החיפוש.</p>{% endif %}
+<p class="note">עד {{ dash_limit }} משימות. <a href="{{ url_for('site_search', site_id=s['id']) }}">לחיפוש</a></p>
 <div class="legend"><span><i class="led" style="background:#2E7D32"></i>בוצע</span><span><i class="led" style="background:#F9A825"></i>פתוחה</span><span><i class="led" style="background:#9E9E9E"></i>לידיעה / בוטלה</span></div>
 <p class="note live-strip"><span class="live-dot"></span> חי · עודכן <span id="live-time">{{ now_txt }}</span> · מתרענן כל דקה</p>
 <div class="dash"><div class="dash-latest">
@@ -4180,7 +4203,7 @@ def site_view(site_id):
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
         latest=latest, latest_tasks=latest_tasks, latest_date=latest_date, closing_tasks=closing_tasks, now_txt=dt.datetime.now().strftime("%H:%M:%S"),
-        can_manage=is_task_manager(current_contact(), site_id))
+        can_manage=is_task_manager(current_contact(), site_id), dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT)
 
 
 PROTOCOL_STEPS = ["העלאת מסמך", "פענוח תוכן", "השוואה להיסטוריה", "בקרת קליטה", "אישור הפיקוח", "עדכון כלל המשתמשים"]

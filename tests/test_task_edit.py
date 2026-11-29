@@ -54,3 +54,43 @@ class TaskEditTests(AppTestCase):
     def test_closing_kind_cannot_be_added_here(self):
         c = self.login("admin@test")
         self.assertEqual(c.post("/task-statuses", data={"name": "סגור חדש", "kind": "closed"}).status_code, 400)
+
+
+class DashboardPickedTasksTests(AppTestCase):
+    def _task(self, code, text, status="בטיפול"):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, ?, 'חשמל', ?, ?)", (code, text, status))
+            tid = d.execute("SELECT id FROM tasks WHERE public_no=?", (code,)).fetchone()[0]
+            d.commit()
+        return tid
+
+    def test_supervisor_picks_task_and_dashboard_shows_it(self):
+        tid = self._task("PK1", "משימה דחופה לבחירה")
+        c = self.login("sup@test")
+        self.assertEqual(c.post(f"/tasks/{tid}/dash-flag", data={"next": "/sites/1/search"}).status_code, 302)
+        html = c.get("/sites/1").get_data(as_text=True)
+        self.assertIn("משימות דחופות (נבחרו מהחיפוש)", html)
+        self.assertIn("משימה דחופה לבחירה", html)
+
+    def test_owner_cannot_pick_tasks(self):
+        tid = self._task("PK2", "לא לבחירה")
+        self.assertEqual(self.login("owner@test").post(f"/tasks/{tid}/dash-flag", data={}).status_code, 403)
+
+    def test_dashboard_limit_is_enforced(self):
+        from app import DASHBOARD_PIN_LIMIT
+        ids = [self._task(f"LM{i}", f"משימה {i}") for i in range(DASHBOARD_PIN_LIMIT + 1)]
+        c = self.login("sup@test")
+        codes = [c.post(f"/tasks/{tid}/dash-flag", data={}).status_code for tid in ids]
+        with A.app.app_context():
+            n = A.db().execute("SELECT COUNT(*) FROM tasks WHERE site_id=1 AND dash_flag=1").fetchone()[0]
+        self.assertEqual(codes, [302] * len(ids), codes)
+        self.assertEqual(n, DASHBOARD_PIN_LIMIT)
+
+    def test_unpicking_a_task_removes_it_from_dashboard(self):
+        tid = self._task("PK3", "להסרה מהלוח")
+        c = self.login("sup@test")
+        c.post(f"/tasks/{tid}/dash-flag", data={})
+        c.post(f"/tasks/{tid}/dash-flag", data={})
+        html = c.get("/sites/1").get_data(as_text=True)
+        self.assertIn("אין משימות דחופות מוצגות", html)
