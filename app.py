@@ -856,6 +856,57 @@ def site_manage(site_id):
                 end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע")
 
 
+@app.route("/sites/<int:site_id>/updates")
+def site_updates(site_id):
+    """One place for every action that updates tasks and protocols: each existing form opens in a tab."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    groups = [
+        ("עדכון משימות", [("שיוך משימות", "assignments"), ("ללא שיוך ותיקונים", "site_warnings"),
+                          ("בדיקת כללי משימות", "task_hygiene_view"), ("החלטות", "decisions_view"),
+                          ("בדיקת המשכיות", "continuity_view"), ("חוטי נושא", "topic_threads_view"),
+                          ("צימודי מילים ונושאים", "site_equivalences"), ("אנשי קשר", "site_contacts")]),
+        ("פרוטוקולים", [("העלאת פרוטוקול", "meeting_upload"), ("מאגר פרוטוקולים", "site_protocols"),
+                        ("פרוטוקולים לפי פגישה", "meetings_index"), ("תמונות לפי נושא", "site_images")]),
+        ("דוחות ושליחה", [("פיקוח", "supervision_view"), ("תוכניות", "plans_view"),
+                          ("התקדמות", "progress_view"), ("לוח התקדמות", "progress_board"),
+                          ("דוח CC", "cc_report"), ("הדפסה", "site_print"),
+                          ("ביקורת", "site_audit"), ("שליחת קישורים", "site_send_links")]),
+    ]
+    # Flat list of (index, label, endpoint); the side bar and the frames share these indexes.
+    flat, nav, idx = [], [], 0
+    for group, items in groups:
+        row = []
+        for label, ep in items:
+            row.append((idx, label, ep))
+            flat.append((idx, label, ep))
+            idx += 1
+        nav.append((group, row))
+    body = """
+<style>
+.upd{display:grid;grid-template-columns:220px 1fr;gap:12px;align-items:start}
+.upd nav a{display:block;padding:6px 10px;border-radius:6px;cursor:pointer;color:#C62828;border:1px solid transparent}
+.upd nav a.on{background:#C62828;color:#fff}
+.upd nav h4{margin:12px 0 4px;color:#6B6B6B;font-size:13px}
+@media (max-width:700px){.upd{grid-template-columns:1fr}}
+</style>
+<h3>עדכוני משימות ופרוטוקולים</h3>
+<div class="upd">
+<nav>{% for g, row in nav %}<h4>{{ g }}</h4>{% for i, label, ep in row %}<a id="updnav{{ i }}" onclick="showTab({{ i }})">{{ label }}</a>{% endfor %}{% endfor %}</nav>
+<div>{% for i, label, ep in flat %}<iframe id="updtab{{ i }}" data-src="{{ url_for(ep, site_id=s['id'], embed=1) }}" title="{{ label }}" style="width:100%;height:80vh;border:1px solid #ddd;border-radius:8px;display:none"></iframe>{% endfor %}</div>
+</div>
+<script>
+function showTab(i){
+  document.querySelectorAll('iframe[id^="updtab"]').forEach(function(f,j){f.style.display=(j===i)?'block':'none';});
+  document.querySelectorAll('nav a[id^="updnav"]').forEach(function(a,j){a.classList.toggle('on',j===i);});
+  var f=document.getElementById('updtab'+i);
+  if(f && !f.getAttribute('src')){f.setAttribute('src',f.getAttribute('data-src'));}
+}
+showTab(0);
+</script>
+"""
+    return page("עדכוני משימות ופרוטוקולים", body, s=s, nav=nav, flat=flat)
+
+
 def digest_slots(site):
     """When the scheduled digests of a site go out: daily at digest_time, weekly on weekly_day."""
     return {"יומי": f"כל יום ב-{site['digest_time']}",
@@ -1370,7 +1421,7 @@ ROLE_WRITE = {
 
 # endpoint -> section it belongs to; endpoints not listed are administrator-only
 SECTION_OF = {
-    "site_view": "tasks", "site_manage": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
+    "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
@@ -2393,7 +2444,8 @@ def site_search(site_id, embed=False):
 
     shown = tasks if kind == "משימות" else decisions
     search_body = """
-{% if not embed %}<p>
+{% if not embed %}<p><a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · <a href="{{ url_for('continuity_view', site_id=s['id']) }}" style="background:#c62828;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700">הרץ בדיקת המשכיות</a></p>
+<p>
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}">משימות פתוחות</a> ·
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}">משימות שבוצעו</a> ·
 <a href="{{ url_for('site_search', site_id=s['id'], view='info') }}">לידיעה</a> ·
@@ -3077,6 +3129,7 @@ main{flex:1;min-width:0}
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
+    ("משימות", "עדכוני משימות ופרוטוקולים", "site_updates", "tasks"),
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
     ("משימות", "חוטי נושא", "topic_threads_view", "tasks"),
     ("משימות", "ללא שיוך ותיקונים", "site_warnings", "tasks"),
@@ -3156,6 +3209,9 @@ def _side_menu():
 
 
 def page(title, body, **ctx):
+    # ?embed=1 returns just the page body, so the updates hub can show each form in a tab.
+    if has_request_context() and request.args.get("embed"):
+        return render_template_string(body, **ctx)
     site = ctx.get("s")
     brand = site["name"] if site is not None and "name" in site.keys() else "קבוצת הכרם"
     crumbs = [("אתרים", url_for("sites"))]
@@ -3979,15 +4035,8 @@ def site_view(site_id):
     topic_top = max((c for _, c in topic_counts), default=1)
     topic_rows = [{"name": n, "n": c, "w": round(100 * c / topic_top)} for n, c in topic_counts]
     return page(s["name"], """
-<form method="get" action="{{ url_for('site_search', site_id=s['id']) }}" role="search" style="background:#FBE9E9;border:2px solid #C62828;border-radius:12px;padding:14px;margin:6px 0 16px">
-<label for="home-q" style="display:block;font-size:20px;font-weight:700;color:#C62828;margin-bottom:8px">חיפוש בכל הרשומות של האתר</label>
-<input id="home-q" name="q" placeholder="הקלידו מילה, או צמד מילים בגרשיים" style="width:100%;box-sizing:border-box;font-size:18px;padding:12px;border:1px solid #C62828;border-radius:8px">
-<input type="hidden" name="kind" value="הכל">
-<button style="width:100%;margin-top:10px;font-size:18px;padding:12px;border-radius:8px">חיפוש</button>
-</form>
-<p><a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · <a href="{{ url_for('continuity_view', site_id=s['id']) }}" style="background:#c62828;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700">הרץ בדיקת המשכיות</a></p>
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
-{{ search_html|safe }}
+<a href="{{ url_for('site_search', site_id=s['id']) }}" style="display:block;text-align:center;background:#C62828;color:#fff;border-radius:12px;padding:18px;margin:8px 0 16px;font-size:20px;font-weight:700;text-decoration:none">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a>
 <div class="kpis" style="display:none">
 <a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><b data-live="open">{{ kp.open }}</b><span>משימות פתוחות</span></a>
 <a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='awaiting') }}"><b data-live="awaiting_approval">{{ kp.awaiting_approval }}</b><span>ממתינות לאישור</span></a>
@@ -4058,7 +4107,7 @@ def site_view(site_id):
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
 {% for t in done_t %}<tr class="done"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
-        s=s, kp=kp, pct=pct, search_html=site_search(site_id, embed=True), status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        s=s, kp=kp, pct=pct, status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",

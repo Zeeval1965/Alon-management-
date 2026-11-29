@@ -272,9 +272,8 @@ class SearchDefaultKindTests(AppTestCase):
 class DashboardSearchBoxTests(AppTestCase):
     def test_site_dashboard_opens_with_all_records_search(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertIn('name="kind" value="הכל"', html)
-        self.assertIn("חיפוש בכל הרשומות של האתר", html)
-        self.assertLess(html.index("חיפוש בכל הרשומות של האתר"), html.index("הרץ בדיקת המשכיות"))
+        self.assertIn("סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות", html)
+        self.assertNotIn("הרץ בדיקת המשכיות", html)  # moved to the protocol-items page
 
 
 class MostRepeatedTasksTests(AppTestCase):
@@ -320,7 +319,7 @@ class EmptySearchAllTasksTests(AppTestCase):
 class DashboardEmbedsAllRecordsTests(AppTestCase):
     def test_dashboard_shows_all_records_output_in_place_of_old_kpi_block(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertIn("מתוך", html)
+        self.assertNotIn("מתוך", html)
         self.assertNotIn("משימות ישנות ופתוחות (מעל 30 יום)", html)
         self.assertNotIn("נושאים מעכבים (הכי הרבה פתוחים)", html)
 
@@ -342,7 +341,7 @@ class DashboardCleanupTests(AppTestCase):
         self.assertNotIn("תוכניות האתר", html)
         self.assertNotIn("רשימה והיסטוריית גרסאות", html)
         self.assertNotIn('<input name="q" value="', html)
-        self.assertIn("נמצאו", html)  # the all-records output itself is still shown
+        self.assertNotIn("נמצאו", html)  # the all-records output now lives on the protocol-items page
 
 
 class CollapsedHistoryTests(AppTestCase):
@@ -386,3 +385,31 @@ class LatestStatusBadgeTests(AppTestCase):
             d.commit()
         html = self.login("sup@test").get("/sites/1/search?q=מעלית&kind=הכל").get_data(as_text=True)
         self.assertIn("סטטוס אחרון: בוצע", html)
+
+
+class ProtocolItemsPageTests(AppTestCase):
+    def test_protocol_items_page_holds_actions_and_all_records(self):
+        html = self.login("sup@test").get("/sites/1/search").get_data(as_text=True)
+        self.assertIn("העלאת פרוטוקול", html)
+        self.assertIn("הרץ בדיקת המשכיות", html)
+        self.assertIn("נמצאו", html)  # the all-records output is on this page
+
+
+class UpdatesHubTests(AppTestCase):
+    def test_updates_hub_embeds_each_form_in_a_tab(self):
+        html = self.login("sup@test").get("/sites/1/updates").get_data(as_text=True)
+        self.assertIn("עדכוני משימות ופרוטוקולים", html)
+        self.assertIn("/sites/1/assignments?embed=1", html)
+        self.assertIn("/sites/1/warnings?embed=1", html)
+
+    def test_side_bar_lists_every_protocol_task_and_report_page(self):
+        html = self.login("sup@test").get("/sites/1/updates").get_data(as_text=True)
+        self.assertIn("<nav>", html)
+        for path in ("task-hygiene", "decisions", "continuity", "meetings/new", "protocols",
+                     "supervision", "progress", "send-links"):
+            self.assertIn(f"/sites/1/{path}?embed=1", html)
+
+    def test_embedded_form_has_no_site_chrome(self):
+        html = self.login("sup@test").get("/sites/1/warnings?embed=1").get_data(as_text=True)
+        self.assertNotIn('class="side"', html)
+        self.assertIn("ללא שיוך", html)
