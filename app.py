@@ -2598,7 +2598,7 @@ def site_search(site_id, embed=False):
 <p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
 {% for g in task_groups %}
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
-<div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · {{ hl(g.text, terms) }}
+<div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · <span style="font-size:17px;font-weight:700;line-height:1.5">{{ hl(g.text, terms) }}</span>
 <div style="margin-top:6px"><span style="display:inline-block;padding:3px 12px;border-radius:14px;background:{{ g.dot }};color:#fff;font-weight:700;font-size:14px">סטטוס אחרון: {{ g.current }}</span></div></div>
 <div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
 <div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
@@ -2610,7 +2610,7 @@ def site_search(site_id, embed=False):
 <p><a href="{{ g.link }}">פתיחת המשימה</a></p>
 {% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=g.id) }}" style="margin:0 0 8px"><input type="hidden" name="next" value="{{ request.full_path }}"><label><input type="checkbox" {% if g.dash %}checked{% endif %} onchange="this.form.submit()"> הצג בלוח הבקרה (דחוף)</label></form>{% endif %}
 </div>
-<hr style="border:0;border-top:2px dashed #BDBDBD;margin:14px 0">
+<hr style="border:0;border-top:4px solid #E2E8F0;margin:22px 0">
 {% else %}<p>אין משימות.</p>
 {% endfor %}
 {% if dec_rows %}
@@ -4136,8 +4136,17 @@ def site_view(site_id):
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}" style="text-decoration:none;color:inherit;display:block;background:#FFF9EE;border:1px solid #FBE7BE;border-top:4px solid #F9A825;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#B26A00">פתוחות</div><b data-live="open" style="display:block;font-size:40px;line-height:1.15;color:#B26A00">{{ kp.open }}</b><span style="font-size:14px;color:#8A5A00">משימות פתוחות</span></a>
 </div>
 <h3>משימות דחופות (נבחרו מהחיפוש)</h3>
-{% if dash_tasks %}<table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>סטטוס</th>{% if can_manage %}<th></th>{% endif %}</tr>
-{% for t in dash_tasks %}<tr><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td>{% if can_manage %}<td data-label=""><form method="post" action="{{ url_for('task_dash_flag', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828;padding:2px 8px">הסר</button></form></td>{% endif %}</tr>{% endfor %}</table>
+<style>
+.urgent-list{border-collapse:separate;border-spacing:0 14px;width:100%}
+.urgent-list th{text-align:right;color:#7F1D1D;font-size:13px}
+.urgent-list tr.u{background:#FFF4F4;box-shadow:0 3px 10px rgba(198,40,40,.22)}
+.urgent-list tr.u td{padding:12px 14px;border:0;border-top:1px solid #F3B6B6}
+.urgent-list tr.u td:first-child{border-top:6px solid #C62828;border-radius:12px 12px 0 0}
+.urgent-list tr.u td[data-label="משימה"]{font-size:18px;font-weight:700;color:#7F1D1D;line-height:1.5}
+.urgent-list tr.u td[data-label="נושא"]{font-weight:700;color:#C62828}
+</style>
+{% if dash_tasks %}<table class="cards urgent-list"><tr><th>#</th><th>נושא</th><th>משימה</th><th>סטטוס</th>{% if can_manage %}<th></th>{% endif %}</tr>
+{% for t in dash_tasks %}<tr class="u"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td>{% if can_manage %}<td data-label=""><form method="post" action="{{ url_for('task_dash_flag', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828;padding:2px 8px">הסר</button></form></td>{% endif %}</tr>{% endfor %}</table>
 {% else %}<p class="note">אין משימות דחופות מוצגות. סמנו "הצג בלוח הבקרה" בתוצאות החיפוש.</p>{% endif %}
 <p class="note">עד {{ dash_limit }} משימות. <a href="{{ url_for('site_search', site_id=s['id']) }}">לחיפוש</a></p>
 <div class="legend"><span><i class="led" style="background:#2E7D32"></i>בוצע</span><span><i class="led" style="background:#F9A825"></i>פתוחה</span><span><i class="led" style="background:#9E9E9E"></i>לידיעה / בוטלה</span></div>
