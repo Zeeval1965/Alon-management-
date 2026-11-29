@@ -4020,16 +4020,21 @@ def site_view(site_id):
     return page(s["name"], """
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 <a href="{{ url_for('site_search', site_id=s['id']) }}" style="display:block;text-align:center;background:#C62828;color:#fff;border-radius:12px;padding:18px;margin:8px 0 16px;font-size:20px;font-weight:700;text-decoration:none">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a>
-<div class="kpis" style="display:none">
-<a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><b data-live="open">{{ kp.open }}</b><span>משימות פתוחות</span></a>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
+<a href="{{ url_for('site_search', site_id=s['id'], view='done') }}" style="text-decoration:none;color:inherit;display:block;background:#F3FAF4;border:1px solid #DDEFE0;border-top:4px solid #2E7D32;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#2E7D32">הושלמו</div><b data-live="closed" style="display:block;font-size:40px;line-height:1.15;color:#2E7D32">{{ kp.closed }}</b><span style="font-size:14px;color:#3C6E40">מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</span>
+<div style="height:8px;background:#DDEFE0;border-radius:4px;overflow:hidden;margin-top:10px"><div style="height:100%;width:{{ pct }}%;background:#2E7D32;border-radius:4px"></div></div></a>
+<a href="{{ url_for('site_search', site_id=s['id'], view='open') }}" style="text-decoration:none;color:inherit;display:block;background:#FFF9EE;border:1px solid #FBE7BE;border-top:4px solid #F9A825;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#B26A00">פתוחות</div><b data-live="open" style="display:block;font-size:40px;line-height:1.15;color:#B26A00">{{ kp.open }}</b><span style="font-size:14px;color:#8A5A00">משימות פתוחות</span></a>
+</div>
+<div class="kpis">
 <a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='awaiting') }}"><b data-live="awaiting_approval">{{ kp.awaiting_approval }}</b><span>ממתינות לאישור</span></a>
 <a class="kpi warn" href="{{ url_for('site_search', site_id=s['id'], view='aged') }}"><b data-live="aged_over_30">{{ kp.aged_over_30 }}</b><span>פתוחות מעל 30 יום</span></a>
 <a class="kpi warn" href="{{ url_for('site_view', site_id=s['id'], sort='target') }}"><b data-live="late">{{ kp.late }}</b><span>באיחור (מועד היעד עבר)</span></a>
 <a class="kpi warn" href="{{ url_for('site_search', site_id=s['id'], view='repeat2') }}"><b>{{ kp.repeats_open }}</b><span>פתוחות שחזרו בפרוטוקולים</span></a>
-<a class="kpi" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><b data-live="closed">{{ kp.closed }}</b><span>נסגרו</span></a>
 <div class="kpi"><b>{{ pct }}%</b><span>אחוז סגירה</span></div>
 </div>
+<div class="legend"><span><i class="led" style="background:#2E7D32"></i>בוצע</span><span><i class="led" style="background:#F9A825"></i>פתוחה</span><span><i class="led" style="background:#9E9E9E"></i>לידיעה / בוטלה</span></div>
 <p class="note live-strip"><span class="live-dot"></span> חי · עודכן <span id="live-time">{{ now_txt }}</span> · מתרענן כל דקה</p>
+<div class="dash"><div class="dash-latest">
 <h3>משימות מהפרוטוקול האחרון{% if latest_date %} · {{ latest_date }}{% endif %}</h3>
 {% if latest_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס</th></tr>
 {% for t in latest_tasks %}<tr><td data-label="תאריך פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
@@ -4037,6 +4042,7 @@ def site_view(site_id):
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td></tr>{% endfor %}</table>
 {% elif latest %}<p class="note">בפרוטוקול זה אין משימות מקושרות.</p>{% else %}<p class="note">אין פרוטוקול מפורסם לאתר.</p>{% endif %}
+</div><div class="dash-rest">
 <h3>נסגרו או לידיעה בשני הפרוטוקולים האחרונים</h3>
 {% if closing_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>סטטוס</th></tr>
 {% for t in closing_tasks %}<tr><td data-label="תאריך פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>
@@ -4062,7 +4068,14 @@ def site_view(site_id):
   setInterval(tick, 60000);
 })();
 </script>
-<style>.crumbs{font-size:13px;color:#6B6B6B;padding:6px 12px;background:#fff}.crumbs a{color:#1565c0}.mstrip{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 10px}.mcell{width:16px;height:16px;border-radius:4px;background:#E0E0E0;display:inline-block}.mcell.done{background:#2a9d4b}.mcell.cur{background:#c62828;box-shadow:0 0 0 3px rgba(198,40,40,.25);animation:livepulse 1.2s infinite}.live-strip{display:flex;align-items:center;gap:6px}.live-dot{width:8px;height:8px;border-radius:50%;background:#2a9d4b;display:inline-block;animation:livepulse 1.6s infinite}@keyframes livepulse{0%{opacity:1}50%{opacity:.25}100%{opacity:1}}</style>
+<style>.crumbs{font-size:13px;color:#6B6B6B;padding:6px 12px;background:#fff}.crumbs a{color:#1565c0}.mstrip{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 10px}.mcell{width:16px;height:16px;border-radius:4px;background:#E0E0E0;display:inline-block}.mcell.done{background:#2a9d4b}.mcell.cur{background:#c62828;box-shadow:0 0 0 3px rgba(198,40,40,.25);animation:livepulse 1.2s infinite}.live-strip{display:flex;align-items:center;gap:6px}.live-dot{width:8px;height:8px;border-radius:50%;background:#2a9d4b;display:inline-block;animation:livepulse 1.6s infinite}@keyframes livepulse{0%{opacity:1}50%{opacity:.25}100%{opacity:1}}
+.kpi.ok{border-color:#B7DFC0;background:#F2FAF4}.kpi.ok b{color:#2E7D32}
+.kpi.open{border-color:#FFE0A3;background:#FFFBF0}.kpi.open b{color:#B26A00}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:#6B6B6B;margin:6px 0 10px}
+.led{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:4px;vertical-align:middle}
+.dash{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.dash-latest,.dash-rest{min-width:0}
+@media (max-width:760px){.dash{grid-template-columns:1fr}}</style>
 <h3>התפלגות סטטוסים</h3>
 <div>{% for r in status_rows %}<div class="brow"><span class="lbl"><span class="pill {{ sclass.get(r.name, '') }}">{{ r.name }}</span></span><span class="track"><span class="fill" style="width:{{ r.w }}%"></span></span><span class="n">{{ r.n }}</span></div>{% endfor %}</div>
 <h3>משימות פתוחות · <a href="{{ url_for('continuity_view', site_id=s['id']) }}">דוח המשכיות</a></h3>
@@ -4089,6 +4102,7 @@ def site_view(site_id):
 <h3>משימות שבוצעו</h3>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
 {% for t in done_t %}<tr class="done"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
+</div></div>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
         s=s, kp=kp, pct=pct, status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),

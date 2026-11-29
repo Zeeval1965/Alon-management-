@@ -319,7 +319,6 @@ class EmptySearchAllTasksTests(AppTestCase):
 class DashboardEmbedsAllRecordsTests(AppTestCase):
     def test_dashboard_shows_all_records_output_in_place_of_old_kpi_block(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertNotIn("מתוך", html)
         self.assertNotIn("משימות ישנות ופתוחות (מעל 30 יום)", html)
         self.assertNotIn("נושאים מעכבים (הכי הרבה פתוחים)", html)
 
