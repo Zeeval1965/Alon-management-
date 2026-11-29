@@ -2538,7 +2538,16 @@ def site_search(site_id, embed=False):
     shown = tasks if kind == "משימות" else decisions
     search_body = """
 {% if not embed %}<p><a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · <a href="{{ url_for('continuity_view', site_id=s['id']) }}" style="background:#c62828;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700">הרץ בדיקת המשכיות</a></p>
-<p>
+<style>
+.slinks{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:15px;margin:10px 0}
+.sform{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end;margin:12px 0}
+.sform label{display:flex;flex-direction:column;gap:4px;font-size:14px;color:#374151;min-width:0}
+.sform .sfull{grid-column:1/-1}
+.sform input,.sform select{width:100%;box-sizing:border-box;min-height:44px;padding:8px 10px;font-size:16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff}
+.sform button{grid-column:1/-1;min-height:48px;font-size:17px;font-weight:700;background:#c62828;color:#fff;border:0;border-radius:8px}
+@media (max-width:600px){.sform{grid-template-columns:1fr 1fr}}
+</style>
+<div class="slinks">
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}">משימות פתוחות</a> ·
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}">משימות שבוצעו</a> ·
 <a href="{{ url_for('site_search', site_id=s['id'], view='info') }}">לידיעה</a> ·
@@ -2546,22 +2555,22 @@ def site_search(site_id, embed=False):
 <a href="{{ url_for('site_search', site_id=s['id'], view='repeat3') }}">חזרו 3 פעמים ומעלה</a> ·
 <a href="{{ url_for('site_protocol_search', site_id=s['id']) }}">חיפוש בכל הפרוטוקולים</a> ·
 <a href="{{ url_for('site_warnings', site_id=s['id']) }}">ללא שיוך</a>
-</p>
+</div>
 {% endif %}
-{% if not embed %}<form method="get">
-<input name="q" value="{{ q }}" size="30" placeholder='מילה, או צמד מילים בגרשיים'>
-סוג <select name="kind">
+{% if not embed %}<form method="get" class="sform">
+<label class="sfull">מילה או צמד מילים<input name="q" value="{{ q }}" placeholder='לדוגמה: "חשמל" או מילה אחת'></label>
+<label>סוג <select name="kind">
 <option {% if kind == 'משימות' %}selected{% endif %}>משימות</option>
 <option {% if kind == 'החלטות' %}selected{% endif %}>החלטות</option>
-<option {% if kind == 'הכל' %}selected{% endif %}>הכל</option></select>
+<option {% if kind == 'הכל' %}selected{% endif %}>הכל</option></select></label>
 {% if kind != 'החלטות' %}
-סטטוס <select name="status"><option value="">הכול</option>
-{% for st in statuses %}<option {% if st == status %}selected{% endif %}>{{ st }}</option>{% endfor %}</select>
+<label>סטטוס <select name="status"><option value="">הכול</option>
+{% for st in statuses %}<option {% if st == status %}selected{% endif %}>{{ st }}</option>{% endfor %}</select></label>
 {% endif %}
-איש קשר <select name="contact"><option value="">הכול</option>
-{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == contact_id %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select>
-נושא <select name="topic"><option value="">הכול</option>
-{% for tp in topics %}<option {% if tp == topic %}selected{% endif %}>{{ tp }}</option>{% endfor %}</select>
+<label>איש קשר <select name="contact"><option value="">הכול</option>
+{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == contact_id %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select></label>
+<label>נושא <select name="topic"><option value="">הכול</option>
+{% for tp in topics %}<option {% if tp == topic %}selected{% endif %}>{{ tp }}</option>{% endfor %}</select></label>
 <input type="hidden" name="view" value="{{ view }}">
 <input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ direction }}">
 <button>חיפוש</button>
