@@ -268,6 +268,15 @@ def _seed_general_equivalences(c, now):
                   "VALUES (?,?,?,?,'ממתין',?)", (GENERAL_SITE_ID, kind, variant, canonical, now))
 
 
+def _drop_site_copies_of_general_pending(c):
+    """The shared list (site_id 0) is read by every site. Pending copies of its pairs left on sites by the earlier
+    version are removed. Decided rows (approved, rejected, separated) and project-only pairs stay. No code
+    creates pending general pairs on a site any more, so this removes only the old copies."""
+    c.execute("DELETE FROM equivalences WHERE site_id<>? AND status='ממתין' AND EXISTS ("
+              "SELECT 1 FROM equivalences g WHERE g.site_id=? AND g.kind=equivalences.kind "
+              "AND g.variant=equivalences.variant)", (GENERAL_SITE_ID, GENERAL_SITE_ID))
+
+
 def _seed_topic_equivalences(c):
     """Load the seeds as pending, once. INSERT OR IGNORE keeps every earlier decision: an approved, rejected or
     separated pair is never reset by a restart."""
@@ -288,6 +297,7 @@ def init_db():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA)
     _seed_topic_equivalences(c)
+    _drop_site_copies_of_general_pending(c)
     c.execute("UPDATE tasks SET status='בוטלה' WHERE status='לא רלוונטי'")
     c.execute("UPDATE task_status_options SET name='בוטלה' WHERE name='לא רלוונטי'")
     for i, (name, kind) in enumerate(TASK_STATUS_SEED):

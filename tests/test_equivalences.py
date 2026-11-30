@@ -160,6 +160,23 @@ class EquivalenceTests(AppTestCase):
         self.assertEqual(self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=?", (A.GENERAL_SITE_ID,)),
                          len(A.GENERAL_TOPIC_EQUIVALENCES))
 
+    def test_old_site_copies_of_general_pending_are_removed_on_start(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status) "
+                      "VALUES (1,'topic','אנסטלציה','אינסטלציה','ממתין')")                  # old pending copy: removed
+            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status) "
+                      "VALUES (1,'topic','אלומניום','אלומיניום','נדחה')")                    # decided: stays
+            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status) "
+                      "VALUES (1,'topic','שינויי דיירים','שינוי דיירים','ממתין')")          # project-only: stays
+            d.commit()
+        A.init_db()
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=1 AND variant='אנסטלציה'"), 0)
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=1 AND variant='אלומניום'"), "נדחה")
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=1 AND variant='שינויי דיירים'"),
+                         "ממתין")
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=0 AND variant='אנסטלציה'"), "ממתין")
+
     def test_only_administrator_decides_the_shared_list(self):
         eid = self.db_val("SELECT id FROM equivalences WHERE site_id=? AND variant='אנסטלציה'", (A.GENERAL_SITE_ID,))
         self.assertEqual(self.login("sup@test").post(f"/admin/equivalences/general/{eid}/approve").status_code, 403)
