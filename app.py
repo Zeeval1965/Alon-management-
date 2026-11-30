@@ -1527,6 +1527,35 @@ def is_task_manager(contact, site_id):
     return bool(contact["is_admin"]) or "מפקח" in roles_on_site(contact, site_id)
 
 
+def _sites_of_contact(contact_id):
+    return {r[0] for r in db().execute("SELECT site_id FROM memberships WHERE contact_id=?", (contact_id,)).fetchall()}
+
+
+def _supervised_sites(contact):
+    return {r[0] for r in db().execute("SELECT site_id FROM memberships WHERE contact_id=? AND site_role='מפקח'",
+                                       (contact["id"],)).fetchall()}
+
+
+def can_manage_contact(contact, contact_id):
+    """Administrator: any contact. A supervisor: only a contact whose site memberships are all on sites this
+    supervisor supervises. A person who belongs to another site is changed by the administrator only."""
+    if contact["is_admin"]:
+        return True
+    sites = _sites_of_contact(contact_id)
+    return bool(sites) and sites <= _supervised_sites(contact)
+
+
+def can_add_role(contact, contact_id, site_id):
+    """Adding a site role: the supervisor of that site, and only for a person already within the supervisor's
+    own sites, or a person with no site yet."""
+    if contact["is_admin"]:
+        return True
+    if site_id not in _supervised_sites(contact):
+        return False
+    sites = _sites_of_contact(contact_id)
+    return not sites or sites <= _supervised_sites(contact)
+
+
 def task_status_names(kind=None):
     if kind:
         rows = db().execute("SELECT name FROM task_status_options WHERE kind=? ORDER BY sort", (kind,)).fetchall()
@@ -2383,7 +2412,7 @@ def site_search(site_id, embed=False):
     contact_names = []
     if contact_id:
         crow = db().execute("SELECT first_name, last_name FROM contacts WHERE id=?", (contact_id,)).fetchone()
-        if crow:
+        if crow and site_id in _sites_of_contact(contact_id):
             fn, ln = (crow["first_name"] or "").strip(), (crow["last_name"] or "").strip()
             contact_names = [n for n in (f"{fn} {ln}".strip(), fn) if n]
     if kind in ("משימות", "הכל") and (active or not q):
@@ -3069,6 +3098,8 @@ def contact_card(site_id, contact_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     c = db().execute("SELECT id, first_name, last_name, org, role, phone, mobile, email, address FROM contacts WHERE id=?",
                      (contact_id,)).fetchone() or abort(404)
+    if site_id not in _sites_of_contact(contact_id):
+        abort(404)  # a person who is not on this site is not shown here
     roles = [r[0] for r in db().execute(
         "SELECT site_role FROM memberships WHERE site_id=? AND contact_id=? ORDER BY site_role",
         (site_id, contact_id)).fetchall()]
@@ -3115,12 +3146,13 @@ def site_contacts(site_id):
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
 <td>{{ r['first_name'] }} {{ r['last_name'] or '' }}</td><td>{{ r['org'] or '' }}</td>
 <td>{{ r['site_roles'] }}</td><td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
-{% if can_edit %}<td><a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a></td>{% endif %}</tr>{% endfor %}</table>
+{% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
 {% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>מחיקת הנבחרים</button> <span class="note">המחיקה מוחקת את האדם מכל האתרים. מנהל המערכת לא נמחק.</span></p>{% endif %}
 {% if is_admin %}</form>{% endif %}
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
-""", rows=rows, s=s, url_for=url_for, can_edit=is_manager(current_contact()), show_email=can_see_emails(site_id),
-        is_admin=bool(current_contact()["is_admin"]))
+""", rows=rows, s=s, url_for=url_for, can_edit=is_task_manager(current_contact(), site_id),
+        editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
+        show_email=can_see_emails(site_id), is_admin=bool(current_contact()["is_admin"]))
 
 
 @app.route("/contacts/bulk-delete", methods=["POST"])
@@ -3406,6 +3438,12 @@ def _role_plan(rows, site_id):
             plan.setdefault(email, {"email": email, "name": "", "contact_id": None,
                                     "status": "לא קיים במערכת - ידולג"})
             continue
+        sites = _sites_of_contact(c["id"])
+        if (sites and site_id not in sites) or not can_add_role(current_contact(), c["id"], site_id):
+            # a person of another site: neither shown nor changed by this site's file
+            plan.setdefault(email, {"email": email, "name": "", "contact_id": None,
+                                    "status": "שייך לאתר אחר - ידולג"})
+            continue
         desired = desired_by_contact.setdefault(c["id"], set())
         desired.update(_desired_roles(r.get("role")))
         plan[email] = {"email": email, "name": f"{c['first_name'] or ''} {c['last_name'] or ''}".strip(),
@@ -3505,7 +3543,9 @@ def roles_sync_confirm():
 def contact_edit(contact_id):
     c = db().execute("SELECT * FROM contacts WHERE id=?", (contact_id,)).fetchone() or abort(404)
     me = current_contact()
-    values = {key: (c[key] or "") for key, _ in CONTACT_EDIT_FIELDS}
+    if not can_manage_contact(me, contact_id):
+        abort(403)
+    values ={key: (c[key] or "") for key, _ in CONTACT_EDIT_FIELDS}
     error = None
     if request.method == "POST":
         for key, _ in CONTACT_EDIT_FIELDS:
@@ -3563,6 +3603,8 @@ def contact_role_add(contact_id):
     role = _site_role_of(request.form.get("site_role", ""))
     if not site_id or not role or not db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone():
         abort(400)
+    if not can_add_role(current_contact(), contact_id, site_id):
+        abort(403)
     db().execute("INSERT OR IGNORE INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)",
                  (site_id, contact_id, role))
     db().commit()
@@ -3617,6 +3659,8 @@ def _import_rows_file(token):
 def contacts_import_preview():
     f = request.files.get("file")
     site_id = request.form.get("site_id", type=int)
+    if site_id and not is_task_manager(current_contact(), site_id):
+        abort(403)
     if not f or not site_id:
         flash("יש לבחור אתר וקובץ")
         return redirect(url_for("contacts_import"))
@@ -3663,6 +3707,8 @@ def contacts_import_preview():
 def contacts_import_confirm():
     token = request.form.get("token", "")
     site_id = request.form.get("site_id", type=int)
+    if site_id and not is_task_manager(current_contact(), site_id):
+        abort(403)
     if not _valid_token(token) or not site_id:
         flash("הבדיקה פגה, העלה את הקובץ שוב")
         return redirect(url_for("contacts_import"))
@@ -3683,7 +3729,21 @@ def contacts_import_confirm():
             if value is not None:
                 edited[field] = value
         chosen.append(edited)
+    blocked = 0
+    me = current_contact()
+    if not me["is_admin"]:
+        # a person who belongs to another site is not added here by a supervisor: the row is skipped
+        allowed = []
+        for row in chosen:
+            email = (row.get("email") or "").strip().lower()
+            found = db().execute("SELECT id FROM contacts WHERE email=?", (email,)).fetchone()
+            if found and not can_add_role(me, found["id"], site_id):
+                blocked += 1
+            else:
+                allowed.append(row)
+        chosen = allowed
     added, skipped = import_rows(chosen, site_id=site_id)
+    skipped += blocked
     rematch_site(site_id)
     flash(f"יובאו {added} שורות (איחוד לפי דוא\"ל). שורות שדולגו: {skipped}")
     return redirect(url_for("site_view", site_id=site_id))
