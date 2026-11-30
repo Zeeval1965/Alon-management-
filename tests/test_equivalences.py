@@ -30,7 +30,7 @@ class EquivalenceTests(AppTestCase):
         r = c.post("/sites/1/equivalences/add",
                    data={"kind": "topic", "variant": "אינסטצליה", "canonical": "אינסטלציה"})
         self.assertEqual(r.status_code, 302)
-        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE variant='אינסטצליה'"), "מאושר")
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=1 AND variant='אינסטצליה'"), "מאושר")
         with A.app.app_context():
             self.assertEqual(A.approved_equivalents(1), {"אינסטצליה": "אינסטלציה"})
 
@@ -107,19 +107,35 @@ class EquivalenceTests(AppTestCase):
             A.db().execute("INSERT INTO sites(name) VALUES ('בית העמודים ')")
             A.db().commit()
         A.init_db()
+        g = A.GENERAL_SITE_ID
         site_id = self.db_val("SELECT id FROM sites WHERE TRIM(name)='בית העמודים'")
-        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=? AND variant='אנסטלציה'",
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=? AND variant='אנסטלציה'", (g,)),
+                         "ממתין")
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=? AND variant='שינויי דיירים'",
                                      (site_id,)), "ממתין")
-        # the supervisor approves one pair, then the app restarts: the decision stays and nothing is duplicated
         with A.app.app_context():
-            A.db().execute("UPDATE equivalences SET status='מאושר' WHERE site_id=? AND variant='אנסטלציה'",
-                           (site_id,))
+            A.db().execute("UPDATE equivalences SET status='מאושר' WHERE site_id=? AND variant='אנסטלציה'", (g,))
             A.db().commit()
-        count_before = self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=?", (site_id,))
+        count_before = self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=?", (g,))
         A.init_db()
-        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=? AND variant='אנסטלציה'",
-                                     (site_id,)), "מאושר")
-        self.assertEqual(self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=?", (site_id,)), count_before)
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE site_id=? AND variant='אנסטלציה'", (g,)),
+                         "מאושר")
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=?", (g,)), count_before)
+
+    def test_shared_list_is_read_by_every_site_and_a_site_pair_wins(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO sites(name) VALUES ('אתר א')")
+            d.execute("INSERT INTO sites(name) VALUES ('אתר ב')")
+            d.execute("UPDATE equivalences SET status='מאושר' WHERE site_id=? AND variant='אנסטלציה'",
+                      (A.GENERAL_SITE_ID,))
+            a_id = d.execute("SELECT id FROM sites WHERE name='אתר א'").fetchone()[0]
+            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status, created_at) "
+                      "VALUES (?,'topic','אנסטלציה','שם מיוחד','מאושר','2026-01-01T10:00')", (a_id,))
+            d.commit()
+            b_id = d.execute("SELECT id FROM sites WHERE name='אתר ב'").fetchone()[0]
+            self.assertEqual(A.approved_equivalents(b_id)["אנסטלציה"], "אינסטלציה")   # shared list
+            self.assertEqual(A.approved_equivalents(a_id)["אנסטלציה"], "שם מיוחד")    # the site's own pair wins
 
     def test_admin_sees_pairings_of_all_sites_and_others_do_not(self):
         with A.app.app_context():
@@ -136,24 +152,22 @@ class EquivalenceTests(AppTestCase):
         self.assertIn("תיקי דייר", html)
         self.assertEqual(self.login("sup@test").get("/admin/equivalences").status_code, 403)
 
-    def test_new_site_starts_from_most_recently_updated_table(self):
-        with A.app.app_context():
-            d = A.db()
-            d.execute("INSERT INTO sites(name) VALUES ('אתר ישן')")          # site 2: older decision
-            d.execute("INSERT INTO sites(name) VALUES ('אתר מעודכן')")       # site 3: newer decision
-            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status, created_at, decided_at) "
-                      "VALUES (2,'topic','ישן','ישן מאושר','מאושר','2026-01-01T10:00','2026-01-01T10:00')")
-            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status, created_at, decided_at) "
-                      "VALUES (3,'topic','חדש','חדש מאושר','מאושר','2026-02-01T10:00','2026-02-01T10:00')")
-            d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status, created_at, decided_at) "
-                      "VALUES (3,'topic','נדחה','בסיס','נדחה','2026-02-01T10:00','2026-02-02T09:00')")
-            d.commit()
+    def test_new_site_starts_empty_and_reads_the_shared_list(self):
         c = self.login("admin@test")
         c.post("/sites/new", data={"name": "אתר חדש לגמרי"})
         new_id = self.db_val("SELECT id FROM sites WHERE name='אתר חדש לגמרי'")
-        rows = {(r[0], r[1]) for r in self.db_rows(
-            "SELECT variant, status FROM equivalences WHERE site_id=?", (new_id,))}
-        self.assertEqual(rows, {("חדש", "מאושר"), ("נדחה", "נדחה")})
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=?", (new_id,)), 0)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM equivalences WHERE site_id=?", (A.GENERAL_SITE_ID,)),
+                         len(A.GENERAL_TOPIC_EQUIVALENCES))
+
+    def test_only_administrator_decides_the_shared_list(self):
+        eid = self.db_val("SELECT id FROM equivalences WHERE site_id=? AND variant='אנסטלציה'", (A.GENERAL_SITE_ID,))
+        self.assertEqual(self.login("sup@test").post(f"/admin/equivalences/general/{eid}/approve").status_code, 403)
+        r = self.login("admin@test").post(f"/admin/equivalences/general/{eid}/approve")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.db_val("SELECT status FROM equivalences WHERE id=?", (eid,)), "מאושר")
+        with A.app.app_context():
+            self.assertEqual(A.approved_equivalents(1)["אנסטלציה"], "אינסטלציה")
 
     def test_decisions_are_logged(self):
         self._add_pending("ביצוע", "ביצועים")
