@@ -1466,7 +1466,7 @@ SECTION_OF = {
 PUBLIC_ENDPOINTS = {"login", "logout", "static", "task_link_view", "admin_site_delete_approve", "guest_enter", "mail_poll"}
 # contact import and editing: administrator and supervisors (deleting field values: administrator only)
 MANAGER_ENDPOINTS = {"contacts_import", "contacts_import_preview", "contacts_import_confirm", "contact_edit",
-                     "contact_role_add", "contact_role_remove", "contact_delete"}
+                     "contact_role_add", "contact_role_remove", "contact_delete", "site_contact_detach"}
 CONTACT_EDIT_FIELDS = [("first_name", "שם פרטי"), ("last_name", "שם משפחה"), ("org", "ארגון"),
                        ("role", "תפקיד"), ("phone", "טלפון"), ("mobile", "נייד"),
                        ("email", 'דוא"ל'), ("address", "כתובת")]
@@ -3150,13 +3150,14 @@ def site_contacts(site_id):
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import') }}">ייבוא אנשי קשר מקובץ</a></p>
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
-{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="return confirm('למחוק את האנשים שסומנו? הפעולה אינה הפיכה.')">{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'למחוק את האנשים שסומנו? הפעולה אינה הפיכה.')">{% endif %}
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
 <th>שם</th><th>ארגון</th><th>תפקיד באתר</th><th>טלפון</th><th>נייד</th>{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
 <td>{{ r['first_name'] }} {{ r['last_name'] or '' }}</td><td>{{ r['org'] or '' }}</td>
 <td>{{ r['site_roles'] }}</td><td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
-{% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
+{% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}
+{% if is_admin %}<button type="submit" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>{% else %}<form method="post" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" style="display:inline"><button>הסר מהאתר</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
 {% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>מחיקת הנבחרים</button> <span class="note">המחיקה מוחקת את האדם מכל האתרים. מנהל המערכת לא נמחק.</span></p>{% endif %}
 {% if is_admin %}</form>{% endif %}
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
@@ -3629,6 +3630,21 @@ def contact_role_remove(contact_id):
                  (contact_id, request.form.get("site_id", type=int), request.form.get("site_role", "")))
     db().commit()
     return redirect(url_for("contact_edit", contact_id=contact_id))
+
+
+@app.route("/sites/<int:site_id>/contacts/<int:contact_id>/detach", methods=["POST"])
+def site_contact_detach(site_id, contact_id):
+    """Removes a person from this site only. The person stays on the other sites, and their assignments on this
+    site's tasks are removed. Allowed for the supervisor of this site and the administrator."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    db().execute("SELECT 1 FROM contacts WHERE id=?", (contact_id,)).fetchone() or abort(404)
+    d = db()
+    d.execute("DELETE FROM task_assignments WHERE contact_id=? AND task_id IN (SELECT id FROM tasks WHERE site_id=?)",
+              (contact_id, site_id))
+    d.execute("DELETE FROM memberships WHERE contact_id=? AND site_id=?", (contact_id, site_id))
+    d.commit()
+    return redirect(url_for("site_contacts", site_id=site_id))
 
 
 @app.route("/contacts/<int:contact_id>/delete", methods=["POST"])
@@ -4231,8 +4247,8 @@ def site_view(site_id):
 {% if latest_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס</th></tr>
 {% for t in latest_tasks %}<tr><td data-label="תאריך פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
-<select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
-<input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form>
+<select name="status" style="width:100%;min-width:150px;box-sizing:border-box">{% for o in status_options %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
+<input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;box-sizing:border-box;margin-top:4px"><button style="margin-top:4px">עדכון</button></form>
 {% if can_manage %}<div style="margin-top:6px"><a href="{{ url_for('task_edit', task_id=t['id'], next=request.full_path) }}">עריכה</a> ·
 <form method="post" action="{{ url_for('task_cancel', task_id=t['id']) }}" style="display:inline" onsubmit="return confirm('למחוק את המשימה מהרשימה? אפשר לשחזר אותה.')"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828;padding:2px 8px">מחיקה</button></form></div>{% endif %}</td></tr>{% endfor %}</table>
 {% elif latest %}<p class="note">בפרוטוקול זה אין משימות מקושרות.</p>{% else %}<p class="note">אין פרוטוקול מפורסם לאתר.</p>{% endif %}

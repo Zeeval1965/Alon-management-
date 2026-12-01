@@ -72,6 +72,25 @@ class CrossSiteTests(AppTestCase):
         self.assertEqual(c.post("/contacts/import/preview", data={"site_id": 2}).status_code, 403)
         self.assertEqual(c.post("/contacts/import/confirm", data={"site_id": 2, "token": "x"}).status_code, 403)
 
+    def test_supervisor_detaches_a_person_from_own_site_only(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (2,?,'יועצים')",
+                           (self.cid("cons@test"),))
+            A.db().commit()
+        r = self.login("sup@test").post(f"/sites/1/contacts/{self.cid('cons@test')}/detach")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM memberships WHERE contact_id=? AND site_id=1",
+                                     (self.cid("cons@test"),)), 0)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM memberships WHERE contact_id=? AND site_id=2",
+                                     (self.cid("cons@test"),)), 1)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM contacts WHERE email='cons@test'"), 1)
+
+    def test_supervisor_cannot_detach_from_another_site(self):
+        r = self.login("sup@test").post(f"/sites/2/contacts/{self.cid('only2@test')}/detach")
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM memberships WHERE contact_id=? AND site_id=2",
+                                     (self.cid("only2@test"),)), 1)
+
     def test_contact_card_hides_a_person_of_another_site(self):
         c = self.login("sup@test")
         self.assertEqual(c.get(f"/sites/1/contacts/{self.cid('only2@test')}").status_code, 404)
