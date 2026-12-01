@@ -912,7 +912,8 @@ def site_updates(site_id):
         nav.append((group, row))
     body = """
 <style>
-.upd{display:grid;grid-template-columns:220px 1fr;gap:12px;align-items:start}
+main:has(.upd){max-width:none}
+.upd{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;align-items:start;width:100%}
 .upd nav a{display:block;padding:6px 10px;border-radius:6px;cursor:pointer;color:#C62828;border:1px solid transparent}
 .upd nav a.on{background:#C62828;color:#fff}
 .upd nav h4{margin:12px 0 4px;color:#6B6B6B;font-size:13px}
@@ -1116,7 +1117,7 @@ def task_split_view(site_id, task_id):
 <p><button>שמירה</button></p>
 </form>
 <p><a href="{{ url_for('task_hygiene_view', site_id=site_id) }}">חזרה לבדיקת הכללים</a></p>
-""", parsed=parsed, items=items, s=s)
+""", parsed=parsed, items=items, s=s, site_id=site_id)
 
 
 @app.route("/sites/<int:site_id>/task-hygiene/auto-merge", methods=["POST"])
@@ -3356,10 +3357,24 @@ def _side_menu():
             "can_import": can_import}
 
 
+def _pic_mark_maker(sid):
+    """Returns the camera-icon helper for one site's tasks (used by the page and by embedded tabs)."""
+    pic_ids = set()
+    if sid is not None:
+        pic_ids = {r[0] for r in db().execute("SELECT DISTINCT task_id FROM task_images WHERE site_id=?", (sid,)).fetchall()}
+
+    def pic_mark(task_id):
+        if sid is None or task_id not in pic_ids:
+            return ""
+        href = url_for("site_images", site_id=sid, task=task_id)
+        return Markup(f' <a href="{href}" title="יש תמונה שמורה למשימה" style="text-decoration:none">📷</a>')
+    return pic_mark
+
+
 def page(title, body, **ctx):
     # ?embed=1 returns just the page body, so the updates hub can show each form in a tab.
     if has_request_context() and request.args.get("embed"):
-        return render_template_string(body, **ctx)
+        return render_template_string(body, pic_mark=_pic_mark_maker((request.view_args or {}).get("site_id")), **ctx)
     site = ctx.get("s")
     brand = site["name"] if site is not None and "name" in site.keys() else "קבוצת הכרם"
     crumbs = [("אתרים", url_for("sites"))]
@@ -3370,15 +3385,7 @@ def page(title, body, **ctx):
             crumbs.append((row["name"], url_for("site_view", site_id=row["id"])))
     if title and title != crumbs[-1][0]:
         crumbs.append((title, None))
-    pic_ids = set()
-    if sid is not None:
-        pic_ids = {r[0] for r in db().execute("SELECT DISTINCT task_id FROM task_images WHERE site_id=?", (sid,)).fetchall()}
-
-    def pic_mark(task_id):
-        if sid is None or task_id not in pic_ids:
-            return ""
-        href = url_for("site_images", site_id=sid, task=task_id)
-        return Markup(f' <a href="{href}" title="יש תמונה שמורה למשימה" style="text-decoration:none">📷</a>')
+    pic_mark = _pic_mark_maker(sid)
 
     return render_template_string(PAGE, title=title, body=render_template_string(body, pic_mark=pic_mark, **ctx),
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
