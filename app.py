@@ -112,6 +112,11 @@ CREATE TABLE IF NOT EXISTS task_images (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, meeting_id INTEGER, site_id INTEGER,
   file TEXT NOT NULL, topic TEXT, created_at TEXT, UNIQUE(task_id, file)
 );
+CREATE TABLE IF NOT EXISTS task_attachments (
+  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, site_id INTEGER NOT NULL,
+  original_name TEXT NOT NULL, stored_name TEXT NOT NULL, mime TEXT, size INTEGER,
+  uploaded_by TEXT, created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS task_docs (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, name TEXT NOT NULL, created_at TEXT
 );
@@ -1453,7 +1458,7 @@ ROLE_WRITE = {
 
 # endpoint -> section it belongs to; endpoints not listed are administrator-only
 SECTION_OF = {
-    "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
+    "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
@@ -1701,6 +1706,8 @@ def require_access():
         return None if is_manager(me) else abort(403)
     if endpoint == "task_status" and request.method == "POST" and is_confirmed_assignee(me, (request.view_args or {}).get("task_id")):
         return None
+    if endpoint in ("task_attach", "task_attachment_file") and is_confirmed_assignee(me, (request.view_args or {}).get("task_id")):
+        return None  # the handler checks the rule itself
     section = SECTION_OF.get(endpoint)
     if section is None:
         abort(403)  # administrator-only screen
@@ -2112,6 +2119,82 @@ def task_triage(task_id):
     db().commit()
     return _task_reply(task_id, url_for("site_warnings", site_id=t["site_id"]), hide=True,
                        message="המשימה בוטלה." if action == "delete" else "המשימה סומנה לידיעה.")
+
+
+ATTACH_EXTS = {"pdf", "png", "jpg", "jpeg", "webp", "heic", "doc", "docx", "xls", "xlsx", "dwg", "dxf", "txt"}
+ATTACH_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _can_use_task_files(me, task):
+    """A task manager of the task's site, or a confirmed assignee of the task."""
+    return is_task_manager(me, task["site_id"]) or is_confirmed_assignee(me, task["id"])
+
+
+def _task_files_dir(site_id, task_id):
+    return os.path.join(UPLOAD_DIR, "task_files", str(site_id), str(task_id))
+
+
+def _safe_next(value, fallback):
+    """Only a path inside this site is returned to; anything else goes to the fallback."""
+    return value if value and value.startswith("/") and not value.startswith("//") else fallback
+
+
+def task_attachments_map(task_ids):
+    """task id -> its attachments, for one page of tasks."""
+    ids = list(task_ids)
+    out = {}
+    if not ids:
+        return out
+    marks = ",".join("?" * len(ids))
+    for r in db().execute(f"SELECT id, task_id, original_name FROM task_attachments WHERE task_id IN ({marks}) "
+                          "ORDER BY id", ids).fetchall():
+        out.setdefault(r["task_id"], []).append(r)
+    return out
+
+
+@app.route("/tasks/<int:task_id>/attach", methods=["POST"])
+def task_attach(task_id):
+    """Attaches a file to a task. The file is kept on disk with the task and listed on its card."""
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    me = current_contact()
+    if not _can_use_task_files(me, t):
+        abort(403)
+    f = request.files.get("file")
+    if f is None or not f.filename:
+        abort(400)
+    original = os.path.basename(f.filename)
+    ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+    back = _safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"]))
+    if ext not in ATTACH_EXTS:
+        flash("סוג הקובץ לא נתמך. מותר: " + ", ".join(sorted(ATTACH_EXTS)) + ".")
+        return redirect(back)
+    data = f.read(ATTACH_MAX_BYTES + 1)
+    if len(data) > ATTACH_MAX_BYTES:
+        flash("הקובץ גדול מדי (עד 25MB).")
+        return redirect(back)
+    stored = f"{uuid.uuid4().hex}.{ext}"
+    folder = _task_files_dir(t["site_id"], task_id)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, stored), "wb") as out:
+        out.write(data)
+    d = db()
+    d.execute("INSERT INTO task_attachments(task_id, site_id, original_name, stored_name, mime, size, uploaded_by, "
+              "created_at) VALUES (?,?,?,?,?,?,?,?)",
+              (task_id, t["site_id"], original[:200], stored, f.mimetype or "", len(data), _contact_label(me),
+               dt.datetime.now().isoformat(timespec="minutes")))
+    d.commit()
+    flash("הקובץ צורף למשימה ונשמר.")
+    return redirect(back)
+
+
+@app.route("/tasks/<int:task_id>/attachments/<int:att_id>")
+def task_attachment_file(task_id, att_id):
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not _can_use_task_files(current_contact(), t):
+        abort(403)
+    a = db().execute("SELECT * FROM task_attachments WHERE id=? AND task_id=?", (att_id, task_id)).fetchone() or abort(404)
+    return send_from_directory(_task_files_dir(t["site_id"], task_id), a["stored_name"], as_attachment=True,
+                               download_name=a["original_name"])
 
 
 @app.route("/tasks/<int:task_id>/status", methods=["POST"])
@@ -4259,6 +4342,8 @@ def site_view(site_id):
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px;box-sizing:border-box">{% for o in status_options %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;box-sizing:border-box;margin-top:4px"><button style="margin-top:4px">עדכון</button></form>
+{% for a in attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a></div>{% endfor %}
+{% if t['id'] in attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}
 {% if can_manage %}<div style="margin-top:6px"><a href="{{ url_for('task_edit', task_id=t['id'], next=request.full_path) }}">עריכה</a> ·
 <form method="post" action="{{ url_for('task_cancel', task_id=t['id']) }}" style="display:inline" onsubmit="return confirm('למחוק את המשימה מהרשימה? אפשר לשחזר אותה.')"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828;padding:2px 8px">מחיקה</button></form></div>{% endif %}</td></tr>{% endfor %}</table>
 {% elif latest %}<p class="note">בפרוטוקול זה אין משימות מקושרות.</p>{% else %}<p class="note">אין פרוטוקול מפורסם לאתר.</p>{% endif %}
@@ -4309,7 +4394,7 @@ def site_view(site_id):
 </select> <button>מיין</button></form>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in open_t %}<tr class="{{ rowclass(t) }}"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a></div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td>
@@ -4329,6 +4414,10 @@ def site_view(site_id):
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
         latest=latest, latest_tasks=latest_tasks, latest_date=latest_date, closing_tasks=closing_tasks, now_txt=dt.datetime.now().strftime("%H:%M:%S"),
+        attachments=task_attachments_map([t["id"] for t in latest_tasks]),
+        attachable={t["id"] for t in latest_tasks if _can_use_task_files(current_contact(), t)},
+        open_attachments=task_attachments_map([t["id"] for t in open_t]),
+        open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
         can_manage=is_task_manager(current_contact(), site_id), dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT)
 
 
