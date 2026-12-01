@@ -344,6 +344,7 @@ def init_db():
                  "ALTER TABLE plans ADD COLUMN uploaded_by TEXT",
                  "ALTER TABLE plans ADD COLUMN stage TEXT",
                  "ALTER TABLE tasks ADD COLUMN merged_into INTEGER",
+                 "ALTER TABLE tasks ADD COLUMN parent_task_id INTEGER",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)"):
         try:
@@ -1129,6 +1130,47 @@ def task_split_view(site_id, task_id):
 </form>
 <p><a href="{{ url_for('task_hygiene_view', site_id=site_id) }}">חזרה לבדיקת הכללים</a></p>
 """, parsed=parsed, items=items, s=s, site_id=site_id)
+
+
+def protocol_parent_number(number):
+    """'9.1' -> '9'. A whole number is a main item of the protocol and has no parent."""
+    text = (number or "").strip()
+    if "." not in text:
+        return None
+    return text.split(".", 1)[0].strip() or None
+
+
+def link_protocol_subitems(site_id):
+    """Sub-items of one main protocol item (9.1 and 9.2 under 9) with the same topic form one group.
+    The earliest task of a group is the head; the others keep their own text, status and person and
+    point to the head through parent_task_id. Nothing is cancelled and no history moves.
+    Returns how many tasks were linked to a head."""
+    d = db()
+    tasks = d.execute("SELECT id, topic FROM tasks WHERE site_id=? AND COALESCE(status,'') != 'בוטלה' "
+                      "AND merged_into IS NULL ORDER BY id", (site_id,)).fetchall()
+    latest = {}
+    for tid, number in d.execute("SELECT o.task_id, o.number FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
+                                 "WHERE t.site_id=? ORDER BY o.id DESC", (site_id,)).fetchall():
+        latest.setdefault(tid, number)
+    groups = {}
+    for t in tasks:
+        parent = protocol_parent_number(latest.get(t["id"]))
+        topic = (t["topic"] or "").strip()
+        if parent is None or not topic:
+            continue
+        groups.setdefault((parent, topic), []).append(t["id"])
+    linked = 0
+    for ids in groups.values():
+        if len(ids) < 2:
+            continue
+        head = min(ids)
+        for tid in ids:
+            if tid != head:
+                cur = d.execute("UPDATE tasks SET parent_task_id=? WHERE id=? AND COALESCE(parent_task_id,-1) != ?",
+                                (head, tid, head))
+                linked += cur.rowcount
+    d.commit()
+    return linked
 
 
 @app.route("/sites/<int:site_id>/task-hygiene/auto-merge", methods=["POST"])
@@ -4016,7 +4058,30 @@ def _words(text):
             if len(w) > 1 and w not in CONTINUITY_STOP}
 
 
+_CONTINUITY_CACHE = {}
+
+
 def continuity_analysis(site_id, key_mode="topic_resp", threshold=CONTINUITY_THRESHOLD):
+    """Cached wrapper. The pairwise comparison is the expensive part, so it runs again only when something
+    it depends on changes: an open task's text, topic, status or people, the occurrence records, or the day."""
+    today = dt.date.today().isoformat()
+    rows = db().execute("SELECT id, text, topic, status, assignee_text, target_date, created_at FROM tasks "
+                        "WHERE site_id=? ORDER BY id", (site_id,)).fetchall()
+    links = db().execute("SELECT a.task_id, a.contact_id FROM task_assignments a JOIN tasks t ON t.id = a.task_id "
+                         "WHERE t.site_id=? ORDER BY a.task_id, a.contact_id", (site_id,)).fetchall()
+    occ = db().execute("SELECT COUNT(*), MAX(id) FROM task_occurrences").fetchone()
+    sig = (site_id, key_mode, threshold, today, tuple(tuple(r) for r in rows), tuple(tuple(r) for r in links),
+           tuple(occ), tuple(task_status_names("open")))
+    if sig in _CONTINUITY_CACHE:
+        return _CONTINUITY_CACHE[sig]
+    result = _continuity_analysis_uncached(site_id, key_mode, threshold)
+    if len(_CONTINUITY_CACHE) > 20:
+        _CONTINUITY_CACHE.clear()
+    _CONTINUITY_CACHE[sig] = result
+    return result
+
+
+def _continuity_analysis_uncached(site_id, key_mode="topic_resp", threshold=CONTINUITY_THRESHOLD):
     """Read-only analysis of open tasks that continue one another: same topic and same responsible
     people, ranked by word overlap. Returns the counts before and after merging each group into one task."""
     today = dt.date.today().isoformat()
@@ -4081,6 +4146,25 @@ def continuity_analysis(site_id, key_mode="topic_resp", threshold=CONTINUITY_THR
                 if sim >= threshold:
                     pair_scores[frozenset((a["id"], b["id"]))] = sim
                     parent[find(a["id"])] = find(b["id"])
+    # Near-identical text is the same item even when its responsible people were typed differently
+    # (one copy linked to a contact, another copy with a typed name, or none). Topic is not compared here.
+    NEAR_SAME = 0.8
+    for i, a in enumerate(open_t):
+        if (a["topic"] or "").strip() in CONTINUITY_EXCLUDED_TOPICS:
+            continue
+        wa = _words(a["text"])
+        for b in open_t[i + 1:]:
+            if (b["topic"] or "").strip() in CONTINUITY_EXCLUDED_TOPICS:
+                continue
+            key = frozenset((a["id"], b["id"]))
+            if key in pair_scores:
+                continue
+            wb = _words(b["text"])
+            union = wa | wb
+            sim = len(wa & wb) / len(union) if union else 0.0
+            if sim >= NEAR_SAME:
+                pair_scores[key] = sim
+                parent[find(a["id"])] = find(b["id"])
     clusters = {}
     for t in open_t:
         clusters.setdefault(find(t["id"]), []).append(t)
@@ -4254,6 +4338,7 @@ def continuity_tune(site_id):
 @app.route("/sites/<int:site_id>")
 def site_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    link_protocol_subitems(site_id)  # idempotent: only changes tasks that are not linked yet
     tasks = db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
     today = dt.date.today().isoformat()
     sort = request.args.get("sort", "")
@@ -4264,6 +4349,13 @@ def site_view(site_id):
         "status": lambda t: (t["status"] or "", t["public_no"] or ""),
     }
     open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
+    # a sub-item of an open head is shown under the head, not as a row of its own
+    open_ids = {t["id"] for t in open_t}
+    sub_of = {}
+    for t in open_t:
+        if t["parent_task_id"] in open_ids:
+            sub_of.setdefault(t["parent_task_id"], []).append(t)
+    open_t = [t for t in open_t if t["parent_task_id"] not in open_ids]
     if sort == "added":  # newest first; tasks without a recorded date go last
         open_t.sort(key=lambda t: t["public_no"] or "")
         open_t.sort(key=lambda t: t["published_at"] or t["created_at"] or "", reverse=True)
@@ -4420,7 +4512,7 @@ def site_view(site_id):
 </select> <button>מיין</button></form>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in open_t %}<tr class="{{ rowclass(t) }}"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin-top:3px"><select name="status">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td>
@@ -4435,7 +4527,7 @@ def site_view(site_id):
 {% for t in done_t %}<tr class="done"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
 </div></div>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
-        s=s, kp=kp, pct=pct, status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        s=s, kp=kp, pct=pct, status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
