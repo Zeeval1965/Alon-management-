@@ -913,11 +913,14 @@ def site_updates(site_id):
     body = """
 <style>
 main:has(.upd){max-width:none}
-.upd{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;align-items:start;width:100%}
+.upd{display:flex;flex-direction:column;gap:10px;width:100%}
+.upd nav{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding-bottom:6px;border-bottom:1px solid #E0E0E0}
+.upd nav > div{display:contents}
 .upd nav a{display:block;padding:6px 10px;border-radius:6px;cursor:pointer;color:#C62828;border:1px solid transparent}
 .upd nav a.on{background:#C62828;color:#fff}
-.upd nav h4{margin:12px 0 4px;color:#6B6B6B;font-size:13px}
-@media (max-width:700px){.upd{grid-template-columns:1fr}}
+.upd nav h4{margin:0;color:#6B6B6B;font-size:13px}
+.upd nav h4::after{content:" ·";color:#BDBDBD}
+.upd > div{width:100%}
 </style>
 <div class="upd">
 <nav>{% for g, row in nav %}<h4>{{ g }}</h4>{% for i, label, ep in row %}<a id="updnav{{ i }}" onclick="showTab({{ i }})">{{ label }}</a>{% endfor %}{% endfor %}</nav>
