@@ -69,6 +69,31 @@ class TaskAttachmentTests(AppTestCase):
         html = c.get("/sites/1").get_data(as_text=True)
         self.assertIn("תוכנית.pdf", html)
 
+    def test_caption_is_saved_shown_edited_and_cleared(self):
+        tid = self._task("AT9")
+        c = self.login("sup@test")
+        c.post(f"/tasks/{tid}/attach", data={"file": (io.BytesIO(b"x"), "a.pdf"), "caption": "גרסה לאישור", "next": "/sites/1"},
+               content_type="multipart/form-data")
+        self.assertIn("גרסה לאישור", c.get("/sites/1").get_data(as_text=True))
+        with A.app.app_context():
+            att = A.db().execute("SELECT id FROM task_attachments WHERE task_id=?", (tid,)).fetchone()[0]
+        c.post(f"/tasks/{tid}/attachments/{att}/caption", data={"caption": "גרסה 2", "next": "/sites/1"})
+        html = c.get("/sites/1").get_data(as_text=True)
+        self.assertIn("גרסה 2", html)
+        self.assertNotIn("גרסה לאישור", html)
+        c.post(f"/tasks/{tid}/attachments/{att}/caption", data={"caption": "  ", "next": "/sites/1"})
+        with A.app.app_context():
+            n = A.db().execute("SELECT COUNT(*) FROM task_attachment_captions WHERE attachment_id=?", (att,)).fetchone()[0]
+        self.assertEqual(n, 0)
+
+    def test_owner_cannot_change_caption(self):
+        tid = self._task("AT10")
+        c = self.login("sup@test")
+        c.post(f"/tasks/{tid}/attach", data={"file": (io.BytesIO(b"x"), "a.pdf")}, content_type="multipart/form-data")
+        with A.app.app_context():
+            att = A.db().execute("SELECT id FROM task_attachments WHERE task_id=?", (tid,)).fetchone()[0]
+        self.assertEqual(self.login("owner@test").post(f"/tasks/{tid}/attachments/{att}/caption", data={"caption": "x"}).status_code, 403)
+
     def test_owner_cannot_attach(self):
         tid = self._task("AT4")
         self.assertEqual(self._upload(self.login("owner@test"), tid, "a.pdf").status_code, 403)
