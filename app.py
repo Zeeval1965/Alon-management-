@@ -2973,7 +2973,7 @@ def site_search(site_id, embed=False):
 {% if g.history|length > 1 %}<details style="margin-top:6px"><summary style="cursor:pointer;color:#5B2C91">עוד {{ g.history|length - 1 }} פרוטוקולים</summary>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
 {% for e in g.history[1:] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table></details>{% endif %}
-<p><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a></p>
+<p><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a>{% if can_manage %} · <a href="{{ url_for('task_edit', task_id=g.id, next=request.full_path) }}">עריכה</a>{% endif %}</p>
 {% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=g.id) }}" style="margin:0 0 8px"><input type="hidden" name="next" value="{{ request.full_path }}"><label><input type="checkbox" {% if g.dash %}checked{% endif %} onchange="this.form.submit()"> הצג בלוח הבקרה (דחוף)</label></form>{% endif %}
 </div>
 <hr style="border:0;border-top:4px solid #E2E8F0;margin:22px 0">
