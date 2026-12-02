@@ -4583,7 +4583,7 @@ def admin_overview():
 <p><a href="{{ url_for('site_new') }}">+ אתר חדש</a> · <a href="{{ url_for('sites') }}">חזרה לרשימת האתרים</a></p>
 <h3>אתרים</h3>
 <table class="cards"><tr><th>אתר</th><th>פתוחות</th><th>נסגרו</th><th>אחוז סגירה</th><th>פרוטוקולים שפורסמו</th><th>מחיקה</th></tr>
-{% for r in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=r['s']['id']) }}">{{ r['s']['name'] }}</a></td>
+{% for r in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=r['s']['id']) }}">{{ r['s']['name'] }}</a> <form method="post" action="{{ url_for('admin_site_rename', site_id=r['s']['id']) }}" style="margin-top:4px"><input name="name" value="{{ r['s']['name'] }}" maxlength="60" required style="width:70%"><button>שנה שם</button></form></td>
 <td data-label="פתוחות">{{ r['kp']['open'] }}</td><td data-label="נסגרו">{{ r['kp']['closed'] }}</td><td data-label="אחוז סגירה">{{ r['pct'] }}%</td><td data-label="פרוטוקולים">{{ r['meetings'] }}</td>
 <td data-label="מחיקה"><form method="post" action="{{ url_for('admin_site_delete_request', site_id=r['s']['id']) }}" onsubmit="return confirm('לשלוח בקשת מחיקה לאישור? האתר יימחק רק לאחר אישור בקישור שיישלח לבעל הפרויקט.')"><button>בקשת מחיקה</button></form></td></tr>{% endfor %}</table>
 <h3>משתמשים עם גישת מנהל</h3>
@@ -5285,6 +5285,27 @@ def mail_admin_update():
     else:
         abort(400)
     db().commit()
+    return redirect(url_for("admin_overview"))
+
+
+@app.route("/admin/sites/<int:site_id>/rename", methods=["POST"])
+def admin_site_rename(site_id):
+    """Admin renames a project. The name must be non-empty, at most 60 characters, and not used by another site."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    d = db()
+    d.execute("SELECT id FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    name = (request.form.get("name") or "").strip()
+    if not name or len(name) > 60:
+        flash("שם הפרויקט חייב להיות בין 1 ל-60 תווים.")
+        return redirect(url_for("admin_overview"))
+    clash = d.execute("SELECT id FROM sites WHERE name=? AND id != ?", (name, site_id)).fetchone()
+    if clash:
+        flash("כבר קיים פרויקט בשם הזה.")
+        return redirect(url_for("admin_overview"))
+    d.execute("UPDATE sites SET name=? WHERE id=?", (name, site_id))
+    d.commit()
+    flash("שם הפרויקט עודכן.")
     return redirect(url_for("admin_overview"))
 
 

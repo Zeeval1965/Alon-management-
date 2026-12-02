@@ -17,7 +17,7 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 # Adding a site = adding a line here (and a sender to SENDERS_ALLOWED if one is needed later).
 SITE_SUBJECT_PHRASES = {
     "בית העמודים": "בית העמודים",
-    "הלל הזקן 14": "הלל הזקן",
+    "קבוצת הכרם": "הלל הזקן",  # the Hilel HaZaken 14 protocols are filed under this site
 }
 
 
