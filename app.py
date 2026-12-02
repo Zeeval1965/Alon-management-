@@ -3350,7 +3350,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 body{font-family:Arial,sans-serif;margin:0;background:var(--white);color:#222;line-height:1.5}
 header{background:var(--red);color:var(--white);padding:12px 16px}
 header a{color:var(--white);margin-left:16px;text-decoration:none;font-weight:bold}
-main{padding:16px;max-width:1100px;margin:0 auto}
+main{padding:16px 24px;max-width:none;margin:0 auto;width:80%;box-sizing:border-box}
 h2{color:var(--red);border-bottom:2px solid var(--red);padding-bottom:4px}
 h3{color:var(--gray);margin-top:24px}
 table{border-collapse:collapse;width:100%;margin-top:8px}
@@ -3388,6 +3388,8 @@ dialog{border:1px solid var(--gray-line);border-radius:8px;padding:16px;box-shad
 .side-title{padding:4px 12px;color:var(--red);font-weight:bold;font-size:14px;margin-left:8px}
 .side-sep{border-top:1px solid #DDD;margin:8px 0}
 main{flex:1;min-width:0}
+.shell>main{width:80%;max-width:none;margin:0 auto}
+@media (max-width:640px){main{padding:10px 8px;width:100%;margin:0}.shell>main{width:100%;margin:0}h2{font-size:20px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:13px;padding:4px;white-space:normal}input,select,textarea{max-width:100%;box-sizing:border-box}button{min-height:40px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}}
 @media (max-width:640px){header{padding:8px 10px;display:flex;align-items:center;flex-wrap:nowrap;gap:10px}header b{font-size:15px;white-space:nowrap}header a{margin-left:0;font-size:13px;white-space:nowrap}header{overflow-x:auto}html,body{max-width:100vw;overflow-x:hidden}.shell{flex-direction:column;width:100%;min-width:0}.shell>main{min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}.side{flex:none;min-height:0;display:flex;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;padding:6px 8px;gap:4px;-webkit-overflow-scrolling:touch}.side a{padding:7px 12px;font-size:14px;flex:0 0 auto;border-radius:16px;background:#fff;border:1px solid #E0E0E0}.side a.on,.side a[aria-current]{background:var(--red);color:#fff;border-color:var(--red)}.side-title,.side-sep{display:none}}
 </style></head><body>
 <header><b>{{ brand }}</b>
@@ -3558,9 +3560,9 @@ def sites():
         rows.append(d)
     return page("אתרים", """
 <p><a href="{{ url_for('site_new') }}">אתר חדש</a> · <a href="{{ url_for('admin_overview') }}">ניהול כללי</a></p>
-<table><tr><th>אתר</th><th>עלייה לקרקע</th><th>מסירה</th><th>חודשי ביצוע (חוזה)</th><th></th></tr>
-{% for s in rows %}<tr><td>{{ s['name'] }}</td><td>{{ s['land_shown'] }}</td><td>{{ s['delivery_shown'] }}</td>
-<td>{{ s['months_total'] }}</td><td><a href="{{ url_for('site_view', site_id=s['id']) }}">פתיחה</a></td></tr>{% endfor %}</table>
+<table class="cards"><tr><th>אתר</th><th>עלייה לקרקע</th><th>מסירה</th><th>חודשי ביצוע (חוזה)</th><th></th></tr>
+{% for s in rows %}<tr><td data-label="אתר">{{ s['name'] }}</td><td data-label="עלייה לקרקע">{{ s['land_shown'] }}</td><td data-label="מסירה">{{ s['delivery_shown'] }}</td>
+<td data-label="חודשי ביצוע (חוזה)">{{ s['months_total'] }}</td><td><a href="{{ url_for('site_view', site_id=s['id']) }}">פתיחה</a></td></tr>{% endfor %}</table>
 """, rows=rows, url_for=url_for)
 
 
