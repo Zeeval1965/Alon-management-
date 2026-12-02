@@ -4502,7 +4502,11 @@ main:has(.dash){max-width:none}
 .dash{display:grid;grid-template-columns:1fr;gap:14px;align-items:start;width:100%}
 .dash-latest,.dash-rest{min-width:0;width:100%;overflow-x:auto}
 .dash table.cards{width:100%}
-@media (max-width:760px){.dash{grid-template-columns:1fr}}</style>
+@media (max-width:760px){.dash{grid-template-columns:1fr}}
+table.cards td,table.cards th,.dash td,.dash th{font-size:16px!important}
+table.cards td .pill,.dash td .pill{font-size:14px!important}
+table.cards td[data-label="משימה"] div{font-size:15px!important}
+.dash h3{font-size:21px!important}</style>
 <h3>התפלגות סטטוסים</h3>
 <div>{% for r in status_rows %}<div class="brow"><span class="lbl"><span class="pill {{ sclass.get(r.name, '') }}">{{ r.name }}</span></span><span class="track"><span class="fill" style="width:{{ r.w }}%"></span></span><span class="n">{{ r.n }}</span></div>{% endfor %}</div>
 <h3>משימות פתוחות</h3>
