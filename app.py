@@ -968,16 +968,16 @@ ADMIN_QUEUE_PAGE = """<!doctype html><html dir="rtl" lang="he"><head><meta chars
 <title>תור מנהל מערכת</title>
 <style>body{font-family:Arial;background:#fff;color:#222}h1{color:#C62828}
 table{border-collapse:collapse;width:100%}th{background:#F2F2F2;color:#6B6B6B}
-td,th{border:1px solid #ddd;padding:6px;vertical-align:top}tr.open td{background:#FBE9E9}
+td,th{border:1px solid #ddd;padding:8px;vertical-align:top;font-size:16px}tr.open td{background:#FBE9E9}
 button{background:#C62828;color:#fff;border:0;padding:4px 10px}</style></head><body>
 <h1>תור מנהל מערכת</h1>
 <p>שורות שהמערכת לא זיהתה בוודאות. לא נשמרו כמשימות עד לטיפול.</p>
-<table><tr><th>מזהה</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
-{% for q in items %}<tr class="open"><td>{{ q['id'] }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
+<table><tr><th>מזהה</th><th>אתר</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
+{% for q in items %}<tr class="open"><td>{{ q['id'] }}</td><td style="font-weight:bold;color:#C62828;font-size:16px">{{ q['site'] or 'ללא אתר' }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
 <td>{{ q['topic'] }}</td><td>{{ q['task'] }}</td><td>{{ q['target'] }}</td>
 <td><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}">
 <button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop">סגור בלי יצירה</button>
-</form></td></tr>{% else %}<tr><td colspan="7">אין פריטים פתוחים</td></tr>{% endfor %}
+</form></td></tr>{% else %}<tr><td colspan="8">אין פריטים פתוחים</td></tr>{% endfor %}
 </table></body></html>"""
 
 
@@ -1873,11 +1873,13 @@ def progress_view(site_id):
 
 @app.route("/admin/queue")
 def admin_queue():
-    rows = db().execute("SELECT * FROM admin_queue WHERE status='פתוח' ORDER BY id").fetchall()
+    rows = db().execute(
+        """SELECT q.*, s.name AS site_name FROM admin_queue q LEFT JOIN sites s ON s.id = q.site_id
+           WHERE q.status='פתוח' ORDER BY q.id""").fetchall()
     items = []
     for r in rows:
         d = json.loads(r["item_json"])
-        items.append({"id": r["id"], "reason": r["reason"], "num": d.get("number", ""),
+        items.append({"id": r["id"], "site": r["site_name"] or "", "reason": r["reason"], "num": d.get("number", ""),
                       "topic": d.get("topic", ""), "task": d.get("task", ""), "target": d.get("target", "")})
     return render_template_string(ADMIN_QUEUE_PAGE, items=items)
 
