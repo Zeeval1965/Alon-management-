@@ -18,6 +18,7 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 SITE_SUBJECT_PHRASES = {
     "בית העמודים": "בית העמודים",
     "קבוצת הכרם": "הלל הזקן",  # the Hilel HaZaken 14 protocols are filed under this site
+    "בית כנסת צעירי איראן חולון": "בית כנסת צעירי איראן חולון",
 }
 
 
