@@ -322,6 +322,10 @@ def init_db():
                  "ALTER TABLE sites ADD COLUMN digest_time TEXT DEFAULT '08:00'",
                  "ALTER TABLE sites ADD COLUMN weekly_day TEXT DEFAULT 'ראשון'",
                  "ALTER TABLE outbox ADD COLUMN mode TEXT DEFAULT 'מיידי'",
+                 "ALTER TABLE outbox ADD COLUMN subject TEXT",
+                 "ALTER TABLE outbox ADD COLUMN attempts INTEGER DEFAULT 0",
+                 "ALTER TABLE outbox ADD COLUMN error TEXT",
+                 "ALTER TABLE outbox ADD COLUMN sent_at TEXT",
                  "ALTER TABLE sites ADD COLUMN mail_keyword TEXT",
                  "ALTER TABLE contacts ADD COLUMN password_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN is_admin INTEGER DEFAULT 0",
@@ -823,6 +827,48 @@ def notify_supervisors_task_handled(task, by_name, new_status):
     text = (f"משימה {short_no(task['public_no'])} ({task['topic'] or 'ללא נושא'}): {task['text'][:120]} "
             f"- עודכנה לסטטוס '{new_status}' על ידי {by_name}.")
     notify_task_event(task, text)
+
+
+MAIL_SUBJECT = "עדכון ממערכת ניהול הפרויקט"
+MAIL_MAX_ATTEMPTS = 3
+
+
+def deliver_outbox(limit=50):
+    """Send queued email rows. A failed send stays queued and is retried on the next run,
+    until it has failed MAIL_MAX_ATTEMPTS times. A row without an address is marked failed at once."""
+    import mail_sender
+    counts = {"sent": 0, "dry_run": 0, "failed": 0, "retry": 0}
+    rows = db().execute(
+        """SELECT o.id, o.body, o.subject, o.attempts, c.email FROM outbox o
+           LEFT JOIN contacts c ON c.id = o.contact_id
+           WHERE o.channel='email' AND o.status='queued' ORDER BY o.id LIMIT ?""", (limit,)).fetchall()
+    for r in rows:
+        if not r["email"]:
+            db().execute("UPDATE outbox SET status='failed', error=? WHERE id=?", ("אין כתובת מייל לאיש הקשר", r["id"]))
+            counts["failed"] += 1
+            continue
+        attempts = (r["attempts"] or 0) + 1
+        try:
+            status, msg_id = mail_sender.deliver(r["email"], r["subject"] or MAIL_SUBJECT, r["body"])
+        except Exception as exc:  # network or authorization error: keep the row for another try
+            if attempts >= MAIL_MAX_ATTEMPTS:
+                db().execute("UPDATE outbox SET status='failed', attempts=?, error=? WHERE id=?",
+                             (attempts, str(exc)[:300], r["id"]))
+                counts["failed"] += 1
+            else:
+                db().execute("UPDATE outbox SET attempts=?, error=? WHERE id=?",
+                             (attempts, str(exc)[:300], r["id"]))
+                counts["retry"] += 1
+            continue
+        if status == "sent":
+            db().execute("UPDATE outbox SET status='sent', attempts=?, error=NULL, sent_at=? WHERE id=?",
+                         (attempts, dt.datetime.now().isoformat(timespec="minutes"), r["id"]))
+            counts["sent"] += 1
+        else:  # dry run: nothing left the system, so the row is not sent again later
+            db().execute("UPDATE outbox SET status='dry_run', attempts=? WHERE id=?", (attempts, r["id"]))
+            counts["dry_run"] += 1
+    db().commit()
+    return counts
 
 
 def send_task_reminders(site_id, today=None):
@@ -5861,6 +5907,10 @@ if __name__ == "__main__":
                 send_task_reminders(site["id"])
             db().commit()
             print("queued:", db().execute("SELECT COUNT(*) FROM outbox WHERE status='queued'").fetchone()[0])
+    elif len(sys.argv) == 2 and sys.argv[1] == "deliver-outbox":
+        init_db()
+        with app.app_context():
+            print(deliver_outbox())
     else:
         init_db()
         app.run(debug=False, port=5055)
