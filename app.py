@@ -585,6 +585,14 @@ def to_queue(site_id, meeting_id, row, reason):
          dt.datetime.now().isoformat(timespec="minutes")))
 
 
+def log_dropped_row(site_id, meeting_id, row, reason, status):
+    """Keeps a record of a protocol row that was removed (yellow at publication, or deleted by hand)."""
+    db().execute(
+        "INSERT INTO admin_queue(site_id, meeting_id, item_json, reason, created, status) VALUES (?,?,?,?,?,?)",
+        (site_id, meeting_id, json.dumps(row, ensure_ascii=False), reason,
+         dt.datetime.now().isoformat(timespec="minutes"), status))
+
+
 def protocol_already_has(task_id, iso_date):
     if not iso_date:
         return False
@@ -619,7 +627,8 @@ def publish_meeting(meeting_id):
     for r in rows:
         number = str(r["number"]).strip()
         if r.get("flags"):
-            to_queue(site_id, meeting_id, r, "; ".join(r["flags"]))
+            # A yellow row that was not corrected or released is removed at publication; the removal is logged.
+            log_dropped_row(site_id, meeting_id, r, "; ".join(r["flags"]), "נמחק בפרסום")
             queued.append(number)
             continue
         # Numbers restart in every meeting, so identity comes from content, not from the number.
@@ -1514,6 +1523,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
+    "yellow_view": "protocols", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -1886,33 +1896,116 @@ def admin_queue():
 
 @app.route("/admin/queue/<int:qid>/resolve", methods=["POST"])
 def admin_queue_resolve(qid):
-    """action 'new': the row becomes a new task. action 'drop': the row is left out."""
+    """action 'new': the row is completed in the form first (no task is created from an incomplete row).
+    action 'drop': the row is left out."""
     q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone()
     if q is None:
         abort(404)
     if request.form.get("action") == "new":
-        r = json.loads(q["item_json"])
-        day = r.get("meeting_date") or ""
-        base = f"{day or q['meeting_id']}#{r['number']}"
-        public, n = base, 2
-        while db().execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (q["site_id"], public)).fetchone():
-            public, n = f"{base}-{n}", n + 1
-        db().execute(
-            """INSERT INTO tasks(site_id, public_no, topic_no, topic, text, assignee_text,
-                   target_text, target_date, last_meeting_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (q["site_id"], public, r["number"], r["topic"], r["task"], r["assignee"],
-             r["target"], current_target_date(r["target"]), q["meeting_id"], dt.date.today().isoformat()))
-        new_id = db().execute("SELECT id FROM tasks WHERE site_id=? AND public_no=?",
-                              (q["site_id"], public)).fetchone()["id"]
-        db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
-                     (new_id, r["target"], q["meeting_id"]))
-        suggest_assignees(new_id)
-        status = "נוצרה משימה"
-    else:
-        status = "נסגר בלי יצירה"
-    db().execute("UPDATE admin_queue SET status=? WHERE id=?", (status, qid))
+        return redirect(url_for("admin_queue_complete", qid=qid))
+    db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נסגר בלי יצירה", qid))
     db().commit()
     return redirect(url_for("admin_queue"))
+
+
+# Statuses that need a target date before a task can be recorded.
+NEEDS_TARGET_STATUSES = ("לביצוע", "לתכנון")
+
+
+@app.route("/admin/queue/<int:qid>/complete", methods=["GET", "POST"])
+def admin_queue_complete(qid):
+    """Complete the missing details of a queued row; the task is created only when every required field is set."""
+    me = current_contact()
+    if not (me and me["is_admin"]):
+        abort(403)
+    q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone()
+    if q is None:
+        abort(404)
+    row = json.loads(q["item_json"])
+    site = db().execute("SELECT * FROM sites WHERE id=?", (q["site_id"],)).fetchone()
+    contacts = db().execute(
+        """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m JOIN contacts c ON c.id = m.contact_id
+           WHERE m.site_id=? ORDER BY c.first_name, c.last_name""", (q["site_id"],)).fetchall()
+    statuses = task_status_names()
+    candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND status != 'בוטלה'",
+                                          (q["site_id"],)).fetchall() if same_task(t, row)]
+    raw = (row.get("assignee") or "").strip()
+    guess = next((c["id"] for c in contacts
+                  if f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() == raw), None)
+    errors = []
+    if request.method == "POST":
+        f = request.form
+        topic = f.get("topic", "").strip()
+        text = f.get("text", "").strip()
+        contact_id = f.get("contact_id", type=int)
+        status = f.get("status", "")
+        target_iso = f.get("target_date", "").strip()
+        parent_id = f.get("parent_id", type=int)
+        if not topic:
+            errors.append("חסר נושא")
+        if not text:
+            errors.append("חסר תיאור משימה")
+        if not contact_id or not any(c["id"] == contact_id for c in contacts):
+            errors.append("חסר אחראי מרשימת אנשי הקשר של האתר")
+        if status not in statuses:
+            errors.append("יש לבחור סטטוס")
+        if status in NEEDS_TARGET_STATUSES and not target_iso:
+            errors.append("לסטטוס זה נדרש תאריך יעד")
+        if target_iso:
+            try:
+                dt.date.fromisoformat(target_iso)
+            except ValueError:
+                errors.append("תאריך היעד אינו תקין")
+        if parent_id and not any(t["id"] == parent_id for t in candidates):
+            errors.append("המשימה שנבחרה לשיוך אינה מתאימה")
+        if not errors:
+            day = row.get("meeting_date") or ""
+            base = f"{day or q['meeting_id']}#{row['number']}"
+            public, n = base, 2
+            while db().execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (q["site_id"], public)).fetchone():
+                public, n = f"{base}-{n}", n + 1
+            target_text = _dmy(target_iso) if target_iso else (row.get("target") or "")
+            cur = db().execute(
+                """INSERT INTO tasks(site_id, public_no, topic_no, topic, text, assignee_text, status,
+                       target_text, target_date, parent_task_id, last_meeting_id, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (q["site_id"], public, row.get("number"), topic, text, raw, status, target_text,
+                 target_iso or None, parent_id or None, q["meeting_id"], dt.date.today().isoformat()))
+            new_id = cur.lastrowid
+            name = next(f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() for c in contacts if c["id"] == contact_id)
+            db().execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?,?,?,1)",
+                         (new_id, contact_id, name))
+            db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
+                         (new_id, target_text, q["meeting_id"]))
+            db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נוצרה משימה", qid))
+            db().commit()
+            return redirect(url_for("admin_queue"))
+    values = {
+        "topic": request.form.get("topic", row.get("topic") or "") if request.method == "POST" else (row.get("topic") or ""),
+        "text": request.form.get("text", row.get("task") or "") if request.method == "POST" else (row.get("task") or ""),
+        "contact_id": request.form.get("contact_id", type=int) if request.method == "POST" else guess,
+        "status": request.form.get("status", "") if request.method == "POST" else ("פתוחה" if "פתוחה" in statuses else (statuses[0] if statuses else "")),
+        "target_date": request.form.get("target_date", "") if request.method == "POST" else "",
+        "parent_id": request.form.get("parent_id", type=int) if request.method == "POST" else None,
+    }
+    return page("השלמת פריט מהתור", """
+<p>אתר: <b>{{ site['name'] }}</b> · מספר {{ row.number }} · סיבה: {{ q['reason'] }}</p>
+<p class="note">כתוב בפרוטוקול: {{ raw or 'לא צוין' }} · יעד כתוב: {{ row.target or 'לא צוין' }}</p>
+{% if errors %}<div class="flash">{% for e in errors %}<div>{{ e }}</div>{% endfor %}</div>{% endif %}
+<form method="post">
+<p>נושא <input name="topic" value="{{ v['topic'] }}" required></p>
+<p>תיאור המשימה<br><textarea name="text" rows="3" style="width:100%" required>{{ v['text'] }}</textarea></p>
+<p>אחראי <select name="contact_id" required><option value="">בחר</option>{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == v['contact_id'] %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select></p>
+<p>סטטוס <select name="status" required>{% for o in statuses %}<option {% if o == v['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></p>
+<p>תאריך יעד (חובה לסטטוס "לביצוע" ו"לתכנון") <input type="date" name="target_date" value="{{ v['target_date'] }}"></p>
+{% if candidates %}<p>האם לשייך למשימה קיימת?<br>
+<label><input type="radio" name="parent_id" value="" {% if not v['parent_id'] %}checked{% endif %}> לא, משימה עצמאית</label><br>
+{% for t in candidates %}<label><input type="radio" name="parent_id" value="{{ t['id'] }}" {% if v['parent_id'] == t['id'] %}checked{% endif %}> כן: {{ t['public_no']|pubno }} · {{ t['text'] }}</label><br>{% endfor %}</p>{% endif %}
+<button>שמור והכנס לרשומות</button>
+</form>
+<p><a href="{{ url_for('admin_queue') }}">חזרה לתור</a></p>
+""", s=site, site=site, row=row, q=q, raw=raw, contacts=contacts, statuses=statuses, candidates=candidates,
+        errors=errors, v=values)
 
 
 @app.route("/tasks/<int:task_id>/assign", methods=["POST"])
@@ -4438,6 +4531,7 @@ def site_view(site_id):
     return page(s["name"], """
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div><p class="note">חודש ביצוע נוכחי: {{ month_txt }}</p>{% endif %}
+{% if yellow_count %}<a href="{{ url_for('yellow_view', site_id=s['id']) }}" style="display:block;background:#FFF59D;border:1px solid #E0C200;border-radius:10px;padding:12px;margin:8px 0;font-size:17px;font-weight:700;color:#5A4A00;text-decoration:none">סעיפים צהובים שלא נקלטו: {{ yellow_count }}</a>{% endif %}
 <a href="{{ url_for('site_search', site_id=s['id']) }}" style="display:block;text-align:center;background:#C62828;color:#fff;border-radius:12px;padding:18px;margin:8px 0 16px;font-size:20px;font-weight:700;text-decoration:none">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}" style="text-decoration:none;color:inherit;display:block;background:#F3FAF4;border:1px solid #DDEFE0;border-top:4px solid #2E7D32;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#2E7D32">הושלמו</div><b data-live="closed" style="display:block;font-size:40px;line-height:1.15;color:#2E7D32">{{ kp.closed }}</b><span style="font-size:14px;color:#3C6E40">מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</span>
@@ -4544,7 +4638,7 @@ table.cards td[data-label="משימה"] div{font-size:15px!important}
 {% for t in done_t %}<tr class="done"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
 </div></div>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
-        s=s, kp=kp, pct=pct, status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
@@ -5636,12 +5730,17 @@ def meeting_review(meeting_id):
     rows = json.loads(m["staged_rows"] or "[]")
     if request.method == "POST":
         for i, r in enumerate(rows):
+            before = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
             r["number"] = request.form.get(f"number_{i}", r["number"])
             r["topic"] = request.form.get(f"topic_{i}", r["topic"])
             r["task"] = request.form.get(f"task_{i}", r["task"])
             r["assignee"] = request.form.get(f"assignee_{i}", r["assignee"])
             r["target"] = request.form.get(f"target_{i}", r["target"])
             r["skip"] = bool(request.form.get(f"skip_{i}"))
+            after = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
+            # A yellow row is cleared when someone corrects it or releases it on purpose.
+            if r.get("flags") and (before != after or request.form.get(f"release_{i}")):
+                r["flags"] = []
         db().execute("UPDATE meetings SET staged_rows=? WHERE id=?",
                      (json.dumps(rows, ensure_ascii=False), meeting_id))
         if request.form.get("action") == "publish":
@@ -5651,16 +5750,83 @@ def meeting_review(meeting_id):
         flash("נשמר כטיוטה")
     return page("בדיקת פרוטוקול לפני פרסום", STEPPER_TPL + """
 <p>ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
-<form method="post"><table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th></tr>
-{% for r in rows %}{% set i = loop.index0 %}<tr>
+<form method="post"><table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
+{% for r in rows %}{% set i = loop.index0 %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
 <td><input name="number_{{i}}" value="{{ r['number'] }}" size="5"></td>
 <td><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
 <td><textarea name="task_{{i}}" rows="3" cols="50">{{ r['task'] }}</textarea></td>
 <td><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
 <td><input name="target_{{i}}" value="{{ r['target'] }}"></td>
-<td><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td></tr>{% endfor %}</table>
+<td><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
+<td>{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
 <p><button name="action" value="save">שמירה כטיוטה</button> <button name="action" value="publish">אישור ופרסום</button></p></form>
 """, rows=rows, active=4, step_names=PROTOCOL_STEPS)
+
+
+def _yellow_rows(site_id):
+    """Yellow rows of protocols that are not published yet, as (meeting, row index, row)."""
+    out = []
+    for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' ORDER BY id DESC",
+                          (site_id,)).fetchall():
+        for i, r in enumerate(json.loads(m["staged_rows"] or "[]")):
+            if r.get("flags") and not r.get("skip"):
+                out.append((m, i, r))
+    return out
+
+
+def _draft_meeting_for_row(meeting_id):
+    m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
+    if m["status"] == "published" or not is_task_manager(current_contact(), m["site_id"]):
+        abort(403 if m["status"] != "published" else 404)
+    return m
+
+
+@app.route("/sites/<int:site_id>/yellow")
+def yellow_view(site_id):
+    """Yellow rows waiting in unpublished protocols: release a row, or delete it."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    items = _yellow_rows(site_id)
+    return page("סעיפים צהובים - " + s["name"], """
+<p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
+<p class="note">סעיף צהוב נשאר בקליטה עד שמתקנים אותו או משחררים את הסימון. סעיף שנשאר צהוב בזמן הפרסום נמחק, והמחיקה נרשמת.</p>
+{% if not items %}<p class="note">אין סעיפים צהובים שממתינים לפרסום.</p>{% endif %}
+<table class="cards"><tr><th>פרוטוקול</th><th>#</th><th>נושא</th><th>משימה</th><th>סיבה</th><th>פעולה</th></tr>
+{% for m, i, r in items %}<tr style="background:#FFF59D"><td data-label="פרוטוקול">{{ m['meeting_date'] or 'לא זוהה' }} · {{ m['source_name'] or '' }}</td>
+<td data-label="#">{{ r['number'] }}</td><td data-label="נושא">{{ r['topic'] or '' }}</td><td data-label="משימה">{{ r['task'] or '' }}</td>
+<td data-label="סיבה">{{ r['flags']|join(', ') }}</td>
+<td data-label="פעולה"><a href="{{ url_for('meeting_review', meeting_id=m['id']) }}">פתיחה לעריכה</a>
+<form method="post" action="{{ url_for('meeting_row_release', meeting_id=m['id'], idx=i) }}" style="display:inline"><button>שחרר צהוב</button></form>
+<form method="post" action="{{ url_for('meeting_row_delete', meeting_id=m['id'], idx=i) }}" style="display:inline"><button style="background:#fff;color:#C62828;border:1px solid #C62828">מחק שורה</button></form></td></tr>
+{% endfor %}</table>
+""", s=s, items=items)
+
+
+@app.route("/meetings/<int:meeting_id>/rows/<int:idx>/release", methods=["POST"])
+def meeting_row_release(meeting_id, idx):
+    m = _draft_meeting_for_row(meeting_id)
+    rows = json.loads(m["staged_rows"] or "[]")
+    if idx >= len(rows):
+        abort(404)
+    rows[idx]["flags"] = []
+    db().execute("UPDATE meetings SET staged_rows=? WHERE id=?", (json.dumps(rows, ensure_ascii=False), meeting_id))
+    db().commit()
+    return redirect(url_for("yellow_view", site_id=m["site_id"]))
+
+
+@app.route("/meetings/<int:meeting_id>/rows/<int:idx>/delete", methods=["POST"])
+def meeting_row_delete(meeting_id, idx):
+    m = _draft_meeting_for_row(meeting_id)
+    rows = json.loads(m["staged_rows"] or "[]")
+    if idx >= len(rows):
+        abort(404)
+    row = rows[idx]
+    row["skip"] = True
+    log_dropped_row(m["site_id"], meeting_id, row, "; ".join(row.get("flags") or []) or "נמחק ידנית", "נמחק ידנית")
+    db().execute("UPDATE meetings SET staged_rows=? WHERE id=?", (json.dumps(rows, ensure_ascii=False), meeting_id))
+    db().commit()
+    return redirect(url_for("yellow_view", site_id=m["site_id"]))
 
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
