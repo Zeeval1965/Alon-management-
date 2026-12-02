@@ -56,8 +56,36 @@ class QueueCompleteTests(AppTestCase):
             t = A.db().execute("SELECT id, status FROM tasks WHERE site_id=1 AND text=?",
                                ("להשלים לוח חשמל בקומה 2",)).fetchone()
             self.assertEqual(t["status"], "לידיעה")
+            import datetime as dt
+            expected = (dt.date.today() + dt.timedelta(days=30)).isoformat()
+            self.assertEqual(A.db().execute("SELECT follow_up_date FROM tasks WHERE id=?",
+                                            (t["id"],)).fetchone()[0], expected)
             a = A.db().execute("SELECT contact_id, confirmed FROM task_assignments WHERE task_id=?", (t["id"],)).fetchone()
             self.assertEqual((a["contact_id"], a["confirmed"]), (cid, 1))
+
+    def test_follow_up_task_appears_on_dashboard_when_due(self):
+        import datetime as dt
+        with A.app.app_context():
+            A.db().execute(
+                "INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, follow_up_date) "
+                "VALUES (1, 'מעקב-בדיקה', 'חשמל', 'לבדוק חיבור חשמל לתנור', 'פתוחה', '2026-11-01', ?)",
+                ((dt.date.today() - dt.timedelta(days=1)).isoformat(),))
+            A.db().commit()
+        c = self.login("admin@test")
+        html = c.get("/sites/1").get_data(as_text=True)
+        self.assertIn("למעקב: הגיע תאריך המעקב", html)
+        self.assertIn("לבדוק חיבור חשמל לתנור", html)
+
+    def test_status_popup_lists_every_existing_status(self):
+        qid, _ = self._queue_row()
+        c = self.login("admin@test")
+        html = c.get(f"/admin/queue/{qid}/complete").get_data(as_text=True)
+        self.assertIn('id="status-dlg"', html)
+        with A.app.app_context():
+            names = [r[0] for r in A.db().execute("SELECT name FROM task_status_options").fetchall()]
+        self.assertTrue(names)
+        for name in names:
+            self.assertIn(f'value="{name}"', html)
 
     def test_resolve_new_no_longer_creates_task_directly(self):
         qid, _ = self._queue_row()

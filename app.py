@@ -345,6 +345,7 @@ def init_db():
                  "ALTER TABLE plans ADD COLUMN stage TEXT",
                  "ALTER TABLE tasks ADD COLUMN merged_into INTEGER",
                  "ALTER TABLE tasks ADD COLUMN parent_task_id INTEGER",
+                 "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)"):
         try:
@@ -1927,6 +1928,9 @@ def admin_queue_complete(qid):
         """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m JOIN contacts c ON c.id = m.contact_id
            WHERE m.site_id=? ORDER BY c.first_name, c.last_name""", (q["site_id"],)).fetchall()
     statuses = task_status_names()
+    kind_labels = {"open": "פתוחה", "info": "לידיעה", "closed": "סגורה"}
+    status_rows = [{"name": r["name"], "label": kind_labels.get(r["kind"], r["kind"])}
+                   for r in db().execute("SELECT name, kind FROM task_status_options ORDER BY sort").fetchall()]
     candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND status != 'בוטלה'",
                                           (q["site_id"],)).fetchall() if same_task(t, row)]
     raw = (row.get("assignee") or "").strip()
@@ -1965,12 +1969,14 @@ def admin_queue_complete(qid):
             while db().execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (q["site_id"], public)).fetchone():
                 public, n = f"{base}-{n}", n + 1
             target_text = _dmy(target_iso) if target_iso else (row.get("target") or "")
+            # Without a target date the task is followed up in one month.
+            follow_up = None if target_iso else (dt.date.today() + dt.timedelta(days=30)).isoformat()
             cur = db().execute(
                 """INSERT INTO tasks(site_id, public_no, topic_no, topic, text, assignee_text, status,
-                       target_text, target_date, parent_task_id, last_meeting_id, created_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       target_text, target_date, parent_task_id, last_meeting_id, created_at, follow_up_date)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (q["site_id"], public, row.get("number"), topic, text, raw, status, target_text,
-                 target_iso or None, parent_id or None, q["meeting_id"], dt.date.today().isoformat()))
+                 target_iso or None, parent_id or None, q["meeting_id"], dt.date.today().isoformat(), follow_up))
             new_id = cur.lastrowid
             name = next(f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() for c in contacts if c["id"] == contact_id)
             db().execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?,?,?,1)",
@@ -1996,7 +2002,14 @@ def admin_queue_complete(qid):
 <p>נושא <input name="topic" value="{{ v['topic'] }}" required></p>
 <p>תיאור המשימה<br><textarea name="text" rows="3" style="width:100%" required>{{ v['text'] }}</textarea></p>
 <p>אחראי <select name="contact_id" required><option value="">בחר</option>{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == v['contact_id'] %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select></p>
-<p>סטטוס <select name="status" required>{% for o in statuses %}<option {% if o == v['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></p>
+<p>סטטוס: <b id="status-label">{{ v['status'] }}</b> <button type="button" onclick="document.getElementById('status-dlg').showModal()">בחירת סטטוס</button></p>
+<input type="hidden" name="status" id="status-input" value="{{ v['status'] }}">
+<dialog id="status-dlg" style="max-width:460px">
+<h3>בחירת סטטוס</h3>
+<div style="display:grid;gap:8px">{% for o in status_rows %}<label style="font-size:17px;padding:8px;border:1px solid #ddd;border-radius:8px;display:block"><input type="radio" name="status_pick" value="{{ o['name'] }}" {% if o['name'] == v['status'] %}checked{% endif %}> {{ o['name'] }} <span class="note">({{ o['label'] }})</span></label>{% endfor %}</div>
+<p><button type="button" onclick="pickStatus()">אישור</button> <button type="button" onclick="document.getElementById('status-dlg').close()">ביטול</button></p>
+</dialog>
+<script>function pickStatus(){var r=document.querySelector('input[name=status_pick]:checked');if(r){document.getElementById('status-input').value=r.value;document.getElementById('status-label').textContent=r.value;}document.getElementById('status-dlg').close();}</script>
 <p>תאריך יעד (חובה לסטטוס "לביצוע" ו"לתכנון") <input type="date" name="target_date" value="{{ v['target_date'] }}"></p>
 {% if candidates %}<p>האם לשייך למשימה קיימת?<br>
 <label><input type="radio" name="parent_id" value="" {% if not v['parent_id'] %}checked{% endif %}> לא, משימה עצמאית</label><br>
@@ -2005,7 +2018,7 @@ def admin_queue_complete(qid):
 </form>
 <p><a href="{{ url_for('admin_queue') }}">חזרה לתור</a></p>
 """, s=site, site=site, row=row, q=q, raw=raw, contacts=contacts, statuses=statuses, candidates=candidates,
-        errors=errors, v=values)
+        errors=errors, v=values, status_rows=status_rows)
 
 
 @app.route("/tasks/<int:task_id>/assign", methods=["POST"])
@@ -4056,7 +4069,7 @@ STATUS_CLASS = {
     "לבדיקה חוזרת": "s-recheck", "ממתינה לבדיקה": "s-review", "מעוכבת": "s-hold",
     "לידיעה": "s-info", "בוצע": "s-done", "בוטלה": "s-cancel",
 }
-SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg"}  # rendering shown in the site header
+SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg", "קבוצת הכרם": "site-hilel14.jpg"}  # rendering shown in the site header
 
 
 def site_live_data(site_id):
@@ -4532,6 +4545,7 @@ def site_view(site_id):
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div><p class="note">חודש ביצוע נוכחי: {{ month_txt }}</p>{% endif %}
 {% if yellow_count %}<a href="{{ url_for('yellow_view', site_id=s['id']) }}" style="display:block;background:#FFF59D;border:1px solid #E0C200;border-radius:10px;padding:12px;margin:8px 0;font-size:17px;font-weight:700;color:#5A4A00;text-decoration:none">סעיפים צהובים שלא נקלטו: {{ yellow_count }}</a>{% endif %}
+{% if followups %}<h3>למעקב: הגיע תאריך המעקב</h3><table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>מעקב עד</th><th>סטטוס</th></tr>{% for t in followups %}<tr><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] or '' }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="מעקב עד">{{ t['follow_up_date'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>{% endif %}
 <a href="{{ url_for('site_search', site_id=s['id']) }}" style="display:block;text-align:center;background:#C62828;color:#fff;border-radius:12px;padding:18px;margin:8px 0 16px;font-size:20px;font-weight:700;text-decoration:none">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}" style="text-decoration:none;color:inherit;display:block;background:#F3FAF4;border:1px solid #DDEFE0;border-top:4px solid #2E7D32;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#2E7D32">הושלמו</div><b data-live="closed" style="display:block;font-size:40px;line-height:1.15;color:#2E7D32">{{ kp.closed }}</b><span style="font-size:14px;color:#3C6E40">מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</span>
@@ -4623,7 +4637,7 @@ table.cards td[data-label="משימה"] div{font-size:15px!important}
 </select> <button>מיין</button></form>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in open_t %}<tr class="{{ rowclass(t) }}"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin-top:3px"><select name="status">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin-top:3px"><select name="status">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td>
@@ -4638,7 +4652,8 @@ table.cards td[data-label="משימה"] div{font-size:15px!important}
 {% for t in done_t %}<tr class="done"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
 </div></div>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
-        s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows, site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
+        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
