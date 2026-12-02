@@ -4496,8 +4496,10 @@ def site_view(site_id):
 .kpi.open{border-color:#FFE0A3;background:#FFFBF0}.kpi.open b{color:#B26A00}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:#6B6B6B;margin:6px 0 10px}
 .led{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:4px;vertical-align:middle}
-.dash{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
-.dash-latest,.dash-rest{min-width:0}
+main:has(.dash){max-width:none}
+.dash{display:grid;grid-template-columns:1fr;gap:14px;align-items:start;width:100%}
+.dash-latest,.dash-rest{min-width:0;width:100%;overflow-x:auto}
+.dash table.cards{width:100%}
 @media (max-width:760px){.dash{grid-template-columns:1fr}}</style>
 <h3>התפלגות סטטוסים</h3>
 <div>{% for r in status_rows %}<div class="brow"><span class="lbl"><span class="pill {{ sclass.get(r.name, '') }}">{{ r.name }}</span></span><span class="track"><span class="fill" style="width:{{ r.w }}%"></span></span><span class="n">{{ r.n }}</span></div>{% endfor %}</div>
