@@ -3355,6 +3355,10 @@ h2{color:var(--red);border-bottom:2px solid var(--red);padding-bottom:4px}
 h3{color:#222;font-size:21px;font-weight:700;margin-top:24px}
 table{border-collapse:collapse;width:100%;margin-top:8px}
 td,th{border:1px solid var(--gray-line);padding:8px;vertical-align:top;font-size:16px}
+table,table td,table th{font-size:16px!important}
+table .pill{font-size:14px!important}
+table .note{font-size:15px!important}
+table div{font-size:15px!important}
 th{background:var(--gray-light);color:var(--gray);text-align:right}
 tr.overdue{background:var(--red-light);color:var(--red);font-weight:bold}
 tr.urgent{border-right:4px solid var(--red)}
@@ -3530,7 +3534,10 @@ def _pic_mark_maker(sid):
 def page(title, body, **ctx):
     # ?embed=1 returns just the page body, so the updates hub can show each form in a tab.
     if has_request_context() and request.args.get("embed"):
-        return render_template_string(body, pic_mark=_pic_mark_maker((request.view_args or {}).get("site_id")), **ctx)
+        # Embedded tabs need the same stylesheet and right-to-left direction as the full page.
+        style = PAGE[PAGE.index("<style>"):PAGE.index("</style>") + len("</style>")]
+        embed_body = style + '<div dir="rtl" style="padding:4px 6px;background:#fff">' + body + "</div>"
+        return render_template_string(embed_body, pic_mark=_pic_mark_maker((request.view_args or {}).get("site_id")), **ctx)
     site = ctx.get("s")
     brand = site["name"] if site is not None and "name" in site.keys() else "קבוצת הכרם"
     crumbs = [("אתרים", url_for("sites"))]
