@@ -1304,6 +1304,35 @@ def _auto_merge_site(site_id):
     return merged_groups, merged_tasks, skipped
 
 
+@app.route("/sites/<int:site_id>/subitems/link", methods=["POST"])
+def task_subitems_link(site_id):
+    """Put the chosen tasks under one main task as sub-items, chosen by hand. Nothing is cancelled:
+    each sub-item keeps its own status, person and history."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    main = request.form.get("main", type=int)
+    members = [m for m in request.form.getlist("member", type=int) if m and m != main]
+    if not main or not members:
+        abort(400)
+    ids = [main] + members
+    marks = ",".join("?" * len(ids))
+    found = db().execute(f"SELECT id FROM tasks WHERE site_id=? AND id IN ({marks})", (site_id, *ids)).fetchall()
+    if len(found) != len(ids):
+        abort(400)
+    # one level only: the main task must be a head, and a task that already has sub-items cannot become one
+    if db().execute("SELECT parent_task_id FROM tasks WHERE id=?", (main,)).fetchone()[0]:
+        abort(400)
+    for m in members:
+        if db().execute("SELECT 1 FROM tasks WHERE parent_task_id=?", (m,)).fetchone():
+            abort(400)
+    for m in members:
+        db().execute("UPDATE tasks SET parent_task_id=?, parent_manual=1 WHERE id=?", (main, m))
+        log_task_status(m, "תת-משימה", f"שויכה תחת משימה {main}")
+    log_task_status(main, "משימה ראשית", f"תת-משימות: {', '.join(str(m) for m in members)}")
+    db().commit()
+    return redirect(request.form.get("next") or url_for("site_view", site_id=site_id))
+
+
 @app.route("/sites/<int:site_id>/task-hygiene/auto-merge", methods=["POST"])
 def task_hygiene_auto_merge(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
@@ -1623,7 +1652,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks",
+    "assign_task": "tasks", "task_subitems_link": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -4866,8 +4895,12 @@ table.cards td[data-label="משימה"] div{font-size:15px!important}
 <option value="target" {% if sort == 'target' %}selected{% endif %}>יעד</option>
 <option value="status" {% if sort == 'status' %}selected{% endif %}>סטטוס</option>
 </select> <button>מיין</button></form>
+{% if can_manage %}<form id="subitems-form" method="post" action="{{ url_for('task_subitems_link', site_id=s['id']) }}" style="margin:8px 0">
+<input type="hidden" name="next" value="{{ request.full_path }}">
+סמן משימות בעמודה # ובחר משימה ראשית: <select name="main">{% for h in open_t %}<option value="{{ h['id'] }}">{{ h['public_no']|pubno }} · {{ (h['text'] or '')[:40] }}</option>{% endfor %}</select>
+<button>הפוך לתת-משימות</button></form>{% endif %}
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
-{% for t in open_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="7" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}"><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
+{% for t in open_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="7" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}"><td data-label="#">{% if can_manage %}<input type="checkbox" form="subitems-form" name="member" value="{{ t['id'] }}">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
 <td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin-top:3px"><select name="status">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select>
