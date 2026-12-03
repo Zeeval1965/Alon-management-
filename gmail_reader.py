@@ -25,8 +25,9 @@ SITE_SUBJECT_PHRASES = {
 def route_subject(subject, phrases=None):
     """Return the site name for a subject, or None. A subject that matches two sites is not routed."""
     phrases = SITE_SUBJECT_PHRASES if phrases is None else phrases
-    subject = (subject or "").strip()
-    hits = [site for site, phrase in phrases.items() if phrase in subject]
+    # Collapse runs of spaces: senders often type a double space inside a site name.
+    subject = " ".join((subject or "").split())
+    hits = [site for site, phrase in phrases.items() if " ".join(phrase.split()) in subject]
     return hits[0] if len(hits) == 1 else None
 
 
