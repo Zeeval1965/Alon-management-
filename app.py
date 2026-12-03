@@ -5147,6 +5147,9 @@ def mail_poll(token):
     try:
         return jsonify(mail_poll_once())
     except Exception as exc:
+        # A failed run is written to the intake log, so the admin report shows that the check did not work.
+        _log_intake(None, "שגיאת בדיקה תקופתית", str(exc)[:300])
+        db().commit()
         return jsonify({"error": str(exc)}), 500
 
 
