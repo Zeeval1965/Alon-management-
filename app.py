@@ -573,6 +573,10 @@ def _words(text):
     return set(re.findall(r"[\w\u0590-\u05FF]{2,}", (text or "").replace('"', "")))
 
 
+# Same matter = at least 60% of the words overlap. Below that the row is a different matter.
+SAME_TASK_OVERLAP = 0.6
+
+
 def same_task(existing, row):
     """Same public number is not enough: numbers restart in every meeting.
     Treat it as the same task only when the topic matches and the wording overlaps."""
@@ -589,7 +593,7 @@ def same_task(existing, row):
     a, b = _words(existing["text"]), _words(row.get("task"))
     if len(a) < 4 or len(b) < 4:  # too short to tell apart: never guess
         return False
-    return len(a & b) / max(len(a), len(b)) >= 0.4
+    return len(a & b) / max(len(a), len(b)) >= SAME_TASK_OVERLAP
 
 
 def to_queue(site_id, meeting_id, row, reason):
@@ -673,6 +677,12 @@ def publish_meeting(meeting_id):
             # Several tasks match: the row becomes its own task, a sub-task of the most similar one (decided).
             parent_id = max(hits, key=lambda t: task_hygiene.similarity(t["text"] or "", r.get("task") or ""))["id"]
             hits = []
+        if not hits and parent_id is None:
+            # Same topic and kind, different matter: a sub-task under the latest task of that topic.
+            topic_key = _words(r.get("topic"))
+            same_topic = [t for t in candidates if topic_key and _words(t["topic"]) == topic_key]
+            if same_topic:
+                parent_id = max(same_topic, key=lambda t: t["id"])["id"]
         match = hits[0] if hits else None
         target_date = current_target_date(r["target"])
         if match is None:

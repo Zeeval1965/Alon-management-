@@ -20,7 +20,7 @@ class MultiMatchSubitemTests(AppTestCase):
             prev = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, status) "
                              "VALUES (1, 'ביצוע', 'old.pdf', '[]', '01.11.26', 'published')").lastrowid
             exact = self._existing(d, "MM1", "להחליף את צנרת הביוב במרתף החניון", prev)
-            other = self._existing(d, "MM2", "להחליף את צנרת הביוב במרתף החניון לפי התוכנית החדשה ועדכון", prev)
+            other = self._existing(d, "MM2", "להחליף את צנרת הביוב במרתף החניון הישן", prev)  # 86% overlap: still the same matter
             row = {"number": "5", "topic": "צנרת", "task": "להחליף את צנרת הביוב במרתף החניון", "assignee": "",
                    "target": "", "meeting_date": "02.12.26"}
             mid = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, status) "
