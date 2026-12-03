@@ -351,6 +351,8 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN parent_task_id INTEGER",
                  "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
                  "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
+                 "ALTER TABLE meetings ADD COLUMN original_path TEXT",
+                 "ALTER TABLE meetings ADD COLUMN original_saved TEXT",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
                  # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
@@ -612,6 +614,13 @@ def protocol_already_has(task_id, iso_date):
            WHERE o.task_id=? AND mm.meeting_date=?""", (task_id, iso_date)).fetchone() is not None
 
 
+def _same_kind_task_ids(site_id, kind):
+    """Ids of the site's tasks that appear in at least one protocol of this kind."""
+    return {r[0] for r in db().execute(
+        "SELECT DISTINCT o.task_id FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+        "WHERE m.site_id=? AND m.kind=?", (site_id, kind)).fetchall()}
+
+
 def _log_intake(site_id, event, summary, meeting_id=None):
     """One line in the intake log: what happened to a mail or a protocol, in words."""
     db().execute("INSERT INTO intake_log(created_at, site_id, meeting_id, event, summary) VALUES (?,?,?,?,?)",
@@ -644,8 +653,11 @@ def publish_meeting(meeting_id):
             continue
         # Numbers restart in every meeting, so identity comes from content, not from the number.
         day = r.get("meeting_date")
+        # Only tasks that already appear in protocols of the same kind can match: a planning-for-permit
+        # protocol never links to execution tasks, and the reverse.
+        same_kind = _same_kind_task_ids(site_id, m["kind"])
         candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
-                      if (t["id"], day) not in used]
+                      if (t["id"], day) not in used and t["id"] in same_kind]
         hits = [t for t in candidates if same_task(t, r)]
         if len(hits) > 1:  # a repeated upload of the same protocol date points at the task it already made
             seen = [t for t in hits if protocol_already_has(t["id"], parse_date(day))]
@@ -1211,17 +1223,21 @@ def link_protocol_subitems(site_id):
     # Tasks linked by hand (parent_manual=1) are never regrouped, so a manual choice is never overwritten.
     tasks = d.execute("SELECT id, topic FROM tasks WHERE site_id=? AND COALESCE(status,'') != 'בוטלה' "
                       "AND merged_into IS NULL AND COALESCE(parent_manual,0)=0 ORDER BY id", (site_id,)).fetchall()
-    latest = {}
-    for tid, number in d.execute("SELECT o.task_id, o.number FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
-                                 "WHERE t.site_id=? ORDER BY o.id DESC", (site_id,)).fetchall():
-        latest.setdefault(tid, number)
+    latest, kinds = {}, {}
+    for tid, number, kind in d.execute(
+            "SELECT o.task_id, o.number, m.kind FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
+            "LEFT JOIN meetings m ON m.id = o.meeting_id WHERE t.site_id=? ORDER BY o.id DESC", (site_id,)).fetchall():
+        if tid not in latest:
+            latest[tid] = number
+            kinds[tid] = kind
     groups = {}
     for t in tasks:
         parent = protocol_parent_number(latest.get(t["id"]))
         topic = (t["topic"] or "").strip()
         if parent is None or not topic:
             continue
-        groups.setdefault((parent, topic), []).append(t["id"])
+        # Sub-items link only within the same kind of protocol.
+        groups.setdefault((parent, topic, kinds.get(t["id"])), []).append(t["id"])
     linked = 0
     for ids in groups.values():
         if len(ids) < 2:
@@ -4969,13 +4985,53 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
         cur = db().execute(
             "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients) VALUES (?,?,?,?,?,?)",
             (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None))
+        keep_original_pdf(site_id, cur.lastrowid, pdf_bytes)
         ids.append(cur.lastrowid)
     return ids
+
+
+PROTOCOL_ORIGINAL_DAYS = 365  # the original PDF is kept one year (decided), then deleted
+
+
+def keep_original_pdf(site_id, meeting_id, pdf_bytes):
+    """Stores the original PDF of a protocol draft next to the upload folder, so it can be read later."""
+    folder = os.path.join(UPLOAD_DIR, "protocol_originals", str(site_id))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{meeting_id}.pdf")
+    with open(path, "wb") as fh:
+        fh.write(pdf_bytes or b"")
+    db().execute("UPDATE meetings SET original_path=?, original_saved=? WHERE id=?",
+                 (path, dt.date.today().isoformat(), meeting_id))
+    return path
+
+
+def purge_protocol_originals(today=None):
+    """Deletes original PDFs kept longer than PROTOCOL_ORIGINAL_DAYS. The extracted rows stay.
+    Returns how many files were removed."""
+    today = today or dt.date.today()
+    removed = 0
+    rows = db().execute("SELECT id, site_id, original_path, original_saved FROM meetings "
+                        "WHERE original_path IS NOT NULL AND original_saved IS NOT NULL").fetchall()
+    for r in rows:
+        saved = dt.date.fromisoformat(r["original_saved"])
+        if (today - saved).days < PROTOCOL_ORIGINAL_DAYS:
+            continue
+        try:
+            os.remove(r["original_path"])
+        except FileNotFoundError:
+            pass
+        db().execute("UPDATE meetings SET original_path=NULL WHERE id=?", (r["id"],))
+        _log_intake(r["site_id"], "מחיקת קובץ מקורי", f"פרוטוקול #{r['id']} נמחק אחרי שנה", meeting_id=r["id"])
+        removed += 1
+    db().commit()
+    return removed
 
 
 def _kind_from_subject(subject):
     """Meeting kind from the mail subject. A weekly summary is stored as 'ביצוע', the same kind as all the
     existing weekly protocols, so duplicates are recognised. 'שימור' stays its own kind. None when neither appears."""
+    if "תכנון להיתר" in subject:  # early-stage planning meetings, before execution
+        return "תכנון להיתר"
     if "שבועית" in subject:
         return "ביצוע"
     if "שימור" in subject:
@@ -5805,10 +5861,13 @@ def meeting_upload(site_id):
             for r in rows:
                 if not r.get("meeting_date") and named:
                     r["meeting_date"] = dt.date.fromisoformat(named).strftime("%d.%m.%y")
+            with open(tmp.name, "rb") as fh:
+                original = fh.read()
             for day, group in split_rows_by_date(rows):
                 cur = db().execute(
                     "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (?,?,?,?,?)",
                     (site_id, kind, f.filename, json.dumps(group, ensure_ascii=False), day))
+                keep_original_pdf(site_id, cur.lastrowid, original)
                 ids.append(cur.lastrowid)
         db().commit()
         if not ids:
@@ -5819,7 +5878,7 @@ def meeting_upload(site_id):
         return redirect(url_for("site_protocols", site_id=site_id))
     return page("העלאת פרוטוקולים", STEPPER_TPL + """
 <form method="post" enctype="multipart/form-data">
-<p>סוג פגישה <select name="kind"><option>ביצוע</option><option>שבועית</option><option>סופרפוזיציה</option></select></p>
+<p>סוג פגישה <select name="kind"><option>ביצוע</option><option>שבועית</option><option>סופרפוזיציה</option><option>תכנון להיתר</option></select></p>
 <p>אפשר לבחור כמה קבצים בבת אחת. תאריך הפרוטוקול נקבע לפי התאריך שבקובץ, ואם אין כזה - לפי התאריך שבשם הקובץ.</p>
 <input type="file" name="file" accept=".pdf" multiple required> <button>העלאה לבדיקה</button></form>""", url_for=url_for, active=1, step_names=PROTOCOL_STEPS)
 
@@ -6010,6 +6069,10 @@ if __name__ == "__main__":
         init_db()
         with app.app_context():
             print(deliver_outbox())
+    elif len(sys.argv) == 2 and sys.argv[1] == "purge-originals":
+        init_db()
+        with app.app_context():
+            print("removed:", purge_protocol_originals())
     else:
         init_db()
         app.run(debug=False, port=5055)
