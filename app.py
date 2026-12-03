@@ -667,10 +667,11 @@ def publish_meeting(meeting_id):
             # Same wording already published from this same protocol date: a repeated upload, not a new item.
             hits = [t for t in candidates if _words(t["text"]) == _words(r.get("task"))
                     and protocol_already_has(t["id"], parse_date(day))]
+        parent_id = None
         if len(hits) > 1:
-            to_queue(site_id, meeting_id, r, "התאמה מרובה למשימות קיימות - לאשר לאיזו משימה זה שייך")
-            queued.append(number)
-            continue
+            # Several tasks match: the row becomes its own task, a sub-task of the most similar one (decided).
+            parent_id = max(hits, key=lambda t: task_hygiene.similarity(t["text"] or "", r.get("task") or ""))["id"]
+            hits = []
         match = hits[0] if hits else None
         target_date = current_target_date(r["target"])
         if match is None:
@@ -682,13 +683,14 @@ def publish_meeting(meeting_id):
                 n += 1
             cur = db().execute(
                 """INSERT INTO tasks(site_id, public_no, topic_no, topic, text, assignee_text,
-                       target_text, target_date, last_meeting_id, created_at, severity, item_type, published_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       target_text, target_date, last_meeting_id, created_at, severity, item_type, published_at,
+                       parent_task_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (site_id, public, r["number"], r["topic"], r["task"], r["assignee"],
                  r["target"], target_date, meeting_id,
                  parse_date(r.get("meeting_date")) or dt.date.today().isoformat(),
                  suggest_severity(r["task"]), suggest_item_type(r["task"]),
-                 dt.datetime.now().isoformat(timespec="minutes")))
+                 dt.datetime.now().isoformat(timespec="minutes"), parent_id))
             task_id = cur.lastrowid
         else:
             task_id = match["id"]
