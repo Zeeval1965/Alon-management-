@@ -32,17 +32,17 @@ class QueueCompleteTests(AppTestCase):
         c = self.login("sup@test")
         self.assertEqual(c.get(f"/admin/queue/{qid}/complete").status_code, 403)
 
-    def test_target_date_is_required_for_execution_status(self):
+    def test_no_status_requires_a_target_date(self):
+        # Decided 3 Dec 2026: a status never requires a target date; the one-month follow-up applies instead.
         qid, cid = self._queue_row()
         before = self._task_count()
         c = self.login("admin@test")
         r = c.post(f"/admin/queue/{qid}/complete", data={
-            "topic": "חשמל", "text": "להשלים לוח חשמל בקומה 2", "contact_id": str(cid), "status": "לביצוע",
+            "topic": "חשמל", "text": "להשלים לוח חשמל בקומה 2", "contact_id": str(cid), "status": "פתוחה",
             "target_date": "", "parent_id": ""})
-        self.assertEqual(r.status_code, 200)
-        self.assertIn("לסטטוס זה נדרש תאריך יעד", r.get_data(as_text=True))
-        self.assertEqual(self._task_count(), before)
-        self.assertEqual(self._queue_status(qid), "פתוח")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self._task_count(), before + 1)
+        self.assertEqual(self._queue_status(qid), "נוצרה משימה")
 
     def test_complete_creates_task_with_assignee_and_status(self):
         qid, cid = self._queue_row()

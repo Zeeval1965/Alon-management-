@@ -1571,7 +1571,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
-    "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks",
+    "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks",
     "assign_task": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -1652,6 +1652,16 @@ def is_confirmed_assignee(contact, task_id):
 
 
 def is_task_manager(contact, site_id):
+    """May change tasks on this site: an administrator, or anyone whose site role is allowed to
+    edit the tasks section (the per-site permission rules, which default to the supervisor)."""
+    if contact["is_admin"]:
+        return True
+    return any("tasks" in role_sections(role, write=True, site_id=site_id)
+               for role in roles_on_site(contact, site_id))
+
+
+def is_supervisor(contact, site_id):
+    """Supervisor of this site, or an administrator. Used for actions reserved to the supervisor."""
     return bool(contact["is_admin"]) or "מפקח" in roles_on_site(contact, site_id)
 
 
@@ -1962,8 +1972,8 @@ def admin_queue_resolve(qid):
     return redirect(url_for("admin_queue"))
 
 
-# Statuses that need a target date before a task can be recorded.
-NEEDS_TARGET_STATUSES = ("לביצוע", "לתכנון")
+# No status requires a target date before a task can be recorded (decided 3 Dec 2026).
+NEEDS_TARGET_STATUSES = ()
 
 
 @app.route("/admin/queue/<int:qid>/complete", methods=["GET", "POST"])
@@ -2079,6 +2089,8 @@ def admin_queue_complete(qid):
 def assign_task(task_id):
     """Assign the task to a contact chosen from the site's list (the supervisor's decision)."""
     t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
     cid = request.form.get("contact_id", type=int)
     member = db().execute("SELECT 1 FROM memberships WHERE site_id=? AND contact_id=?",
                           (t["site_id"], cid)).fetchone() if cid else None
@@ -2101,9 +2113,19 @@ def _safe_next(url, fallback):
     return url if url and url.startswith("/") and not url.startswith("//") else fallback
 
 
+def _guard_task(task_id):
+    """The task's row, for a change only a task manager may make (404 if missing, 403 otherwise)."""
+    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
+    return t
+
+
 @app.route("/tasks/<int:task_id>/print-flag", methods=["POST"])
 def task_print_flag(task_id):
     t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
     db().execute("UPDATE tasks SET print_flag=CASE WHEN print_flag=1 THEN 0 ELSE 1 END WHERE id=?", (task_id,))
     db().commit()
     return redirect(_safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])))
@@ -2138,6 +2160,21 @@ def task_cancel(task_id):
     if t["status"] != "בוטלה":
         db().execute("UPDATE tasks SET status='בוטלה' WHERE id=?", (task_id,))
         log_task_status(task_id, "בוטלה", "בוטלה מרשימת המשימות")
+        db().commit()
+    return redirect(_safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])))
+
+
+@app.route("/tasks/<int:task_id>/release", methods=["POST"])
+def task_release(task_id):
+    """Release a sub-task from its head task. Only the site supervisor (or an admin) may do it.
+    The task keeps its own text, status and person, and becomes a task of its own. parent_manual=1
+    keeps the automatic grouping from linking it again."""
+    t = db().execute("SELECT site_id, parent_task_id, status FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_supervisor(current_contact(), t["site_id"]):
+        abort(403)
+    if t["parent_task_id"]:
+        db().execute("UPDATE tasks SET parent_task_id=NULL, parent_manual=1 WHERE id=?", (task_id,))
+        log_task_status(task_id, t["status"], "שוחררה מתת-משימה")
         db().commit()
     return redirect(_safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])))
 
@@ -2313,6 +2350,8 @@ def _task_reply(task_id, redirect_to, message="", hide=False):
 def task_triage(task_id):
     """For a task with no one to assign: 'info' marks it for information only, 'delete' cancels it (status בוטלה)."""
     t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
     action = request.form.get("action")
     if action == "info":
         db().execute("UPDATE tasks SET status='לידיעה' WHERE id=?", (task_id,))
@@ -2537,6 +2576,7 @@ def suggest_assignees(task_id):
 
 @app.route("/tasks/<int:task_id>/assignees/<int:contact_id>/confirm", methods=["POST"])
 def confirm_assignee(task_id, contact_id):
+    _guard_task(task_id)
     db().execute("UPDATE task_assignments SET confirmed=1 WHERE task_id=? AND contact_id=?",
                  (task_id, contact_id))
     # the first confirmed person on a task becomes its responsible party
@@ -2553,7 +2593,7 @@ def confirm_assignee(task_id, contact_id):
 @app.route("/tasks/<int:task_id>/assignees/<int:contact_id>/responsible", methods=["POST"])
 def set_responsible(task_id, contact_id):
     """Make one confirmed person the responsible party; everyone else on the task is view-only."""
-    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    t = _guard_task(task_id)
     confirmed = db().execute(
         "SELECT 1 FROM task_assignments WHERE task_id=? AND contact_id=? AND confirmed=1",
         (task_id, contact_id)).fetchone()
@@ -2577,7 +2617,7 @@ def task_has_contractor_responsible(task_id):
 @app.route("/tasks/<int:task_id>/assignees/<int:contact_id>/responsible/add", methods=["POST"])
 def add_responsible(task_id, contact_id):
     """With a main contractor responsible, everyone listed as responsible gets the reminder."""
-    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    t = _guard_task(task_id)
     row = db().execute("SELECT confirmed, is_cc FROM task_assignments WHERE task_id=? AND contact_id=?",
                        (task_id, contact_id)).fetchone() or abort(404)
     if not row["confirmed"] or row["is_cc"] or not task_has_contractor_responsible(task_id):
@@ -2591,7 +2631,7 @@ def add_responsible(task_id, contact_id):
 @app.route("/tasks/<int:task_id>/assignees/<int:contact_id>/cc", methods=["POST"])
 def toggle_cc(task_id, contact_id):
     """Mark a confirmed person on a task as copied (מכותב): kept for reports, never sent a reminder."""
-    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    t = _guard_task(task_id)
     row = db().execute("SELECT is_cc, is_responsible FROM task_assignments WHERE task_id=? AND contact_id=?",
                        (task_id, contact_id)).fetchone() or abort(404)
     if row["is_responsible"]:
@@ -2853,6 +2893,7 @@ def site_search(site_id, embed=False):
                 "link": url_for("site_search", site_id=s["id"], kind="משימות", q=t["public_no"] or ""),
                 "id": t["id"],
                 "dash": t["dash_flag"] or 0,
+                "parent": t["parent_task_id"],
             })
         task_groups.sort(key=lambda g: (g["last"] or dt.date.min, g["no"]), reverse=True)
         # Open tasks first, then the gray (info/cancelled), then done; newest first inside each block (stable sort).
@@ -2981,7 +3022,9 @@ def site_search(site_id, embed=False):
 {% if g.history|length > 1 %}<details style="margin-top:6px"><summary style="cursor:pointer;color:#5B2C91">עוד {{ g.history|length - 1 }} פרוטוקולים</summary>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
 {% for e in g.history[1:] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table></details>{% endif %}
-<p><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a>{% if can_manage %} · <a href="{{ url_for('task_edit', task_id=g.id, next=request.full_path) }}">עריכה</a>{% endif %}</p>
+<p><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a>{% if can_manage %} · <a href="{{ url_for('task_edit', task_id=g.id, next=request.full_path) }}">עריכה</a>
+ · <form method="post" action="{{ url_for('task_cancel', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button onclick="return confirm('למחוק את המשימה מהרשימה? אפשר לשחזר מהמסד.')" style="background:none;border:none;color:#B00020;cursor:pointer;padding:0;font:inherit">מחק</button></form>
+{% if g.parent and is_supervisor %} · <form method="post" action="{{ url_for('task_release', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#5B2C91;cursor:pointer;padding:0;font:inherit">שחרר מהמשימה הראשית</button></form>{% endif %}{% endif %}</p>
 {% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=g.id) }}" style="margin:0 0 8px"><input type="hidden" name="next" value="{{ request.full_path }}"><label><input type="checkbox" {% if g.dash %}checked{% endif %} onchange="this.form.submit()"> הצג בלוח הבקרה (דחוף)</label></form>{% endif %}
 </div>
 <hr style="border:0;border-top:4px solid #E2E8F0;margin:22px 0">
@@ -3029,7 +3072,8 @@ def site_search(site_id, embed=False):
 {% endif %}
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
 """
-    ctx = dict(embed=embed, can_manage=is_task_manager(current_contact(), site_id), q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
+    ctx = dict(embed=embed, can_manage=is_task_manager(current_contact(), site_id),
+               is_supervisor=is_supervisor(current_contact(), site_id), q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
         loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, most_repeated=most_repeated, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
@@ -3166,6 +3210,8 @@ def task_closure(task_id, action):
     if action not in ("approve", "keep"):
         abort(400)
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
     if db().execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (task_id,)).fetchone():
         db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         if action == "approve":
@@ -3190,7 +3236,7 @@ def task_comment_add(task_id):
 
 @app.route("/tasks/<int:task_id>/docs", methods=["POST"])
 def task_doc_add(task_id):
-    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    t = _guard_task(task_id)
     name = (request.form.get("name") or "").strip()
     if name:
         db().execute("INSERT INTO task_docs(task_id, name, created_at) VALUES (?,?,?)",
