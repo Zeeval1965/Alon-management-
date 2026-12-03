@@ -2349,22 +2349,44 @@ def meetings_index(site_id):
 """, rows=rows, q=q)
 
 
-@app.route("/gmail-check")
-def gmail_check():
-    """Dry run (admin only): reads recent mail, shows which site each subject belongs to. Writes nothing."""
+def _gmail_check_page(title, note, scan):
+    """Shared page for the dry run: lists the mail rows that scan() returns. Writes nothing."""
     import gmail_reader  # imported here so the app still starts if Gmail is not configured
     try:
-        rows = gmail_reader.scan_for_sites()
+        rows = scan(gmail_reader)
     except Exception as exc:  # show the failure plainly instead of a server error page
-        return page("בדיקת Gmail", "<p>הבדיקה נכשלה: {{ err }}</p>", err=str(exc)), 500
-    return page("בדיקת Gmail (ללא שינוי)", """
-<p class="note">הודעות מ-14 הימים האחרונים, והאתר שאליו כל כותרת משויכת. לא נקלט דבר.</p>
+        return page(title, "<p>הבדיקה נכשלה: {{ err }}</p>", err=str(exc))
+    return page(title, """
+<p class="note">""" + note + """</p>
 <table><tr><th>תאריך</th><th>כותרת</th><th>שויך לאתר</th><th>נמענים</th><th>קבצים מצורפים</th></tr>
 {% for r in rows %}<tr><td>{{ r['date'] }}</td><td>{{ r['subject'] }}</td>
 <td>{{ r['site'] or 'לא שויך' }}</td><td>{{ r['to'] }}{% if r['cc'] %} | עותק: {{ r['cc'] }}{% endif %}</td>
 <td>{{ r['attachments']|map(attribute='name')|join(', ') }}</td></tr>
 {% else %}<tr><td colspan="5">לא נמצאו הודעות</td></tr>{% endfor %}</table>
 """, rows=rows)
+
+
+@app.route("/gmail-check")
+def gmail_check():
+    """Dry run (admin only), general view: all recent mail and the site each subject belongs to. Writes nothing."""
+    me = current_contact()
+    if not me or not me["is_admin"]:
+        abort(403)
+    return _gmail_check_page("בדיקת Gmail (ללא שינוי)",
+                             "הודעות מ-14 הימים האחרונים, והאתר שאליו כל כותרת משויכת. לא נקלט דבר.",
+                             lambda gr: gr.scan_for_sites())
+
+
+@app.route("/sites/<int:site_id>/gmail-check")
+def site_gmail_check(site_id):
+    """Dry run (admin only), one site: only the recent mail whose subject routes to this site. Writes nothing."""
+    me = current_contact()
+    if not me or not me["is_admin"]:
+        abort(403)
+    s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    return _gmail_check_page("בדיקת Gmail - " + s["name"],
+                             "הודעות מ-14 הימים האחרונים ששויכו לאתר הזה. לא נקלט דבר.",
+                             lambda gr: [r for r in gr.scan_for_sites() if r["site"] == s["name"]])
 
 
 @app.route("/sites/<int:site_id>/print")
@@ -3734,6 +3756,7 @@ SIDE_SITE_ITEMS = [
 ADMIN_SITE_TOOLS = [
     ("בדיקת כללי משימות", "task_hygiene_view"),
     ("בדיקת המשכיות", "continuity_view"),
+    ("בדיקת Gmail של האתר", "site_gmail_check"),
 ]
 
 
