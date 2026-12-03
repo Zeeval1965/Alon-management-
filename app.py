@@ -352,7 +352,12 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
                  "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
-                 "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)"):
+                 "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
+                 # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
+                 "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
+                 "CREATE INDEX IF NOT EXISTS ix_task_occ_task ON task_occurrences(task_id)",
+                 "CREATE INDEX IF NOT EXISTS ix_admin_queue_site_status ON admin_queue(site_id, status)",
+                 "CREATE INDEX IF NOT EXISTS ix_meetings_site_status ON meetings(site_id, status)"):
         try:
             c.execute(stmt)
         except sqlite3.OperationalError:
