@@ -66,6 +66,21 @@ class SubitemLinkTests(AppTestCase):
             self.assertEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (b,)).fetchone()[0], "בוצע")
             self.assertEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (a,)).fetchone()[0], "בטיפול")
 
+    def test_manual_link_is_never_overwritten_by_automatic_grouping(self):
+        with A.app.app_context():
+            d = A.db()
+            a = self._task(d, "SM1", "מיזוג אוויר", "בטיפול", "גיא פז", "9.1")
+            b = self._task(d, "SM2", "מיזוג אוויר", "פתוחה", "דני שביט", "9.2")
+            c = self._task(d, "SM3", "מיזוג אוויר", "פתוחה", "יוסי", "9.3")
+            # a human chose c as the head of b, which automatic grouping would not pick (a is the earliest)
+            d.execute("UPDATE tasks SET parent_task_id=?, parent_manual=1 WHERE id=?", (c, b))
+            d.commit()
+            A.link_protocol_subitems(1)
+            row_b = d.execute("SELECT parent_task_id FROM tasks WHERE id=?", (b,)).fetchone()
+            row_c = d.execute("SELECT parent_task_id FROM tasks WHERE id=?", (c,)).fetchone()
+        self.assertEqual(row_b[0], c)   # manual choice kept
+        self.assertEqual(row_c[0], a)   # automatic grouping still links the rest
+
     def test_main_item_is_not_merged_with_its_sub_items_when_topic_differs(self):
         with A.app.app_context():
             d = A.db()

@@ -350,6 +350,7 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN merged_into INTEGER",
                  "ALTER TABLE tasks ADD COLUMN parent_task_id INTEGER",
                  "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
+                 "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)"):
         try:
@@ -1202,8 +1203,9 @@ def link_protocol_subitems(site_id):
     point to the head through parent_task_id. Nothing is cancelled and no history moves.
     Returns how many tasks were linked to a head."""
     d = db()
+    # Tasks linked by hand (parent_manual=1) are never regrouped, so a manual choice is never overwritten.
     tasks = d.execute("SELECT id, topic FROM tasks WHERE site_id=? AND COALESCE(status,'') != 'בוטלה' "
-                      "AND merged_into IS NULL ORDER BY id", (site_id,)).fetchall()
+                      "AND merged_into IS NULL AND COALESCE(parent_manual,0)=0 ORDER BY id", (site_id,)).fetchall()
     latest = {}
     for tid, number in d.execute("SELECT o.task_id, o.number FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
                                  "WHERE t.site_id=? ORDER BY o.id DESC", (site_id,)).fetchall():
@@ -2019,10 +2021,11 @@ def admin_queue_complete(qid):
             follow_up = None if target_iso else (dt.date.today() + dt.timedelta(days=30)).isoformat()
             cur = db().execute(
                 """INSERT INTO tasks(site_id, public_no, topic_no, topic, text, assignee_text, status,
-                       target_text, target_date, parent_task_id, last_meeting_id, created_at, follow_up_date)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       target_text, target_date, parent_task_id, last_meeting_id, created_at, follow_up_date, parent_manual)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (q["site_id"], public, row.get("number"), topic, text, raw, status, target_text,
-                 target_iso or None, parent_id or None, q["meeting_id"], dt.date.today().isoformat(), follow_up))
+                 target_iso or None, parent_id or None, q["meeting_id"], dt.date.today().isoformat(), follow_up,
+                 1 if parent_id else 0))
             new_id = cur.lastrowid
             name = next(f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() for c in contacts if c["id"] == contact_id)
             db().execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?,?,?,1)",
