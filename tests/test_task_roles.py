@@ -63,5 +63,19 @@ class TaskRoleTests(AppTestCase):
         with A.app.app_context():
             self.assertEqual(A.db().execute("SELECT print_flag FROM tasks WHERE id=?", (tid,)).fetchone()[0] or 0, 0)
 
+    def test_task_desk_lists_open_tasks_and_shows_actions_only_to_editors(self):
+        tid = self._task(code="DK1")
+        with A.app.app_context():
+            A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at) "
+                           "VALUES (1, 'DK2', 'נושא סגור', 'סגורה', 'בוצע', '2026-11-01')")
+            A.db().commit()
+        owner_html = self.login("owner@test").get("/sites/1/task-desk").get_data(as_text=True)
+        self.assertIn("טקסט", owner_html)
+        self.assertNotIn(f"/tasks/{tid}/status", owner_html)
+        self.assertNotIn("סגורה", owner_html)  # completed tasks are not on the desk
+        sup_html = self.login("sup@test").get("/sites/1/task-desk").get_data(as_text=True)
+        self.assertIn(f"/tasks/{tid}/status", sup_html)
+        self.assertIn(f"/tasks/{tid}/cancel", sup_html)
+
     def test_status_of_the_rule_no_target_date_needed(self):
         self.assertEqual(A.NEEDS_TARGET_STATUSES, ())
