@@ -28,6 +28,14 @@ class PeriodicAutoMergeTests(AppTestCase):
             c = self.login("admin@test")
             self.assertEqual(c.get("/tasks/auto-merge/wrong").status_code, 404)
 
+    def test_scheduler_without_login_gets_a_result_not_a_redirect(self):
+        first, latest = self._seed()
+        with mock.patch.dict(os.environ, {"TASK_AUTOMERGE_TOKEN": "secret-x"}):
+            r = self.client.get("/tasks/auto-merge/secret-x")  # no login, as the external scheduler calls it
+        self.assertEqual(r.status_code, 200)
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (first,)).fetchone()[0], "בוטלה")
+
     def test_run_merges_and_keeps_latest(self):
         first, latest = self._seed()
         with mock.patch.dict(os.environ, {"TASK_AUTOMERGE_TOKEN": "secret-x"}):
