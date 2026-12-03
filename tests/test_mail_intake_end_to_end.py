@@ -98,10 +98,11 @@ class MailIntakeEndToEndTests(AppTestCase):
         self.assertEqual(rows[0]["reason"], "סוג הסיכום לא מזוהה לפי הנושא")
         self.assertEqual(rows[0]["site_id"], 1)
 
-    def test_mail_without_pdf_creates_nothing(self):
+    def test_mail_without_pdf_creates_no_draft_but_is_kept_for_review(self):
         result = self._run([_mail("<e1@t>", "supervisor@test", "הלל הזקן - סיכום פגישה שבועית", pdf=False)])
-        self.assertEqual(result["items"][0]["status"], "אין קובץ PDF מצורף")
+        self.assertEqual(result["items"][0]["status"], "מייל בלי קובץ PDF מצורף: נשמר לבדיקה")
         self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM meetings WHERE site_id=1")[0]["n"], 0)
+        self.assertEqual(len(self._rows("SELECT id FROM mail_review")), 1)
 
     def test_the_same_mail_is_never_processed_twice(self):
         msg = _mail("<d1@t>", "supervisor@test", "הלל הזקן - סיכום פגישה שבועית")

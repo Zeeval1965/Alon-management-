@@ -2349,6 +2349,12 @@ def meetings_index(site_id):
 """, rows=rows, q=q)
 
 
+def _site_phrases():
+    """Site name -> mail keyword, from the database. The same keyword decides the site in mail intake."""
+    return {r["name"]: r["mail_keyword"] for r in db().execute(
+        "SELECT name, mail_keyword FROM sites WHERE IFNULL(mail_keyword,'') != ''").fetchall()}
+
+
 def _gmail_check_page(title, note, scan):
     """Shared page for the dry run: lists the mail rows that scan() returns. Writes nothing."""
     import gmail_reader  # imported here so the app still starts if Gmail is not configured
@@ -2374,7 +2380,7 @@ def gmail_check():
         abort(403)
     return _gmail_check_page("בדיקת Gmail (ללא שינוי)",
                              "הודעות מ-14 הימים האחרונים, והאתר שאליו כל כותרת משויכת. לא נקלט דבר.",
-                             lambda gr: gr.scan_for_sites())
+                             lambda gr: gr.scan_for_sites(_site_phrases()))
 
 
 @app.route("/sites/<int:site_id>/gmail-check")
@@ -2386,7 +2392,7 @@ def site_gmail_check(site_id):
     s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     return _gmail_check_page("בדיקת Gmail - " + s["name"],
                              "הודעות מ-14 הימים האחרונים ששויכו לאתר הזה. לא נקלט דבר.",
-                             lambda gr: [r for r in gr.scan_for_sites() if r["site"] == s["name"]])
+                             lambda gr: [r for r in gr.scan_for_sites(_site_phrases()) if r["site"] == s["name"]])
 
 
 @app.route("/sites/<int:site_id>/print")
@@ -5120,14 +5126,18 @@ def mail_poll_once():
             site_id = None
             ids = []
             kind = _kind_from_subject(subject)
-            site = next((x for x in sites if x["mail_keyword"] in subject), None)
+            # One rule for every intake path: the site's mail keyword, found inside the subject. Spaces are
+            # collapsed on both sides. Two sites matching at once is never guessed: the mail goes to review.
+            norm_subject = " ".join(subject.split())
+            matches = [x for x in sites if " ".join(x["mail_keyword"].split()) in norm_subject]
+            site = matches[0] if len(matches) == 1 else None
             if sender not in senders:
                 reason = "שולח לא מאושר"
                 for fn, data in pdfs:
                     _save_review(meta, None, kind, reason, fn, data, recipients)
                 status = f"{reason}: נשמרו {len(pdfs)} קבצים לבדיקה" if pdfs else reason
             elif site is None:
-                reason = "לא זוהה אתר לפי הנושא"
+                reason = "יותר מאתר אחד מתאים לנושא" if len(matches) > 1 else "לא זוהה אתר לפי הנושא"
                 for fn, data in pdfs:
                     _save_review(meta, None, kind, reason, fn, data, recipients)
                 status = f"{reason}: נשמרו {len(pdfs)} קבצים לבדיקה" if pdfs else reason
@@ -5138,8 +5148,11 @@ def mail_poll_once():
                     _save_review(meta, site_id, None, reason, fn, data, recipients)
                 status = f"{reason}: נשמרו {len(pdfs)} קבצים לבדיקה" if pdfs else reason
             elif not pdfs:
+                # A mail from a known site without a PDF is kept for the admin, not only logged.
                 site_id = site["id"]
-                status = "אין קובץ PDF מצורף"
+                reason = "מייל בלי קובץ PDF מצורף"
+                _save_review(meta, site_id, kind, reason, "", b"", recipients)
+                status = reason + ": נשמר לבדיקה"
             else:
                 site_id = site["id"]
                 for fn, data in pdfs:
@@ -5877,36 +5890,22 @@ def date_from_filename(name):
 def meeting_upload(site_id):
     if request.method == "POST":
         kind = request.form.get("kind", "ביצוע")
+        if kind == "שבועית":  # a weekly summary is stored as 'ביצוע', the same as the mail path does
+            kind = "ביצוע"
         ids = []
         for f in request.files.getlist("file"):
             if not f or not f.filename:
                 continue
-            tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
-            f.save(tmp.name)
-            rows = extract_rows(tmp.name, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)))
-            # a page with no date of its own takes the date written in the file name
-            named = date_from_filename(f.filename)
-            for r in rows:
-                if not r.get("meeting_date") and named:
-                    r["meeting_date"] = dt.date.fromisoformat(named).strftime("%d.%m.%y")
-            with open(tmp.name, "rb") as fh:
-                original = fh.read()
-            for day, group in split_rows_by_date(rows):
-                cur = db().execute(
-                    "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (?,?,?,?,?)",
-                    (site_id, kind, f.filename, json.dumps(group, ensure_ascii=False), day))
-                keep_original_pdf(site_id, cur.lastrowid, original)
-                ids.append(cur.lastrowid)
+            # Same rules as a mail attachment: the date check, and a date already taken goes to review.
+            ids += _ingest_pdf(site_id, f.read(), f.filename, kind=kind, recipients="", meta=None, mode="review")
         db().commit()
-        if not ids:
-            return redirect(url_for("meeting_upload", site_id=site_id))
         if len(ids) == 1:
             return redirect(url_for("meeting_review", meeting_id=ids[0]))
-        # several protocols: they wait as drafts in the protocol repository, filed by date
+        # several protocols, or files sent to review: they are listed in the protocol repository
         return redirect(url_for("site_protocols", site_id=site_id))
     return page("העלאת פרוטוקולים", STEPPER_TPL + """
 <form method="post" enctype="multipart/form-data">
-<p>סוג פגישה <select name="kind"><option>ביצוע</option><option>שבועית</option><option>סופרפוזיציה</option><option>תכנון להיתר</option></select></p>
+<p>סוג פגישה <select name="kind"><option>ביצוע</option><option>שבועית</option><option>סופרפוזיציה</option><option>תכנון להיתר</option><option>שימור</option></select></p>
 <p>אפשר לבחור כמה קבצים בבת אחת. תאריך הפרוטוקול נקבע לפי התאריך שבקובץ, ואם אין כזה - לפי התאריך שבשם הקובץ.</p>
 <input type="file" name="file" accept=".pdf" multiple required> <button>העלאה לבדיקה</button></form>""", url_for=url_for, active=1, step_names=PROTOCOL_STEPS)
 

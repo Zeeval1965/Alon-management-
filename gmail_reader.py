@@ -92,12 +92,13 @@ def recipients_of(info):
     return "; ".join(parts)
 
 
-def scan_for_sites(max_results=50):
-    """Dry run: list recent messages, route each subject to a site. Writes nothing."""
+def scan_for_sites(phrases, max_results=50):
+    """Dry run: list recent messages, route each subject to a site by the given phrases
+    (the app passes each site's mail keyword from the database). Writes nothing."""
     token = access_token()
     rows = []
     for mid in list_recent_messages(token, max_results=max_results):
         info = message_summary(token, mid)
-        info["site"] = route_subject(info["subject"])
+        info["site"] = route_subject(info["subject"], phrases)
         rows.append(info)
     return rows
