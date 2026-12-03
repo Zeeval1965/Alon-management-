@@ -30,12 +30,13 @@ class SubitemLinkTests(AppTestCase):
             linked = A.link_protocol_subitems(1)
             rows = {r["id"]: r for r in d.execute("SELECT * FROM tasks WHERE id IN (?,?,?)", (a, b, c)).fetchall()}
         self.assertEqual(linked, 1)
-        self.assertIsNone(rows[a]["parent_task_id"])
-        self.assertEqual(rows[b]["parent_task_id"], a)
+        self.assertEqual(rows[a]["parent_task_id"], b)  # the latest task of the group is the head
+        self.assertIsNone(rows[b]["parent_task_id"])
         self.assertIsNone(rows[c]["parent_task_id"])
+        self.assertEqual(rows[a]["status"], "בטיפול")
+        self.assertEqual(rows[a]["assignee_text"], "גיא פז")
         self.assertEqual(rows[b]["status"], "פתוחה")
         self.assertEqual(rows[b]["assignee_text"], "דני שביט")
-        self.assertEqual(rows[a]["status"], "בטיפול")
 
     def test_dashboard_shows_sub_item_under_head_not_as_its_own_row(self):
         with A.app.app_context():
@@ -72,14 +73,14 @@ class SubitemLinkTests(AppTestCase):
             a = self._task(d, "SM1", "מיזוג אוויר", "בטיפול", "גיא פז", "9.1")
             b = self._task(d, "SM2", "מיזוג אוויר", "פתוחה", "דני שביט", "9.2")
             c = self._task(d, "SM3", "מיזוג אוויר", "פתוחה", "יוסי", "9.3")
-            # a human chose c as the head of b, which automatic grouping would not pick (a is the earliest)
-            d.execute("UPDATE tasks SET parent_task_id=?, parent_manual=1 WHERE id=?", (c, b))
+            # a human chose a as the head of b, which automatic grouping would not pick (c is the latest)
+            d.execute("UPDATE tasks SET parent_task_id=?, parent_manual=1 WHERE id=?", (a, b))
             d.commit()
             A.link_protocol_subitems(1)
+            row_a = d.execute("SELECT parent_task_id FROM tasks WHERE id=?", (a,)).fetchone()
             row_b = d.execute("SELECT parent_task_id FROM tasks WHERE id=?", (b,)).fetchone()
-            row_c = d.execute("SELECT parent_task_id FROM tasks WHERE id=?", (c,)).fetchone()
-        self.assertEqual(row_b[0], c)   # manual choice kept
-        self.assertEqual(row_c[0], a)   # automatic grouping still links the rest
+        self.assertEqual(row_b[0], a)   # manual choice kept
+        self.assertEqual(row_a[0], c)   # automatic grouping links the rest to the latest task
 
     def test_main_item_is_not_merged_with_its_sub_items_when_topic_differs(self):
         with A.app.app_context():

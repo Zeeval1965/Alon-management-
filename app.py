@@ -1255,7 +1255,7 @@ def link_protocol_subitems(site_id):
     for ids in groups.values():
         if len(ids) < 2:
             continue
-        head = min(ids)
+        head = max(ids)  # sub-items hang under the latest task of their group
         for tid in ids:
             if tid != head:
                 cur = d.execute("UPDATE tasks SET parent_task_id=? WHERE id=? AND COALESCE(parent_task_id,-1) != ?",
@@ -1265,12 +1265,11 @@ def link_protocol_subitems(site_id):
     return linked
 
 
-@app.route("/sites/<int:site_id>/task-hygiene/auto-merge", methods=["POST"])
-def task_hygiene_auto_merge(site_id):
+def _auto_merge_site(site_id):
     """Merge every proposed group that passes all rules: one topic (not empty, not tenant-change),
     a responsible person, one negation state and the similarity threshold. Other groups are skipped.
-    The first task of each group stays; the others are set to בוטלה, their history moves, and every step is logged."""
-    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    The latest task of each group stays; the others are set to בוטלה, their history moves to it, and every step is logged.
+    Returns (merged groups, cancelled tasks, skipped groups)."""
     tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND COALESCE(status,'') != 'בוטלה'", (site_id,)).fetchall()
     records = [{"id": t["id"], "status": t["status"] or "", "topic": t["topic"] or "", "text": t["text"] or "",
                 "responsible": t["assignee_text"] or "", "target": t["target_text"] or "", "buildings": [],
@@ -1293,7 +1292,7 @@ def task_hygiene_auto_merge(site_id):
         if not passes:
             skipped += 1
             continue
-        head = min(g)
+        head = max(g)  # the latest task stays and shows the latest status; earlier history moves to it
         for m_id in (i for i in g if i != head):
             db().execute("UPDATE task_occurrences SET task_id=? WHERE task_id=?", (head, m_id))
             db().execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head, m_id))
@@ -1302,11 +1301,34 @@ def task_hygiene_auto_merge(site_id):
         merged_groups += 1
         merged_tasks += len(g) - 1
     db().commit()
+    return merged_groups, merged_tasks, skipped
+
+
+@app.route("/sites/<int:site_id>/task-hygiene/auto-merge", methods=["POST"])
+def task_hygiene_auto_merge(site_id):
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    mg, mt, sk = _auto_merge_site(site_id)
     return page("תוצאת איחוד אוטומטי - " + s["name"], """
-<p>אוחדו {{ mg }} קבוצות ({{ mt }} משימות בוטלו לטובת המשימה הראשונה בכל קבוצה).</p>
+<p>אוחדו {{ mg }} קבוצות ({{ mt }} משימות בוטלו לטובת המשימה האחרונה בכל קבוצה).</p>
 <p>קבוצות שלא עברו את הכללים ונשארו לבדיקה ידנית: {{ sk }}.</p>
 <p><a href="{{ url_for('task_hygiene_view', site_id=s['id']) }}">חזרה לבדיקת הכללים</a></p>
-""", s=s, mg=merged_groups, mt=merged_tasks, sk=skipped)
+""", s=s, mg=mg, mt=mt, sk=sk)
+
+
+@app.route("/tasks/auto-merge/<token>")
+def tasks_auto_merge_all(token):
+    """Periodic run for every site (called by the external scheduler): the same merge rules as the button,
+    then the sub-item links. Only the token holder can run it."""
+    import hmac
+    expected = os.environ.get("TASK_AUTOMERGE_TOKEN", "")
+    if not expected or not hmac.compare_digest(token, expected):
+        abort(404)
+    results = {}
+    for site in db().execute("SELECT id, name FROM sites").fetchall():
+        mg, mt, sk = _auto_merge_site(site["id"])
+        linked = link_protocol_subitems(site["id"])
+        results[site["name"]] = {"groups": mg, "cancelled": mt, "skipped": sk, "subitems_linked": linked}
+    return jsonify(results)
 
 
 @app.route("/sites/<int:site_id>/task-hygiene/review.csv")
