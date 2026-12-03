@@ -20,7 +20,8 @@ import protocol_engine
 import task_hygiene
 import search_engine
 import threads as thread_engine
-from protocol_parser import extract_rows, extract_supervision_items
+from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
+                             extract_supervision_items, fix_visual)
 
 DB_PATH = os.environ.get("APP_DB", os.path.join(os.path.dirname(__file__), "app.db"))
 SCHEMA = """
@@ -4896,6 +4897,17 @@ def admin_overview():
     sites_kw = db().execute("SELECT id, name, IFNULL(mail_keyword,'') AS kw FROM sites ORDER BY id").fetchall()
     pending = db().execute("SELECT r.*, s.name AS site_name FROM mail_review r LEFT JOIN sites s ON s.id=r.site_id "
                            "WHERE r.status='ממתין' ORDER BY r.id DESC").fetchall()
+    # For a table that could not be read: its header cells, so the admin can map each column by hand.
+    headers = {}
+    for r in pending:
+        if r["reason"].startswith("תבנית טבלה לא מזוהה") and r["file_path"] and os.path.exists(r["file_path"]):
+            try:
+                _rows, unknown = extract_rows_checked(r["file_path"])
+            except Exception:  # an unreadable stored file must not break the whole admin page
+                unknown = []
+            if unknown:
+                headers[r["id"]] = [fix_visual(c or "") for c in unknown[0]]
+    field_labels = [(f, COLUMN_FIELD_LABELS[f]) for f in ("target", "update", "assignee", "task", "topic", "number")]
     return page("ניהול כללי", """
 <p><a href="{{ url_for('sites') }}">כל האתרים</a></p>
 <p><a href="{{ url_for('site_new') }}">+ אתר חדש</a> · <a href="{{ url_for('sites') }}">חזרה לרשימת האתרים</a></p>
@@ -4925,6 +4937,9 @@ def admin_overview():
 <div><b>{{ r['filename'] }}</b> · {{ r['subject'] or '' }} · {{ r['sender'] or '' }}</div>
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }} · {{ r['site_name'] or 'אתר לא ידוע' }} · {{ r['kind'] or 'סוג לא ידוע' }}</div>
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}">
+{% if r['id'] in headers %}<div class="note">הטבלה בקובץ לא זוהתה. בחר לכל עמודה מה היא מכילה (העמודות לפי הסדר בקובץ):</div>
+{% for h in headers[r['id']] %}<span style="margin-left:8px">עמודה {{ loop.index }} ({{ h[:24] }}): <select name="col_{{ loop.index0 }}"><option value="">להתעלם</option>{% for f, lbl in field_labels %}<option value="{{ f }}">{{ lbl }}</option>{% endfor %}</select></span>
+{% endfor %}<br>{% endif %}
 אתר: <select name="site_id" required><option value="" {% if not r['site_id'] %}selected{% endif %}>בחר אתר</option>{% for s in sites_kw %}<option value="{{ s['id'] }}" {% if s['id']==r['site_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select>
 סוג: <select name="kind"><option {% if r['kind']=='ביצוע' %}selected{% endif %}>ביצוע</option><option {% if r['kind']=='שימור' %}selected{% endif %}>שימור</option></select>
 תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">
@@ -4936,7 +4951,8 @@ def admin_overview():
 {% else %}<p class="note">אין פריטים הממתינים לבדיקה.</p>{% endfor %}
 <h4>מיילים אחרונים</h4>
 <table class="cards"><tr><th>התקבל</th><th>שולח</th><th>נושא</th><th>סטטוס</th></tr>{% for m in mail_inbox %}<tr><td data-label="התקבל">{{ m['received'] }}</td><td data-label="שולח">{{ m['sender'] }}</td><td data-label="נושא">{{ m['subject'] }}</td><td data-label="סטטוס">{{ m['status'] }}</td></tr>{% else %}<tr><td colspan="4">אין עדיין</td></tr>{% endfor %}</table>
-""", rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending, url_for=url_for)
+""", rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
+        headers=headers, field_labels=field_labels, url_for=url_for)
 
 
 def _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients=""):
@@ -4972,7 +4988,7 @@ def _normalize_day(text):
 
 
 def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", meta=None, mode="review",
-                fallback_date=None):
+                fallback_date=None, layout=None):
     """Same steps as the manual upload: split by date, store one draft per date.
     recipients: the mail's To and Cc as text ('אל: ...; עותק: ...'), empty for manual uploads.
     mode: 'review' (a date already taken goes to the review queue), 'replace' (existing drafts for that
@@ -4982,7 +4998,7 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
     tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
     tmp.write(pdf_bytes)
     tmp.close()
-    rows = extract_rows(tmp.name, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)))
+    rows = extract_rows(tmp.name, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)), layout=layout)
     named = date_from_filename(filename)
     for r in rows:
         if not r.get("meeting_date") and named:
@@ -4990,7 +5006,10 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
         if not r.get("meeting_date") and fallback_date:
             r["meeting_date"] = fallback_date
     if not rows:
-        _save_review(meta, site_id, kind, "לא נמצאו שורות בקובץ", filename, pdf_bytes, recipients)
+        # A table whose columns could not be read is not silently empty: the admin maps its columns in review.
+        _rows, unknown = extract_rows_checked(tmp.name, layout=layout)
+        reason = "תבנית טבלה לא מזוהה: יש למפות את העמודות" if unknown else "לא נמצאו שורות בקובץ"
+        _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients)
         return []
     if any(not r.get("meeting_date") for r in rows):
         _save_review(meta, site_id, kind, "לא נמצא תאריך פגישה בקובץ או בשם הקובץ", filename, pdf_bytes, recipients)
@@ -5612,8 +5631,12 @@ def mail_review_ingest(review_id):
     fallback = _normalize_day(request.form.get("date", ""))
     if request.form.get("date", "").strip() and not fallback:
         abort(400)
+    # The admin's column mapping, when the table could not be read: one field per column, left to right.
+    layout = [request.form.get(f"col_{i}", "") for i in range(12) if f"col_{i}" in request.form]
+    if any(f and f not in COLUMN_FIELDS for f in layout):
+        abort(400)
     ids = _ingest_pdf(site_id, data, r["filename"], kind=kind, recipients=r["recipients"] or "",
-                      meta=meta, mode=mode, fallback_date=fallback)
+                      meta=meta, mode=mode, fallback_date=fallback, layout=layout or None)
     db().execute("UPDATE mail_review SET status=?, site_id=?, kind=? WHERE id=?",
                  ("טופל" if ids else "לא נקלט", site_id, kind, review_id))
     _log_intake(site_id, "הקלטה מתור הבדיקה",

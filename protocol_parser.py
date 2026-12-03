@@ -108,10 +108,46 @@ def _save_crop(page, box, image_dir):
     return name
 
 
-def extract_rows(pdf_path, image_dir=None):
+# Column labels as they appear in a table header, and the field each one fills.
+_COLUMN_LABELS = [("יעד", "target"), ("עדכון", "update"), ("לטיפול", "assignee"),
+                  ("משימה", "task"), ("נושא", "topic"), ("#", "number")]
+# The fields a column can be mapped to by hand (the admin's choice, or an empty value to ignore the column).
+COLUMN_FIELDS = {"target", "update", "assignee", "task", "topic", "number"}
+COLUMN_FIELD_LABELS = {"target": "יעד", "update": "עדכון", "assignee": "לטיפול", "task": "משימה",
+                       "topic": "נושא", "number": "#"}
+# Used only when a table has no header row: the order of the known layouts, by number of columns.
+_LAYOUT_BY_WIDTH = {
+    6: ["target", "update", "assignee", "task", "topic", "number"],
+    5: ["target", "assignee", "task", "topic", "number"],
+}
+
+
+def _column_map(header):
+    """Field -> column index, read from the header labels, so a layout change is read by name."""
+    found = {}
+    for idx, cell in enumerate(header):
+        label = " ".join(fix_visual(cell or "").split())
+        for text, field in _COLUMN_LABELS:
+            if label == text or (text != "#" and label.startswith(text)):
+                found.setdefault(field, idx)
+                break
+    return found if "number" in found and "task" in found else None
+
+
+def extract_rows(pdf_path, image_dir=None, layout=None):
     """Return list of dicts: number, topic, task, assignee, update, target, meeting_date.
-    With image_dir, each row also gets 'images': file names of the pictures placed in its area."""
+    With image_dir, each row also gets 'images': file names of the pictures placed in its area.
+    layout: the field of each column, left to right, when the admin has mapped the columns by hand."""
+    return extract_rows_checked(pdf_path, image_dir, layout)[0]
+
+
+def extract_rows_checked(pdf_path, image_dir=None, layout=None):
+    """Like extract_rows, and also returns the header cells of every table it could not read, so the
+    admin can map its columns by hand. Nothing is skipped without being reported."""
     rows = []
+    unknown = []  # header cells of tables with no readable column layout
+    manual = {field: idx for idx, field in enumerate(layout) if field} if layout else None
+    colmap = None  # field -> column index, from the last header row seen (it can be on an earlier page)
     pictures = []  # (row index, file name, page number)
     with pdfplumber.open(pdf_path) as pdf:
         current_date = None
@@ -121,11 +157,33 @@ def extract_rows(pdf_path, image_dir=None):
             for table in page.find_tables():
                 data = table.extract() or []
                 for i, cells in enumerate(data):
-                    if not cells or _is_header(cells):
+                    if not cells:
                         continue
-                    if len(cells) < 6:
+                    if _is_header(cells):
+                        found = _column_map(cells)
+                        if found:
+                            colmap = found
+                        elif colmap is None and cells not in unknown:
+                            unknown.append(cells)
                         continue
-                    target, update, assignee, task, topic, number = [fix_visual(c) for c in cells[:6]]
+                    if manual is not None and len(cells) == len(layout):
+                        use = manual  # the admin's mapping wins for tables of that width
+                    elif colmap is not None and max(colmap.values()) < len(cells):
+                        use = colmap
+                    elif _LAYOUT_BY_WIDTH.get(len(cells)):
+                        use = {f: idx for idx, f in enumerate(_LAYOUT_BY_WIDTH[len(cells)])}
+                    else:
+                        if cells not in unknown:
+                            unknown.append(cells)
+                        continue
+
+                    def cell(name, cells=cells, use=use):
+                        idx = use.get(name)
+                        return fix_visual(cells[idx]) if idx is not None and idx < len(cells) else ""
+
+                    target, update, assignee, task, topic, number = (
+                        cell("target"), cell("update"), cell("assignee"),
+                        cell("task"), cell("topic"), cell("number"))
                     if not task and re.match(r"^\d+(\.\d+)?$", number or ""):
                         continue  # sub-heading row without wording (e.g. a topic label)
                     if not re.match(r"^\d+(\.\d+)?$", number or ""):
@@ -164,7 +222,7 @@ def extract_rows(pdf_path, image_dir=None):
                 rows[idx]["images"].append(name)
     for r in rows:
         r.setdefault("images", [])
-    return rows
+    return rows, unknown
 
 
 if __name__ == "__main__":
