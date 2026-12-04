@@ -6335,18 +6335,73 @@ def site_images(site_id):
            LEFT JOIN task_images i ON i.meeting_id = m.id
            WHERE m.site_id=? AND m.status='published' GROUP BY m.id ORDER BY m.meeting_date DESC, m.id DESC LIMIT 12""",
         (site_id,)).fetchall()
+    groups = []  # [(meeting_id, date, [rows])], newest protocol first
+    for r in shown:
+        if not groups or groups[-1][0] != r["meeting_id"]:
+            groups.append((r["meeting_id"], r["meeting_date"], []))
+        groups[-1][2].append(r)
     return page("תמונות מהפרוטוקולים - " + s["name"], """
+<style>
+.gal-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 14px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--gray-line);border-radius:18px;
+  background:#fff;color:#222;text-decoration:none;font-size:15px}
+.chip b{background:var(--gray-light);border-radius:10px;padding:0 7px;font-size:13px}
+.chip.on{background:var(--red);border-color:var(--red);color:#fff}.chip.on b{background:#fff;color:var(--red)}
+.chip.empty{color:#999;border-style:dashed}
+.gal-group h3{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--gray-line);padding-bottom:4px}
+.gal-group h3 a{font-size:14px;font-weight:normal}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin:8px 0 22px}
+.gal figure{margin:0;border:1px solid var(--gray-line);border-radius:8px;overflow:hidden;background:#fff;display:flex;flex-direction:column}
+.gal button.pic{all:unset;cursor:zoom-in;display:block;background:#f7f7f7}
+.gal button.pic:focus-visible{outline:3px solid var(--red)}
+.gal img{width:100%;height:180px;object-fit:contain;display:block}
+.gal figcaption{padding:8px 10px;font-size:14px;line-height:1.4}
+.gal .topic{font-weight:bold;color:var(--red)}
+.gal .txt{color:#333;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#viewer{max-width:96vw;max-height:96vh;padding:10px}
+#viewer img{max-width:92vw;max-height:78vh;display:block;margin:0 auto}
+#viewer .vbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px}
+@media (max-width:640px){.gal{grid-template-columns:repeat(2,1fr);gap:8px}.gal img{height:130px}.gal figcaption{font-size:13px}}
+</style>
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
-<p>פרוטוקולים אחרונים:
-{% for m in per_meeting %}{% if not loop.first %} · {% endif %}<a href="{{ url_for('site_images', site_id=s['id'], meeting=m['id']) }}" {% if meeting_f == m['id']|string %}style="font-weight:bold"{% endif %}>{{ m['meeting_date']|ddmmyy }} ({{ m['n'] }})</a>{% endfor %}</p>
-<p>נושאים: <a href="{{ url_for('site_images', site_id=s['id']) }}">הכול</a>
-{% for t in topics %} · <a href="{{ url_for('site_images', site_id=s['id'], topic=t) }}">{{ t }}</a>{% endfor %}</p>
-<div style="display:flex;flex-wrap:wrap;gap:10px">
-{% for r in shown %}<figure style="margin:0;width:200px">
-<a href="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}" target="_blank"><img src="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}" style="width:200px;border:1px solid #ddd"></a>
-<figcaption style="font-size:12px">{{ r['topic'] }} · {{ r['public_no']|pubno }}<br><a href="{{ url_for('meeting_view', meeting_id=r['meeting_id']) }}">פרוטוקול {{ r['meeting_date']|ddmmyy }}</a></figcaption></figure>
-{% else %}<p>אין תמונות{% if topic %} בנושא זה{% endif %}{% if meeting_f %} בפרוטוקול זה{% endif %}.</p>{% endfor %}
-</div>""", s=s, topics=topics, shown=shown, per_meeting=per_meeting, meeting_f=meeting_f)
+<div class="gal-bar"><span>פרוטוקול:</span><div class="chips">
+<a class="chip {% if not meeting_f %}on{% endif %}" href="{{ url_for('site_images', site_id=s['id'], topic=topic or None) }}">כל הפרוטוקולים</a>
+{% for m in per_meeting %}{% if m['n'] or meeting_f == m['id']|string %}<a class="chip {% if meeting_f == m['id']|string %}on{% endif %}"
+ href="{{ url_for('site_images', site_id=s['id'], meeting=m['id'], topic=topic or None) }}">{{ m['meeting_date']|ddmmyy }} <b>{{ m['n'] }}</b></a>{% else %}<span class="chip empty" title="אין תמונות בפרוטוקול זה">{{ m['meeting_date']|ddmmyy }} <b>{{ m['n'] }}</b></span>{% endif %}{% endfor %}
+</div></div>
+<form class="gal-bar" method="get"><label>נושא: <select name="topic" onchange="this.form.submit()">
+<option value="">כל הנושאים</option>{% for t in topics %}<option {% if t == topic %}selected{% endif %}>{{ t }}</option>{% endfor %}
+</select></label>{% if meeting_f %}<input type="hidden" name="meeting" value="{{ meeting_f }}">{% endif %}
+<noscript><button>הצג</button></noscript>
+<span class="note">{{ shown|length }} תמונות</span></form>
+{% for mid, date, items in groups %}<section class="gal-group">
+<h3><span>פרוטוקול {{ date|ddmmyy }} · {{ items|length }} תמונות</span><a href="{{ url_for('meeting_view', meeting_id=mid) }}">פתיחת הפרוטוקול</a></h3>
+<div class="gal">{% for r in items %}<figure>
+<button type="button" class="pic" data-src="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}"
+ data-cap="{{ r['topic'] }} · פרוטוקול {{ date|ddmmyy }} — {{ r['text'] }}" aria-label="הגדלת תמונה: {{ r['topic'] }}">
+<img loading="lazy" src="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}" alt="{{ r['topic'] }}: {{ r['text'][:80] }}"></button>
+<figcaption><div class="topic">{{ r['topic'] }}</div><div class="txt">{{ r['text'] }}</div>
+<a href="{{ url_for('site_images', site_id=s['id'], task=r['task_id']) }}">כל התמונות של המשימה</a></figcaption></figure>{% endfor %}</div>
+</section>{% else %}<p>אין תמונות{% if topic %} בנושא זה{% endif %}{% if meeting_f %} בפרוטוקול זה{% endif %}.</p>{% endfor %}
+<dialog id="viewer" aria-label="צפייה בתמונה"><img id="v-img" alt=""><div class="vbar">
+<button type="button" id="v-prev" aria-label="הקודמת">→ הקודמת</button><span id="v-cap" class="note"></span>
+<button type="button" id="v-next" aria-label="הבאה">הבאה ←</button></div>
+<p style="text-align:center;margin:8px 0 0"><a id="v-open" target="_blank">פתיחה בגודל מלא</a> · <button type="button" onclick="document.getElementById('viewer').close()">סגירה</button></p></dialog>
+<script>
+(function(){
+  var pics=[].slice.call(document.querySelectorAll('.gal button.pic')), dlg=document.getElementById('viewer'), at=0;
+  function show(i){ at=(i+pics.length)%pics.length; var b=pics[at];
+    document.getElementById('v-img').src=b.dataset.src; document.getElementById('v-img').alt=b.dataset.cap;
+    document.getElementById('v-cap').textContent=b.dataset.cap; document.getElementById('v-open').href=b.dataset.src; }
+  pics.forEach(function(b,i){ b.addEventListener('click',function(){ show(i); dlg.showModal(); }); });
+  document.getElementById('v-prev').onclick=function(){ show(at-1); };
+  document.getElementById('v-next').onclick=function(){ show(at+1); };
+  dlg.addEventListener('click',function(e){ if(e.target===dlg) dlg.close(); });
+  document.addEventListener('keydown',function(e){ if(!dlg.open) return;
+    if(e.key==='ArrowLeft') show(at+1); if(e.key==='ArrowRight') show(at-1); });
+})();
+</script>""", s=s, topics=topics, shown=shown, per_meeting=per_meeting, meeting_f=meeting_f, topic=topic, groups=groups)
 
 
 @app.route("/meetings/<int:meeting_id>/view")
