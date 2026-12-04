@@ -895,6 +895,19 @@ class ClosureApprovalTests(AppTestCase):
         self.assertEqual(r.status_code, 403)
         self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.tid,)), "בטיפול")
 
+    def test_info_leaves_the_closure_check_list(self):
+        c = self.login("sup@test")
+        r = c.post(f"/tasks/{self.tid}/triage", data={"action": "info"},
+                   headers={"X-Requested-With": "fetch", "Accept": "application/json"})
+        self.assertTrue(r.get_json()["hide"])
+        self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.tid,)), "לידיעה")
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_closure_pending"), 0)
+        self.assertNotIn("משימה לסגירה", c.get("/sites/1/warnings").get_data(as_text=True))
+
+    def test_hidden_buttons_row_takes_its_task_row_along(self):
+        html = self.login("sup@test").get("/sites/1/warnings").get_data(as_text=True)
+        self.assertIn("row.classList.contains('warn-act') && row.previousElementSibling", html)
+
     def test_pending_closure_shown_on_warnings_page(self):
         html = self.login("sup@test").get("/sites/1/warnings").get_data(as_text=True)
         self.assertIn("לבדיקה: לא הופיעה בפרוטוקול המלא האחרון", html)
