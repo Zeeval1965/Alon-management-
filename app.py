@@ -1513,7 +1513,8 @@ def split_fragments(site_id):
             by_file.setdefault((norm_kind(m["kind"]), m["source_name"], day), []).append(m)
     groups = []
     for (kind, name, day), ms in by_file.items():
-        parts = [m for m in ms if m["meeting_date"] != day]
+        # a stored date that matches the file name apart from a wrong year in the name is right as it is
+        parts = [m for m in ms if m["meeting_date"] != day and m["meeting_date"] != _year_fixed(day, m["meeting_date"])]
         if not parts:
             continue
         targets = [m for m in ms if m["meeting_date"] == day]
@@ -1528,7 +1529,8 @@ def split_fragments(site_id):
                   else "טיוטה ופרסום מעורבים" if len(statuses) > 1 or len(targets) > 1 else "")
         groups.append({"key": str(parts[0]["id"]), "file": name, "kind": kind, "day": day, "target": target,
                        "parts": [dict(p, rows=len(json.loads(p["staged_rows"] or "[]")),
-                                      choices=_date_choices(day, p["meeting_date"])) for p in parts],
+                                      problem=_date_problem(day, p["meeting_date"])[0],
+                                      proposed=_date_problem(day, p["meeting_date"])[1]) for p in parts],
                        "manual": bool(reason), "reason": reason})
     groups.sort(key=lambda g: g["day"])
     # the same protocol taken twice: two parts with the same stored date and the same number of rows
@@ -1542,19 +1544,29 @@ def split_fragments(site_id):
     return groups
 
 
-def _date_choices(named, stored):
-    """Dates to offer for a protocol whose stored date disagrees with its file name: the file-name date,
-    the file-name date with the stored year (a typo in the year), and the stored date as it is."""
-    out = [(named, "לפי שם הקובץ")]
-    if stored:
-        try:
-            fixed = dt.date.fromisoformat(named).replace(year=dt.date.fromisoformat(stored).year).isoformat()
-        except ValueError:
-            fixed = None
-        if fixed and fixed not in (named, stored):
-            out.append((fixed, "לפי שם הקובץ, בתיקון השנה"))
-        out.append((stored, "התאריך השמור, נכון כמו שהוא"))
-    return out
+def _year_fixed(named, stored):
+    """The file-name date with the stored date's year: a file named with a wrong year."""
+    try:
+        return dt.date.fromisoformat(named).replace(year=dt.date.fromisoformat(stored).year).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _date_problem(named, stored):
+    """What is wrong with a protocol's date, in words, and the date proposed instead (or None)."""
+    if not stored:
+        return f"לפרוטוקול אין תאריך שמור. בשם הקובץ כתוב {_ddmmyy(named)}.", named
+    fixed = _year_fixed(named, stored)
+    year_typo = fixed and fixed != named
+    proposed = fixed if year_typo else named
+    gap = (dt.date.fromisoformat(stored) - dt.date.fromisoformat(proposed)).days
+    when = f"{abs(gap)} ימים {'אחרי' if gap > 0 else 'לפני'}"
+    text = f"הפרוטוקול שמור בתאריך {_ddmmyy(stored)}, {when} התאריך שבשם הקובץ"
+    if year_typo:
+        text += f" ({_ddmmyy(named)}, וכנראה השנה בשם הקובץ שגויה: {dt.date.fromisoformat(named).year} במקום {dt.date.fromisoformat(stored).year})"
+    else:
+        text += f" ({_ddmmyy(named)})"
+    return text + ".", proposed
 
 
 def merge_meeting_into(part_id, target_id):
@@ -1620,15 +1632,20 @@ def site_split_repair(site_id):
 {% else %}<tr><td colspan="5">אין קבצים לאיחוד</td></tr>{% endfor %}</table>
 {% if merge %}<p><button>אחד את הקבצים שסומנו</button></p>{% endif %}</form>
 <h3>לתיקון תאריך ({{ fix|length }})</h3>
-<p class="note">כאן התאריך השמור לא מתאים לשם הקובץ, ואין דרך לדעת לבד מי צודק. פתחו את הפרוטוקול, בדקו את התאריך בראש העמוד הראשון, בחרו את התאריך הנכון ושמרו. אם התאריך השמור נכון, בחרו "התאריך השמור, נכון כמו שהוא": הפרוטוקול לא משתנה ויורד מהרשימה.</p>
-<table class="cards"><tr><th>קובץ</th><th>פרוטוקול</th><th>תאריך נכון</th></tr>
-{% for g in fix %}{% for p in g.parts %}<tr><td data-label="קובץ">{{ g.file }}<div class="note" style="color:var(--red)">{{ g.reason }}</div></td>
-<td data-label="פרוטוקול"><a href="{{ url_for('meeting_view', meeting_id=p['id']) }}">#{{ p['id'] }}</a> · שמור ב-{{ p['meeting_date']|ddmmyy }} · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}
-{% if p['twins'] %}<div class="note" style="color:var(--red)">כנראה אותו פרוטוקול נקלט פעמיים: {% for t in p['twins'] %}<a href="{{ url_for('meeting_view', meeting_id=t) }}">#{{ t }}</a> {% endfor %}(אותו תאריך ואותו מספר שורות). אפשר למחוק אחד מהם ב<a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת פרוטוקולים</a>.</div>{% endif %}</td>
-<td data-label="תאריך נכון"><form method="post" action="{{ url_for('split_repair_date', site_id=s['id'], meeting_id=p['id']) }}">
-{% for d, where in p['choices'] %}<label style="display:block"><input type="radio" name="date" value="{{ d }}" {% if loop.first %}checked{% endif %}> {{ d|ddmmyy }} <span class="note">({{ where }})</span></label>{% endfor %}
-<label>תאריך אחר: <input name="date_other" placeholder="dd/mm/yy" style="width:100px"></label> <button>שמירה</button></form></td></tr>{% endfor %}
-{% else %}<tr><td colspan="3">אין פרוטוקולים לתיקון תאריך</td></tr>{% endfor %}</table>
+<p class="note">בכל שורה: מה הבעיה, ושאלה אחת. לפני שעונים כדאי לפתוח את הפרוטוקול ולבדוק את התאריך בראש העמוד הראשון. "כן" משנה את התאריך לתאריך המוצע. "לא" משאיר את התאריך השמור. בשני המקרים השורה יורדת מהרשימה.</p>
+<style>.fixrow{border:1px solid var(--gray-line);border-right:5px solid var(--red);border-radius:8px;padding:10px 12px;margin:10px 0;background:#fff}
+.fixrow .q{font-size:17px;font-weight:bold;margin:8px 0}.fixrow .yes{background:#2E7D32}.fixrow .no{background:#fff;color:#333;border:1px solid #999}
+.fixrow button{min-width:70px;font-size:16px;margin-left:8px}.fixrow details{margin-top:6px;font-size:14px}</style>
+{% for g in fix %}{% for p in g.parts %}<div class="fixrow">
+<div><a href="{{ url_for('meeting_view', meeting_id=p['id']) }}" target="_blank">פרוטוקול #{{ p['id'] }}</a> · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %} · <span class="note">{{ g.file }}</span></div>
+<div><b>הבעיה:</b> {{ p['problem'] }}</div>
+{% if p['twins'] %}<div style="color:var(--red)"><b>וגם:</b> כנראה אותו פרוטוקול נקלט פעמיים, ראו {% for t in p['twins'] %}<a href="{{ url_for('meeting_view', meeting_id=t) }}" target="_blank">#{{ t }}</a> {% endfor %}(אותו תאריך ואותו מספר שורות). את הכפול מוחקים ב<a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת פרוטוקולים</a>.</div>{% endif %}
+<form method="post" action="{{ url_for('split_repair_date', site_id=s['id'], meeting_id=p['id']) }}">
+<div class="q">לשנות את תאריך הפרוטוקול ל-{{ p['proposed']|ddmmyy }}?</div>
+<button class="yes" name="answer" value="yes">כן</button><button class="no" name="answer" value="no">לא, {{ p['meeting_date']|ddmmyy }} נכון</button>
+<details><summary>תאריך אחר</summary><input name="date_other" placeholder="dd/mm/yy" style="width:110px"> <button name="answer" value="other">שמירה</button></details>
+</form></div>{% endfor %}
+{% else %}<p>אין פרוטוקולים לתיקון תאריך.</p>{% endfor %}
 """, s=s, merge=[g for g in groups if not g["manual"]], fix=[g for g in groups if g["manual"]])
 
 
@@ -1639,14 +1656,16 @@ def split_repair_date(site_id, meeting_id):
     if not is_task_manager(current_contact(), site_id):
         abort(403)
     m = db().execute("SELECT * FROM meetings WHERE id=? AND site_id=?", (meeting_id, site_id)).fetchone() or abort(404)
-    typed = (request.form.get("date_other") or "").strip()
-    if typed:
-        day = parse_date(_normalize_day(typed) or "")
+    answer = request.form.get("answer")
+    named = date_from_filename(m["source_name"])
+    if answer == "yes" and named:
+        day = _date_problem(named, m["meeting_date"])[1]  # the date proposed on the screen, worked out again
+    elif answer == "no" and m["meeting_date"]:
+        day = m["meeting_date"]
+    elif answer == "other":
+        day = parse_date(_normalize_day((request.form.get("date_other") or "").strip()) or "")
     else:
-        try:
-            day = dt.date.fromisoformat(request.form.get("date", "")).isoformat()
-        except ValueError:
-            day = None
+        day = None
     if not day:
         abort(400)
     db().execute("UPDATE meetings SET meeting_date=?, date_confirmed=1 WHERE id=?", (day, meeting_id))

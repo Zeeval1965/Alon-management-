@@ -111,19 +111,23 @@ class SplitRepairTests(AppTestCase):
         a = self._pub([row("1", "פתרון חימום מים בבניין לשימור", "25.01.26")], "25.01.26", "סיכום פגישה- 01.02.2025.pdf")
         b = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "22.11.26")], "22.11.26", "סיכום פגישה- 15.11.2026.pdf")
         c2 = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "22.11.26")], "22.11.26", "סיכום פגישה 15.11.2026.pdf")
+        ok = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "08.02.26")], "08.02.26", "סיכום פגישה- 08.02.2025.pdf")
         c = self.login("sup@test")
         html = c.get("/sites/1/split-repair").get_data(as_text=True)
-        self.assertIn("לתיקון תאריך (3)", html)
-        self.assertIn("01.02.26", html)  # the file-name date with the year corrected
+        self.assertIn("לתיקון תאריך (3)", html)  # only the year is wrong in #ok's name: its date is right, not listed
+        self.assertNotIn(f"פרוטוקול #{ok}<", html)
+        self.assertIn("7 ימים לפני התאריך שבשם הקובץ (01.02.25, וכנראה השנה בשם הקובץ שגויה: 2025 במקום 2026)", html)
+        self.assertIn("לשנות את תאריך הפרוטוקול ל-01.02.26?", html)
         self.assertIn("כנראה אותו פרוטוקול נקלט פעמיים", html)
-        c.post(f"/sites/1/split-repair/date/{a}", data={"date": "2026-02-01"})
-        c.post(f"/sites/1/split-repair/date/{b}", data={"date": "2026-11-22", "date_other": "15/11/26"})
-        c.post(f"/sites/1/split-repair/date/{c2}", data={"date": "2026-11-22"})  # stored date confirmed as it is
+        c.post(f"/sites/1/split-repair/date/{a}", data={"answer": "yes"})
+        c.post(f"/sites/1/split-repair/date/{b}", data={"answer": "other", "date_other": "15/11/26"})
+        c.post(f"/sites/1/split-repair/date/{c2}", data={"answer": "no"})
         got = dict((r[0], r[1]) for r in self._q("SELECT id, meeting_date FROM meetings"))
-        self.assertEqual(got, {a: "2026-02-01", b: "2026-11-15", c2: "2026-11-22"})
+        self.assertEqual(got, {a: "2026-02-01", b: "2026-11-15", c2: "2026-11-22", ok: "2026-02-08"})
         with A.app.app_context():
             self.assertEqual(A.split_fragments(1), [])
-        self.assertEqual(self.login("owner@test").post(f"/sites/1/split-repair/date/{a}", data={"date": "2026-02-01"}).status_code, 403)
+        self.assertEqual(self.login("owner@test").post(f"/sites/1/split-repair/date/{a}", data={"answer": "yes"}).status_code, 403)
+        self.assertEqual(c.post(f"/sites/1/split-repair/date/{a}", data={}).status_code, 400)
 
     def test_owner_cannot_open_the_repair(self):
         self.assertEqual(self.login("owner@test").get("/sites/1/split-repair").status_code, 403)
