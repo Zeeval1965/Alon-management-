@@ -3,12 +3,14 @@ import datetime as dt
 import json
 import os
 import re
+import secrets
 import sqlite3
 import tempfile
 import uuid
 
 import openpyxl
 from flask import Flask, abort, flash, g, redirect, render_template_string, request, send_from_directory, session, url_for
+from flask_wtf.csrf import CSRFProtect
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from protocol_parser import extract_rows, extract_supervision_items
@@ -74,11 +76,38 @@ CREATE TABLE IF NOT EXISTS stage_status (
 );
 """
 
+def _secret_key():
+    """APP_SECRET when set; otherwise a random key created on first run and kept in a
+    local file (never committed), so sessions survive restarts and no key is guessable."""
+    if os.environ.get("APP_SECRET"):
+        return os.environ["APP_SECRET"]
+    path = os.environ.get("APP_SECRET_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".secret_key"))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            key = fh.read().strip()
+        if key:
+            return key
+    except FileNotFoundError:
+        pass
+    key = secrets.token_hex(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(key)
+    return key
+
+
 app = Flask(__name__)
-app.secret_key = os.environ.get("APP_SECRET", "dev-only")
+app.secret_key = _secret_key()
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # uploads: 50MB at most
+csrf = CSRFProtect(app)
+
+_initialized = set()  # database files whose schema was checked in this process
 
 
 def db():
+    if DB_PATH not in _initialized:
+        init_db()
+        _initialized.add(DB_PATH)
     if "db" not in g:
         g.db = sqlite3.connect(DB_PATH)
         g.db.row_factory = sqlite3.Row
@@ -211,8 +240,18 @@ def publish_meeting(meeting_id):
     """Publish approved rows. Anything the system cannot match with confidence goes to
     the admin queue instead of being guessed. Rows are processed in meeting-date order."""
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+    if m["status"] == "published":  # publishing twice would duplicate history and queue items
+        return {"published": 0, "queued": 0, "already_published": True}
     site_id = m["site_id"]
-    rows = [r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")]
+    staged = json.loads(m["staged_rows"] or "[]")
+    rows = [r for r in staged if not r.get("skip")]
+    # Tasks that still appear in this protocol, even through a row that went to the admin
+    # queue or was marked 'do not publish'. They are not 'gone', so they must not be closed.
+    still_listed = set()
+    all_tasks = db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
+    for r in staged:
+        if r.get("skip") or r.get("flags"):
+            still_listed.update(t["id"] for t in all_tasks if same_task(t, r))
 
     def key(r):
         d = r.get("meeting_date") or ""
@@ -238,6 +277,7 @@ def publish_meeting(meeting_id):
         if len(hits) > 1:
             to_queue(site_id, meeting_id, r, "התאמה מרובה למשימות קיימות - לאשר לאיזו משימה זה שייך")
             queued.append(number)
+            still_listed.update(t["id"] for t in hits)
             continue
         match = hits[0] if hits else None
         target_date = current_target_date(r["target"])
@@ -283,7 +323,7 @@ def publish_meeting(meeting_id):
     # Done by removal: only for full protocols, only tasks that were in this protocol's
     # listing and are missing from it. Tasks matched into the queue are not closed.
     if m["kind"] in ("ביצוע", "שבועית"):
-        listed_ids = set(published)
+        listed_ids = set(published) | still_listed
         # only tasks from the same kind of protocol: a weekly report does not close execution items
         gone = db().execute(
             """SELECT t.id FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
@@ -328,8 +368,9 @@ def recipients_for_event(site_id):
 # Development phase: every outgoing message (updates, reminders, FYI) goes to the
 # developer instead of the real stakeholder. The intended recipient is kept in the text.
 DEV_MODE = os.environ.get("APP_DEV_MODE", "1") == "1"
-DEV_EMAIL = os.environ.get("APP_DEV_EMAIL", "zeeval@gmail.com")
-DEV_MOBILE = os.environ.get("APP_DEV_MOBILE", "054-5700906")  # kept for when WhatsApp is connected
+# Set APP_DEV_EMAIL / APP_DEV_MOBILE in the environment; personal details stay out of the code.
+DEV_EMAIL = os.environ.get("APP_DEV_EMAIL") or "dev@localhost"
+DEV_MOBILE = os.environ.get("APP_DEV_MOBILE", "")  # kept for when WhatsApp is connected
 
 
 def dev_contact():
@@ -453,7 +494,7 @@ button{background:#C62828;color:#fff;border:0;padding:4px 10px}</style></head><b
 <table><tr><th>מזהה</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
 {% for q in items %}<tr class="open"><td>{{ q['id'] }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
 <td>{{ q['topic'] }}</td><td>{{ q['task'] }}</td><td>{{ q['target'] }}</td>
-<td><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}">
+<td><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop">סגור בלי יצירה</button>
 </form></td></tr>{% else %}<tr><td colspan="7">אין פריטים פתוחים</td></tr>{% endfor %}
 </table></body></html>"""
@@ -492,10 +533,10 @@ def decisions_view(site_id):
 <table><tr><th>נושא</th><th>החלטה</th><th>תאריך</th><th>מקור</th></tr>
 {% for r in rows %}<tr><td>{{ r['topic'] }}</td><td>{{ r['text'] }}</td><td>{{ r['decided_on'] }}</td><td>{{ r['source'] }}</td></tr>
 {% else %}<tr><td colspan="4">אין החלטות עדיין</td></tr>{% endfor %}</table>
-<h2>החלטה חדשה</h2>
-<form method="post"><input name="topic" placeholder="נושא (למשל חשמל)" required>
+{% if can(site_id, 'decisions', True) %}<h2>החלטה חדשה</h2>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="topic" placeholder="נושא (למשל חשמל)" required>
 <input name="text" placeholder="ההחלטה" required size="60">
-<input name="decided_on" placeholder="תאריך (dd.mm.yy)"><button>שמור</button></form>""",
+<input name="decided_on" placeholder="תאריך (dd.mm.yy)"><button>שמור</button></form>{% endif %}""",
         rows=rows, site_id=site_id)
 
 
@@ -507,8 +548,9 @@ def supervision_view(site_id):
         if f and report_date:
             os.makedirs(UPLOAD_DIR, exist_ok=True)
             with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-                f.save(tmp.name)
+                pass
             try:
+                f.save(tmp.name)
                 for it in extract_supervision_items(tmp.name):
                     db().execute(
                         """INSERT OR REPLACE INTO supervision_items(site_id, report_date, item_no, text, photo)
@@ -527,11 +569,11 @@ def supervision_view(site_id):
 {% for r in rows %}<tr><td>{{ r['report_date'] }}</td><td>{{ r['item_no'] }}</td>
 <td>{{ r['text'] }}</td><td>{{ r['photo'] }}</td></tr>
 {% else %}<tr><td colspan="4">אין דוחות עדיין</td></tr>{% endfor %}</table>
-<h2>העלאת דוח פיקוח</h2>
-<form method="post" enctype="multipart/form-data">
+{% if can(site_id, 'supervision', True) %}<h2>העלאת דוח פיקוח</h2>
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <input type="file" name="file" accept="application/pdf" required>
 <input name="report_date" placeholder="תאריך הדוח (dd.mm.yy)" required>
-<button>העלה</button></form>""",
+<button>העלה</button></form>{% endif %}""",
         rows=rows, site_id=site_id)
 
 
@@ -559,11 +601,11 @@ def plans_view(site_id):
 {% for r in rows %}<tr><td>{{ r['title'] }}</td><td>{{ r['version'] }}</td><td>{{ r['original_name'] }}</td>
 <td>{{ r['uploaded_at'] }}</td><td><a href="{{ url_for('plan_file', plan_id=r['id']) }}">הורדה</a></td></tr>
 {% else %}<tr><td colspan="5">אין תוכניות עדיין</td></tr>{% endfor %}</table>
-<h2>תוכנית חדשה</h2>
-<form method="post" enctype="multipart/form-data">
+{% if can(site_id, 'plans', True) %}<h2>תוכנית חדשה</h2>
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <input name="title" placeholder="שם התוכנית (למשל חתך א-א)" required>
 <input name="version" placeholder="גרסה">
-<input type="file" name="file" required><button>העלה</button></form>""",
+<input type="file" name="file" required><button>העלה</button></form>{% endif %}""",
         rows=rows, site_id=site_id)
 
 
@@ -604,6 +646,8 @@ SECTION_OF = {
     "progress_view": "progress", "progress_save": "progress",
 }
 PUBLIC_ENDPOINTS = {"login", "logout", "static"}
+LOGGED_IN_ENDPOINTS = {"sites", "no_site"}  # any signed-in user; the view decides what to show
+TASK_STATUSES = ("פתוחה", "בטיפול", "ממתינה לאישור", "בוצע")
 
 
 def current_contact():
@@ -620,6 +664,46 @@ def roles_on_site(contact, site_id):
     return {r["site_role"] for r in rows}
 
 
+def is_confirmed_assignee(contact, task_id):
+    return db().execute("SELECT 1 FROM task_assignments WHERE task_id=? AND contact_id=? AND confirmed=1",
+                        (task_id, contact["id"])).fetchone() is not None
+
+
+def is_assignee_on_site(contact, site_id):
+    return db().execute(
+        """SELECT 1 FROM task_assignments a JOIN tasks t ON t.id = a.task_id
+           WHERE t.site_id=? AND a.contact_id=? AND a.confirmed=1""", (site_id, contact["id"])).fetchone() is not None
+
+
+def can(site_id, section, write=False):
+    """Whether the signed-in user may read (or change) a section of a site. Used by the
+    access check and by the pages, which hide forms the user is not allowed to send."""
+    me = current_contact()
+    if me is None:
+        return False
+    if me["is_admin"]:
+        return True
+    allowed = ROLE_WRITE if write else ROLE_READ
+    if any(section in allowed.get(r, set()) for r in roles_on_site(me, site_id)):
+        return True
+    # a confirmed assignee sees the site's task list even when the site role alone does not allow it
+    return section == "tasks" and not write and is_assignee_on_site(me, site_id)
+
+
+def can_update_task(task):
+    """Supervisors (tasks write) and the task's confirmed assignees may change its status."""
+    me = current_contact()
+    return me is not None and (can(task["site_id"], "tasks", write=True) or is_confirmed_assignee(me, task["id"]))
+
+
+def is_admin():
+    me = current_contact()
+    return bool(me and me["is_admin"])
+
+
+app.jinja_env.globals.update(can=can, can_update_task=can_update_task, is_admin=is_admin)
+
+
 @app.before_request
 def require_access():
     endpoint = request.endpoint
@@ -628,7 +712,7 @@ def require_access():
     me = current_contact()
     if me is None:
         return redirect(url_for("login"))
-    if me["is_admin"]:
+    if me["is_admin"] or endpoint in LOGGED_IN_ENDPOINTS:
         return None
     section = SECTION_OF.get(endpoint)
     if section is None:
@@ -647,11 +731,11 @@ def require_access():
             site_id = row["site_id"] if row else None
     if site_id is None:
         abort(404)
-    roles = roles_on_site(me, site_id)
-    allowed = (ROLE_WRITE if request.method == "POST" else ROLE_READ)
-    if not any(section in allowed.get(r, set()) for r in roles):
-        abort(403)
-    return None
+    if can(site_id, section, write=request.method == "POST"):
+        return None
+    if endpoint == "task_status" and is_confirmed_assignee(me, request.view_args["task_id"]):
+        return None
+    abort(403)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -666,11 +750,11 @@ def login():
             m = db().execute("SELECT site_id FROM memberships WHERE contact_id=? LIMIT 1", (row["id"],)).fetchone()
             if m is not None:
                 return redirect(url_for("site_view", site_id=m["site_id"]))
-            return redirect(url_for("sites"))
+            return redirect(url_for("sites") if row["is_admin"] else url_for("no_site"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
         PAGE_CSS + """<h1>כניסה</h1><p style="color:#C62828">{{ error }}</p>
-<form method="post"><input name="email" placeholder="דוא״ל" required>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="email" placeholder="דוא״ל" required>
 <input name="password" type="password" placeholder="סיסמה" required>
 <button>כניסה</button></form>""", error=error)
 
@@ -724,25 +808,25 @@ def progress_view(site_id):
     levels, stages = site_levels_stages(site)
     cells = {(r["level"], r["stage"]): r["status"] for r in db().execute(
         "SELECT level, stage, status FROM stage_status WHERE site_id=?", (site_id,)).fetchall()}
-    writable = request.method == "GET"
+    writable = can(site_id, "progress", write=True)
     return render_template_string(
         PAGE_CSS + "<h1>התקדמות לפי קומה ושלב</h1>" + SECTION_NAV + """
-{% if not levels %}<p>עדיין לא הוגדרו קומות. הגדר אותן למטה, שורה לכל קומה.</p>{% endif %}
+{% if not levels %}<p>עדיין לא הוגדרו קומות.{% if writable %} הגדר אותן למטה, שורה לכל קומה.{% endif %}</p>{% endif %}
 <table><tr><th>קומה \\ שלב</th>{% for s in stages %}<th>{{ s }}</th>{% endfor %}</tr>
 {% for l in levels %}<tr><th>{{ l }}</th>
 {% for s in stages %}{% set st = cells.get((l, s), 'לא התחיל') %}
-<td style="background:{{ bg[st] }}"><form method="post">
+<td style="background:{{ bg[st] }}">{% if writable %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <input type="hidden" name="level" value="{{ l }}"><input type="hidden" name="stage" value="{{ s }}">
 <select name="status" onchange="this.form.submit()">{% for o in options %}
-<option {% if o == st %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></form></td>
+<option {% if o == st %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></form>{% else %}{{ st }}{% endif %}</td>
 {% endfor %}</tr>{% endfor %}</table>
-<h2>הגדרות האתר</h2>
-<form method="post"><input type="hidden" name="action" value="config">
+{% if writable %}<h2>הגדרות האתר</h2>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="config">
 <p>קומות (שורה לכל קומה):</p><textarea name="levels" rows="6" cols="30">{{ site['levels'] or '' }}</textarea>
 <p>שלבים (שורה לכל שלב, ריק = ברירת המחדל):</p><textarea name="stages" rows="9" cols="30">{{ site['stages'] or '' }}</textarea>
-<p><button>שמור הגדרות</button></p></form>""",
+<p><button>שמור הגדרות</button></p></form>{% endif %}""",
         levels=levels, stages=stages, cells=cells, bg=STATUS_BG, options=STATUS_OPTIONS, site=site,
-        site_id=site_id)
+        site_id=site_id, writable=writable)
 
 
 @app.route("/admin/queue")
@@ -790,8 +874,11 @@ def admin_queue_resolve(qid):
 @app.route("/tasks/<int:task_id>/status", methods=["POST"])
 def task_status(task_id):
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
-    new_status = request.form["status"]
-    by_name = request.form.get("by", "לא צוין")
+    new_status = request.form.get("status", "")
+    if new_status not in TASK_STATUSES:
+        abort(400)
+    me = current_contact()  # who handled it is the signed-in user, not free text
+    by_name = f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]
     db().execute("UPDATE tasks SET status=? WHERE id=?", (new_status, task_id))
     db().commit()
     if new_status != "פתוחה":
@@ -857,10 +944,10 @@ def assignments(site_id):
 <table><tr><th>משימה</th><th>טקסט בפרוטוקול</th><th>הציע</th><th>איש קשר</th><th>סטטוס</th></tr>
 {% for r in rows %}<tr><td>{{ r['public_no'] }}</td><td>{{ r['assignee_text'] }}</td><td>{{ r['raw_name'] }}</td>
 <td>{{ r['first_name'] }} {{ r['last_name'] or '' }} ({{ r['role'] or '' }}, {{ r['org'] or '' }})</td>
-<td>{% if r['confirmed'] %}מאושר{% else %}
-<form method="post" action="{{ url_for('confirm_assignee', task_id=r['task_id'], contact_id=r['contact_id']) }}">
-<button>אישור השיוך</button></form>{% endif %}</td></tr>{% endfor %}</table>
-""", rows=rows, url_for=url_for)
+<td>{% if r['confirmed'] %}מאושר{% elif can(site_id, 'tasks', True) %}
+<form method="post" action="{{ url_for('confirm_assignee', task_id=r['task_id'], contact_id=r['contact_id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<button>אישור השיוך</button></form>{% else %}ממתין לאישור המפקח{% endif %}</td></tr>{% endfor %}</table>
+""", rows=rows, url_for=url_for, site_id=site_id)
 
 # ---------- routes ----------
 PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
@@ -887,19 +974,35 @@ input,select,textarea{border:1px solid var(--gray-line);padding:4px;border-radiu
 .flash{background:var(--red-light);color:var(--red);padding:8px;border-radius:3px}
 </style></head><body>
 <header><b>הלל הזקן 14</b>
-<a href="{{ url_for('sites') }}">אתרים</a><a href="{{ url_for('contacts_import') }}">ייבוא אנשי קשר</a></header>
+{% if is_admin() %}<a href="{{ url_for('sites') }}">אתרים</a><a href="{{ url_for('contacts_import') }}">ייבוא אנשי קשר</a>{% endif %}
+<a href="{{ url_for('logout') }}">יציאה</a></header>
 <main><h2>{{ title }}</h2>
 {% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
 {{ body|safe }}</main></body></html>"""
 
 
 def page(title, body, **ctx):
-    return render_template_string(PAGE, title=title, body=render_template_string(body, **ctx),
-                                  url_for=url_for, get_flashed_messages=lambda: [])
+    return render_template_string(PAGE, title=title, body=render_template_string(body, **ctx), url_for=url_for)
+
+
+@app.route("/no-site")
+def no_site():
+    return page("אין אתר משויך", """
+<p>עדיין לא שויכת לאף אתר במערכת. פנה למנהל המערכת כדי שיצרף אותך לאתר.</p>
+<p><a href="{{ url_for('logout') }}">יציאה</a></p>""", url_for=url_for)
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return page("הקובץ גדול מדי", "<p>אפשר להעלות קבצים עד 50MB.</p>", url_for=url_for), 413
 
 
 @app.route("/")
 def sites():
+    if not is_admin():  # the site list is for administrators; others go to their own site
+        m = db().execute("SELECT site_id FROM memberships WHERE contact_id=? LIMIT 1",
+                         (current_contact()["id"],)).fetchone()
+        return redirect(url_for("site_view", site_id=m["site_id"]) if m else url_for("no_site"))
     rows = db().execute("SELECT * FROM sites ORDER BY id").fetchall()
     return page("אתרים", """
 <p><a href="{{ url_for('site_new') }}">אתר חדש</a></p>
@@ -920,7 +1023,7 @@ def site_new():
         db().commit()
         return redirect(url_for("sites"))
     return page("אתר חדש", """
-<form method="post">
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <p>שם פרויקט <input name="name" required></p><p>כתובת <input name="address"></p>
 <p>תאריך עלייה לקרקע (לפי החוזה, dd.mm.yy) <input name="land_date"></p>
 <p>תאריך מסירה (לפי החוזה) <input name="delivery_date"></p>
@@ -933,13 +1036,17 @@ def site_new():
 def contacts_import():
     if request.method == "POST":
         f = request.files["file"]
-        tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
-        f.save(tmp.name)
-        n = import_contacts(tmp.name)
+        with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+            pass
+        try:
+            f.save(tmp.name)
+            n = import_contacts(tmp.name)
+        finally:
+            os.unlink(tmp.name)
         flash(f"יובאו {n} שורות (איחוד לפי דוא\"ל)")
         return redirect(url_for("sites"))
     return page("ייבוא אנשי קשר", """
-<form method="post" enctype="multipart/form-data"><input type="file" name="file" accept=".xlsx" required>
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="file" name="file" accept=".xlsx" required>
 <button>ייבוא</button></form>""", url_for=url_for)
 
 
@@ -952,19 +1059,19 @@ def site_view(site_id):
     done_t = [t for t in tasks if t["status"] == "בוצע"]
     month = db().execute("SELECT month_current, month_total, meeting_date FROM meetings WHERE site_id=? AND status='published' AND month_current IS NOT NULL ORDER BY id DESC LIMIT 1", (site_id,)).fetchone()
     return page(s["name"], """
-<form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
+{% if is_admin() %}<form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
 יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
-<button>שמירה</button></form>
+<button>שמירה</button></form>{% endif %}
 <p>עלייה לקרקע {{ s['land_date'] }} · מסירה לפי חוזה {{ s['delivery_date'] }} · חודש ביצוע {{ month_txt }}</p>
-<p><a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · <a href="{{ url_for('assignments', site_id=s['id']) }}">שיוך משימות לאנשי קשר</a></p>
+<p>{% if can(s['id'], 'protocols', True) %}<a href="{{ url_for('meeting_upload', site_id=s['id']) }}">העלאת פרוטוקול</a> · {% endif %}<a href="{{ url_for('assignments', site_id=s['id']) }}">שיוך משימות לאנשי קשר</a></p>
 <h3>משימות פתוחות</h3>
 <table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th></tr>
 {% for t in open_t %}<tr class="{{ rowclass(t) }}"><td>{{ t['public_no'] }}</td><td>{{ t['topic'] }}</td>
 <td>{{ t['text'] }}</td><td>{{ t['assignee_text'] }}</td><td>{{ t['target_text'] }}</td><td>{{ t['status'] }}
-<form method="post" action="{{ url_for('task_status', task_id=t['id']) }}">
+{% if can_update_task(t) %}<form method="post" action="{{ url_for('task_status', task_id=t['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <select name="status"><option>בטיפול</option><option>ממתינה לאישור</option><option>בוצע</option></select>
-<input name="by" placeholder="מי טיפל" size="10"><button>עדכון</button></form></td></tr>{% endfor %}</table>
+<button>עדכון</button></form>{% endif %}</td></tr>{% endfor %}</table>
 <h3>משימות שבוצעו</h3>
 <table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th></tr>
 {% for t in done_t %}<tr class="done"><td>{{ t['public_no'] }}</td><td>{{ t['topic'] }}</td><td>{{ t['text'] }}</td><td>{{ t['assignee_text'] }}</td></tr>{% endfor %}</table>
@@ -976,16 +1083,20 @@ def site_view(site_id):
 def meeting_upload(site_id):
     if request.method == "POST":
         f = request.files["file"]
-        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
-        f.save(tmp.name)
-        rows = extract_rows(tmp.name)
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            pass
+        try:
+            f.save(tmp.name)
+            rows = extract_rows(tmp.name)
+        finally:
+            os.unlink(tmp.name)
         cur = db().execute(
             "INSERT INTO meetings(site_id, kind, source_name, staged_rows) VALUES (?,?,?,?)",
             (site_id, request.form.get("kind", "ביצוע"), f.filename, json.dumps(rows, ensure_ascii=False)))
         db().commit()
         return redirect(url_for("meeting_review", meeting_id=cur.lastrowid))
     return page("העלאת פרוטוקול", """
-<form method="post" enctype="multipart/form-data">
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <p>סוג פגישה <select name="kind"><option>ביצוע</option><option>שבועית</option><option>סופרפוזיציה</option></select></p>
 <input type="file" name="file" accept=".pdf" required> <button>העלאה לבדיקה</button></form>""", url_for=url_for)
 
@@ -994,6 +1105,10 @@ def meeting_upload(site_id):
 def meeting_review(meeting_id):
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
     rows = json.loads(m["staged_rows"] or "[]")
+    published = m["status"] == "published"
+    if request.method == "POST" and published:
+        flash("הפרוטוקול כבר פורסם ואי אפשר לפרסם או לערוך אותו שוב")
+        return redirect(url_for("meeting_review", meeting_id=meeting_id))
     if request.method == "POST":
         for i, r in enumerate(rows):
             r["number"] = request.form.get(f"number_{i}", r["number"])
@@ -1010,8 +1125,9 @@ def meeting_review(meeting_id):
         db().commit()
         flash("נשמר כטיוטה")
     return page("בדיקת פרוטוקול לפני פרסום", """
-<p>ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
-<form method="post"><table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th></tr>
+{% if published %}<p class="note">הפרוטוקול פורסם. התצוגה לקריאה בלבד.</p>{% else %}
+<p>ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>{% endif %}
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><fieldset {% if published %}disabled{% endif %} style="border:0;padding:0"><table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th></tr>
 {% for r in rows %}{% set i = loop.index0 %}<tr>
 <td><input name="number_{{i}}" value="{{ r['number'] }}" size="5"></td>
 <td><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
@@ -1019,8 +1135,9 @@ def meeting_review(meeting_id):
 <td><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
 <td><input name="target_{{i}}" value="{{ r['target'] }}"></td>
 <td><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td></tr>{% endfor %}</table>
-<p><button name="action" value="save">שמירה כטיוטה</button> <button name="action" value="publish">אישור ופרסום</button></p></form>
-""", rows=rows)
+{% if not published %}<p><button name="action" value="save">שמירה כטיוטה</button> <button name="action" value="publish">אישור ופרסום</button></p>{% endif %}
+</fieldset></form>
+""", rows=rows, published=published)
 
 
 if __name__ == "__main__":
