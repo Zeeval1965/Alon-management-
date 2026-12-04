@@ -13,7 +13,7 @@ from flask import Flask, abort, flash, g, redirect, render_template_string, requ
 from flask_wtf.csrf import CSRFProtect
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from protocol_parser import extract_rows, extract_supervision_items
+from protocol_parser import extract_rows, extract_supervision_items, flags_of, subject_of
 
 DB_PATH = os.environ.get("APP_DB", os.path.join(os.path.dirname(__file__), "app.db"))
 SCHEMA = """
@@ -224,9 +224,14 @@ def same_task(existing, row):
     if ta and tb and not (ta & tb):  # topic column is free text; share at least one word
         return False
     a, b = _words(existing["text"]), _words(row.get("task"))
+    if a and a == b:  # identical wording is the same task, however short
+        return True
     if len(a) < 4 or len(b) < 4:  # too short to tell apart: never guess
         return False
     return len(a & b) / max(len(a), len(b)) >= 0.4
+
+
+_DONE_TARGET = re.compile(r"(^|\s)בוצע$")
 
 
 def to_queue(site_id, meeting_id, row, reason):
@@ -247,11 +252,16 @@ def publish_meeting(meeting_id):
     rows = [r for r in staged if not r.get("skip")]
     # Tasks that still appear in this protocol, even through a row that went to the admin
     # queue or was marked 'do not publish'. They are not 'gone', so they must not be closed.
-    still_listed = set()
+    # If such a row matches no task with certainty, it may still be one of the open tasks:
+    # then no task is closed by removal in this publish (nothing is guessed).
+    still_listed, uncertain = set(), 0
     all_tasks = db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
     for r in staged:
         if r.get("skip") or r.get("flags"):
-            still_listed.update(t["id"] for t in all_tasks if same_task(t, r))
+            hits = {t["id"] for t in all_tasks if same_task(t, r)}
+            still_listed |= hits
+            if not hits:
+                uncertain += 1
 
     def key(r):
         d = r.get("meeting_date") or ""
@@ -261,7 +271,7 @@ def publish_meeting(meeting_id):
             return dt.datetime.min
     rows.sort(key=key)
 
-    published, queued = [], []
+    published, queued, published_rows, reopened = [], [], [], 0
     used = set()  # (task, protocol date): one task appears at most once per protocol
     for r in rows:
         number = str(r["number"]).strip()
@@ -297,20 +307,26 @@ def publish_meeting(meeting_id):
             task_id = cur.lastrowid
         else:
             task_id = match["id"]
+            if match["status"] == "בוצע" and not _DONE_TARGET.search((r.get("target") or "").strip()):
+                # the task is listed again with a live target: it is not done after all
+                db().execute("UPDATE tasks SET status='פתוחה' WHERE id=?", (task_id,))
+                reopened += 1
             if match["target_text"] != r["target"]:  # new estimate from this protocol
                 db().execute(
                     "UPDATE tasks SET target_text=?, target_date=?, last_meeting_id=? WHERE id=?",
                     (r["target"], target_date, meeting_id, task_id))
         db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
                      (task_id, r["target"], meeting_id))
-        if re.search(r"(^|\s)בוצע$", (r.get("target") or "").strip()):  # 'בוצע' or 'dd.mm.yy בוצע'
+        if _DONE_TARGET.search((r.get("target") or "").strip()):  # 'בוצע' or 'dd.mm.yy בוצע'
             db().execute("UPDATE tasks SET status='בוצע' WHERE id=?", (task_id,))
         published.append(task_id)
+        published_rows.append(r)
         used.add((task_id, day))
 
     # Decisions written in a protocol ('החלטה') are stored by topic, once per text and date.
-    for r in rows:
-        if "החלטה" in (r.get("target") or ""):
+    # Only rows that were published: a row waiting in the admin queue is not a decision yet.
+    for r in published_rows:
+        if "החלטה" in (r.get("target") or "") and (r.get("task") or "").strip():
             topic = r.get("subject") or r.get("topic") or "כללי"
             day = r.get("meeting_date") or ""
             exists = db().execute("SELECT 1 FROM decisions WHERE site_id=? AND text=? AND decided_on=?",
@@ -322,7 +338,8 @@ def publish_meeting(meeting_id):
 
     # Done by removal: only for full protocols, only tasks that were in this protocol's
     # listing and are missing from it. Tasks matched into the queue are not closed.
-    if m["kind"] in ("ביצוע", "שבועית"):
+    closing_suspended = m["kind"] in ("ביצוע", "שבועית") and uncertain > 0
+    if m["kind"] in ("ביצוע", "שבועית") and not closing_suspended:
         listed_ids = set(published) | still_listed
         # only tasks from the same kind of protocol: a weekly report does not close execution items
         gone = db().execute(
@@ -336,7 +353,8 @@ def publish_meeting(meeting_id):
         suggest_assignees(task_id)
     db().execute("UPDATE meetings SET status='published' WHERE id=?", (meeting_id,))
     db().commit()
-    return {"published": len(published), "queued": len(queued)}
+    return {"published": len(published), "queued": len(queued), "reopened": reopened,
+            "closing_suspended": closing_suspended}
 
 
 # ---------- notifications (queued; provider adapter attaches later) ----------
@@ -354,15 +372,21 @@ def recipients_for_event(site_id):
     rows = db().execute(
         """SELECT m.notify_freq, m.site_role, c.* FROM memberships m
            JOIN contacts c ON c.id = m.contact_id WHERE m.site_id=?""", (site_id,)).fetchall()
-    out = []
+    # A contact with several roles on the site gets each message once, at the fastest
+    # frequency any of the roles asks for.
+    best = {}
     for r in rows:
         if r["notify_freq"] == "כבוי":
             continue
         if r["notify_freq"]:
-            out.append((r, r["notify_freq"]))
+            mode = r["notify_freq"]
         elif r["site_role"] in SUPERVISOR_ROLES:
-            out.append((r, "יומי"))  # site default: goes out at the site's digest time
-    return out
+            mode = "יומי"  # site default: goes out at the site's digest time
+        else:
+            continue
+        if r["id"] not in best or FREQS.index(mode) < FREQS.index(best[r["id"]][1]):
+            best[r["id"]] = (r, mode)
+    return list(best.values())
 
 
 # Development phase: every outgoing message (updates, reminders, FYI) goes to the
@@ -370,6 +394,10 @@ def recipients_for_event(site_id):
 DEV_MODE = os.environ.get("APP_DEV_MODE", "1") == "1"
 # Set APP_DEV_EMAIL / APP_DEV_MOBILE in the environment; personal details stay out of the code.
 DEV_EMAIL = os.environ.get("APP_DEV_EMAIL") or "dev@localhost"
+if DEV_MODE and not os.environ.get("APP_DEV_EMAIL"):
+    import warnings
+    warnings.warn("APP_DEV_EMAIL is not set: development messages are queued for dev@localhost "
+                  "and reach nobody. Set APP_DEV_EMAIL to your address.", stacklevel=1)
 DEV_MOBILE = os.environ.get("APP_DEV_MOBILE", "")  # kept for when WhatsApp is connected
 
 
@@ -429,7 +457,9 @@ def send_task_reminders(site_id, today=None):
         assignees = db().execute(
             """SELECT c.* FROM task_assignments a JOIN contacts c ON c.id = a.contact_id
                WHERE a.task_id=? AND a.confirmed=1""", (t["id"],)).fetchall()
-        seen = set()
+        # members who turned notifications off on this site get no reminders either
+        seen = {r["contact_id"] for r in db().execute(
+            "SELECT contact_id FROM memberships WHERE site_id=? AND notify_freq='כבוי'", (site_id,)).fetchall()}
         for contact, mode in recipients_for_event(site_id):
             seen.add(contact["id"])
             enqueue(site_id, contact, text, mode)
@@ -759,7 +789,7 @@ def login():
 <button>כניסה</button></form>""", error=error)
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     session.pop("cid", None)
     return redirect(url_for("login"))
@@ -975,7 +1005,7 @@ input,select,textarea{border:1px solid var(--gray-line);padding:4px;border-radiu
 </style></head><body>
 <header><b>הלל הזקן 14</b>
 {% if is_admin() %}<a href="{{ url_for('sites') }}">אתרים</a><a href="{{ url_for('contacts_import') }}">ייבוא אנשי קשר</a>{% endif %}
-<a href="{{ url_for('logout') }}">יציאה</a></header>
+<form method="post" action="{{ url_for('logout') }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>יציאה</button></form></header>
 <main><h2>{{ title }}</h2>
 {% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
 {{ body|safe }}</main></body></html>"""
@@ -989,7 +1019,7 @@ def page(title, body, **ctx):
 def no_site():
     return page("אין אתר משויך", """
 <p>עדיין לא שויכת לאף אתר במערכת. פנה למנהל המערכת כדי שיצרף אותך לאתר.</p>
-<p><a href="{{ url_for('logout') }}">יציאה</a></p>""", url_for=url_for)
+<p>אפשר לצאת מהמערכת דרך הכפתור למעלה.</p>""", url_for=url_for)
 
 
 @app.errorhandler(413)
@@ -1117,10 +1147,17 @@ def meeting_review(meeting_id):
             r["assignee"] = request.form.get(f"assignee_{i}", r["assignee"])
             r["target"] = request.form.get(f"target_{i}", r["target"])
             r["skip"] = bool(request.form.get(f"skip_{i}"))
+            r["subject"] = subject_of(r["task"] or "")
+            r["flags"] = flags_of(r)  # the reviewer may have fixed what was flagged
         db().execute("UPDATE meetings SET staged_rows=? WHERE id=?",
                      (json.dumps(rows, ensure_ascii=False), meeting_id))
         if request.form.get("action") == "publish":
-            publish_meeting(meeting_id)
+            res = publish_meeting(meeting_id)
+            if res.get("closing_suspended"):
+                flash("שים לב: חלק מהשורות בתור המנהל או מסומנות 'לא לפרסם' ולא זוהו בוודאות, "
+                      "ולכן בפרסום הזה לא נסגרה אף משימה אוטומטית.")
+            if res.get("reopened"):
+                flash(f"{res['reopened']} משימות שסומנו 'בוצע' חזרו בפרוטוקול עם יעד חדש ונפתחו מחדש.")
             return redirect(url_for("site_view", site_id=m["site_id"]))
         db().commit()
         flash("נשמר כטיוטה")
