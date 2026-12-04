@@ -183,6 +183,17 @@ app.secret_key = _secret_key()
 # forms in a user's name. The token lives as long as the session (pages stay open for hours on site).
 app.config["WTF_CSRF_TIME_LIMIT"] = None
 csrf = CSRFProtect(app)
+# Behind Render's proxy: links in messages use https and the real host, and the login cookie travels
+# only over https. Locally (tests, development) nothing changes.
+BEHIND_PROXY = bool(os.environ.get("RENDER") or os.environ.get("APP_BEHIND_PROXY"))
+if BEHIND_PROXY:
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    app.config["PREFERRED_URL_SCHEME"] = "https"
+app.config["SESSION_COOKIE_SECURE"] = BEHIND_PROXY
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # one request: files beyond this are refused
 _POST_FORM = re.compile(r"""(<form\b[^>]*\bmethod\s*=\s*["']?post["']?[^>]*>)""", re.I)
 
 
@@ -209,6 +220,16 @@ def _csrf_failed(_):
     return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><title>יש לרענן את הדף</title>'
             f'<body style="font-family:Arial;padding:24px"><h1 style="color:#C62828">יש לרענן את הדף</h1>'
             f'<p>{msg}</p><p><a href="javascript:history.back()">חזרה</a></p></body></html>'), 400
+
+
+@app.errorhandler(413)
+def _too_large(_):
+    msg = "הקובץ גדול מדי (עד 100MB בבת אחת)."
+    if request.headers.get("X-Requested-With") == "fetch":
+        return jsonify(ok=False, message=msg), 413
+    return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><title>הקובץ גדול מדי</title>'
+            f'<body style="font-family:Arial;padding:24px"><h1 style="color:#C62828">הקובץ גדול מדי</h1>'
+            f'<p>{msg}</p><p><a href="javascript:history.back()">חזרה</a></p></body></html>'), 413
 
 
 def short_no(value):
@@ -714,8 +735,19 @@ def publish_meeting(meeting_id):
     """Publish approved rows. Anything the system cannot match with confidence goes to
     the admin queue instead of being guessed. Rows are processed in meeting-date order."""
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+    if m["status"] == "published":
+        return {"published": 0, "queued": 0, "already": True}  # a second click never publishes twice
     site_id = m["site_id"]
     rows = [r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")]
+    # A protocol older than the latest published one of its kind (a late summary, an archive) only adds
+    # history: it creates missing tasks, but never overrides today's dates, people or statuses.
+    this_day = meeting_day(rows) or m["meeting_date"]
+    group = kind_group(m["kind"])
+    latest = db().execute(
+        f"SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published' AND id != ? "
+        f"AND kind IN ({','.join('?' * len(group))})", (site_id, meeting_id, *group)).fetchone()[0]
+    history_only = bool(this_day and latest and this_day < latest)
+    protected = set()  # tasks behind a yellow row: not counted as missing from this protocol
 
     def key(r):
         d = r.get("meeting_date") or ""
@@ -732,8 +764,12 @@ def publish_meeting(meeting_id):
         number = str(r["number"]).strip()
         if r.get("flags"):
             # A yellow row that was not corrected or released is removed at publication; the removal is logged.
+            # The task it was read from is still in the protocol, so it is not sent to the closure check.
             log_dropped_row(site_id, meeting_id, r, "; ".join(r["flags"]), "נמחק בפרסום")
             queued.append(number)
+            if r.get("task"):
+                protected.update(t["id"] for t in db().execute(
+                    "SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall() if same_task(t, r))
             continue
         # Numbers restart in every meeting, so identity comes from content, not from the number.
         day = r.get("meeting_date")
@@ -786,18 +822,23 @@ def publish_meeting(meeting_id):
         else:
             task_id = match["id"]
             old_who, new_who = (match["assignee_text"] or "").strip(), (r.get("assignee") or "").strip()
-            if new_who and old_who and frozenset(_words(old_who)) != frozenset(_words(new_who)):
+            if not history_only and new_who and old_who and frozenset(_words(old_who)) != frozenset(_words(new_who)):
                 # responsibility changed: recorded as an event on the same task, not a new task
                 log_task_status(task_id, "שינוי אחראי", f"מ-{old_who} ל-{new_who} (פרוטוקול {day or meeting_id})")
                 resp_changes += 1
                 db().execute("UPDATE tasks SET assignee_text=? WHERE id=?", (new_who, task_id))
-            if match["target_text"] != r["target"]:  # new estimate from this protocol
+                transfer_assignments(task_id, new_who)
+            if history_only:
+                pass  # an older protocol does not replace the current target
+            elif match["target_text"] != r["target"]:  # new estimate from this protocol
                 db().execute(
                     "UPDATE tasks SET target_text=?, target_date=?, last_meeting_id=? WHERE id=?",
                     (r["target"], target_date, meeting_id, task_id))
         done_here = bool(re.search(r"(^|\s)בוצע$", (r.get("target") or "").strip()))  # 'בוצע' or 'dd.mm.yy בוצע'
-        if match is not None and match["status"] in CLOSED_STATUSES and not done_here:
-            db().execute("UPDATE tasks SET status='לבדיקה חוזרת' WHERE id=?", (task_id,))
+        if history_only and match is not None:
+            done_here = False  # an older protocol never changes a task's status today
+        if match is not None and match["status"] in CLOSED_STATUSES and not done_here and not history_only:
+            db().execute("UPDATE tasks SET status='לבדיקה חוזרת', closed_at=NULL WHERE id=?", (task_id,))
             log_task_status(task_id, "לבדיקה חוזרת", "הופיעה שוב בפרוטוקול לאחר סגירה")
         db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
                      (task_id, r["target"], meeting_id))
@@ -829,8 +870,8 @@ def publish_meeting(meeting_id):
 
     # Done by removal: only for full protocols, only tasks that were in this protocol's
     # listing and are missing from it. Tasks matched into the queue are not closed.
-    if m["kind"] in EXECUTION_KINDS:
-        listed_ids = set(published)
+    if m["kind"] in EXECUTION_KINDS and not history_only:
+        listed_ids = set(published) | protected
         # only tasks from the same kind of protocol (weekly and execution are one kind)
         gone = db().execute(
             """SELECT t.id FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
@@ -841,7 +882,8 @@ def publish_meeting(meeting_id):
                 db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
                              (t["id"], meeting_id, dt.datetime.now().isoformat(timespec="minutes")))
     for task_id in published:
-        db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
+        if not history_only:
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         suggest_assignees(task_id)
     db().execute("UPDATE meetings SET status='published', published_at=?, meeting_date=COALESCE(meeting_date, ?) WHERE id=?",
                  (dt.datetime.now().isoformat(timespec="minutes"), meeting_day(rows), meeting_id))
@@ -857,10 +899,11 @@ def publish_meeting(meeting_id):
     _log_intake(site_id, "פרסום פרוטוקול",
                 f"{kind_name} {day}: פורסמו {len(pub_ids)} משימות - {new_count} חדשות, "
                 f"{len(pub_ids) - new_count} חזרו מפרוטוקולים קודמים. שינויי אחראי: {resp_changes}. "
-                f"ממתינות לאישור סגירה: {pending_close}. לתור המנהל: {len(queued)}.",
+                f"ממתינות לאישור סגירה: {pending_close}. לתור המנהל: {len(queued)}."
+                + (" פרוטוקול ישן מהאחרון שפורסם: נוסף להיסטוריה בלבד." if history_only else ""),
                 meeting_id)
     db().commit()
-    return {"published": len(published), "queued": len(queued)}
+    return {"published": len(published), "queued": len(queued), "history_only": history_only}
 
 
 # ---------- notifications (queued; provider adapter attaches later) ----------
@@ -1373,6 +1416,7 @@ def _auto_merge_site(site_id):
                      (head, *g))
         for m_id in (i for i in g if i != head):
             db().execute("UPDATE task_occurrences SET task_id=? WHERE task_id=?", (head, m_id))
+            move_task_records(head, m_id)
             # sub-tasks of the cancelled task now hang under the task that stays
             db().execute("UPDATE tasks SET parent_task_id=? WHERE parent_task_id=? AND id != ?", (head, m_id, head))
             db().execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head, m_id))
@@ -1410,7 +1454,7 @@ def task_subitems_link(site_id):
         log_task_status(m, "תת-משימה", f"שויכה תחת משימה {main}")
     log_task_status(main, "משימה ראשית", f"תת-משימות: {', '.join(str(m) for m in members)}")
     db().commit()
-    return redirect(request.form.get("next") or url_for("site_view", site_id=site_id))
+    return redirect(_safe_next(request.form.get("next"), url_for("site_view", site_id=site_id)))
 
 
 @app.route("/sites/<int:site_id>/task-hygiene/auto-merge", methods=["POST"])
@@ -1430,7 +1474,7 @@ def tasks_auto_merge_all(token):
     Each site is handled on its own. Only the token holder can run it."""
     import hmac
     expected = os.environ.get("TASK_AUTOMERGE_TOKEN", "")
-    if not expected or not hmac.compare_digest(token, expected):
+    if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
         abort(404)
     results = {}
     for site in db().execute("SELECT id, name FROM sites").fetchall():
@@ -1501,14 +1545,53 @@ def duplicate_pairs(site_id):
     return out
 
 
+TASK_TABLES = ("task_status_log", "task_comments", "task_docs", "task_links", "task_assignments", "task_images",
+               "task_attachments", "task_closure_pending", "task_targets", "task_occurrences", "task_subitems",
+               "task_keywords")
+
+
+def delete_task_rows(task_id):
+    """Removes a task and everything recorded against it; tasks that pointed at it no longer do."""
+    d = db()
+    d.execute("DELETE FROM task_attachment_captions WHERE attachment_id IN "
+              "(SELECT id FROM task_attachments WHERE task_id=?)", (task_id,))
+    for table in TASK_TABLES:
+        d.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
+    d.execute("UPDATE tasks SET parent_task_id=NULL WHERE parent_task_id=?", (task_id,))
+    d.execute("UPDATE tasks SET merged_into=NULL WHERE merged_into=?", (task_id,))
+    d.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+
+
+def move_task_records(head, member):
+    """What people recorded on a merged task moves to the task that stays: comments, files, photos,
+    documents, personal links and the people on it (the head's responsible party stays responsible)."""
+    d = db()
+    for table in ("task_comments", "task_attachments", "task_docs", "task_links", "task_targets"):
+        d.execute(f"UPDATE {table} SET task_id=? WHERE task_id=?", (head, member))
+    d.execute("UPDATE OR IGNORE task_images SET task_id=? WHERE task_id=?", (head, member))
+    head_has_responsible = d.execute(
+        "SELECT 1 FROM task_assignments WHERE task_id=? AND is_responsible=1", (head,)).fetchone()
+    for a in d.execute("SELECT * FROM task_assignments WHERE task_id=?", (member,)).fetchall():
+        d.execute("INSERT OR IGNORE INTO task_assignments(task_id, contact_id, raw_name, confirmed, is_cc, is_responsible) "
+                  "VALUES (?,?,?,?,?,0)", (head, a["contact_id"], a["raw_name"], a["confirmed"], a["is_cc"]))
+        d.execute("UPDATE task_assignments SET confirmed=MAX(confirmed, ?) WHERE task_id=? AND contact_id=?",
+                  (a["confirmed"], head, a["contact_id"]))
+        if a["is_responsible"] and not head_has_responsible:
+            d.execute("UPDATE task_assignments SET is_responsible=1 WHERE task_id=? AND contact_id=?",
+                      (head, a["contact_id"]))
+            head_has_responsible = True
+    d.execute("DELETE FROM task_assignments WHERE task_id=?", (member,))  # a cancelled task sends no reminders
+    d.execute("DELETE FROM task_closure_pending WHERE task_id=?", (member,))
+
+
 def merge_tasks(head, members, note):
     """Members become part of head: their protocol history moves to it, sub-tasks hang under it, they are
     set to בוטלה with merged_into and leave the closure queue. Every step is logged."""
     for m in members:
         db().execute("UPDATE task_occurrences SET task_id=? WHERE task_id=?", (head, m))
+        move_task_records(head, m)
         db().execute("UPDATE tasks SET parent_task_id=? WHERE parent_task_id=? AND id != ?", (head, m, head))
         db().execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head, m))
-        db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (m,))
         log_task_status(m, "בוטלה", f"{note}: אוחדה לתוך משימה {head}")
     db().execute("UPDATE tasks SET parent_task_id=NULL WHERE id=? AND parent_task_id IN "
                  f"({','.join('?' * len(members))})", (head, *members))
@@ -1788,6 +1871,8 @@ def task_hygiene_merge(site_id):
         abort(400)
     for m in members:
         db().execute("UPDATE task_occurrences SET task_id=? WHERE task_id=?", (head, m))
+        move_task_records(head, m)
+        db().execute("UPDATE tasks SET parent_task_id=? WHERE parent_task_id=? AND id != ?", (head, m, head))
         db().execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head, m))
         log_task_status(m, "בוטלה", f"אוחדה לתוך משימה {head}")
     log_task_status(head, "נשארה לאחר איחוד", f"אוחדו אליה משימות: {', '.join(str(m) for m in members)}")
@@ -2601,10 +2686,6 @@ def assign_task(task_id):
                        message="המשימה שויכה.")
 
 
-def _safe_next(url, fallback):
-    return url if url and url.startswith("/") and not url.startswith("//") else fallback
-
-
 def _guard_task(task_id):
     """The task's row, for a change only a task manager may make (404 if missing, 403 otherwise)."""
     t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
@@ -2734,6 +2815,8 @@ def task_edit(task_id):
                      (topic, text, target, who, status, task_id))
         if status in CLOSED_STATUSES and status != t["status"]:
             db().execute("UPDATE tasks SET closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
+        elif status not in CLOSED_STATUSES:
+            db().execute("UPDATE tasks SET closed_at=NULL WHERE id=?", (task_id,))  # reopened: no close date
         log_task_status(task_id, status, "עריכה ידנית")
         db().commit()
         return redirect(back)
@@ -2961,7 +3044,8 @@ def _task_files_dir(site_id, task_id):
 
 def _safe_next(value, fallback):
     """Only a path inside this site is returned to; anything else goes to the fallback."""
-    return value if value and value.startswith("/") and not value.startswith("//") else fallback
+    ok = value and value.startswith("/") and not value.startswith(("//", "/\\")) and "\n" not in value
+    return value if ok else fallback
 
 
 def task_attachments_map(task_ids):
@@ -3070,7 +3154,7 @@ def task_status(task_id):
         db().execute("UPDATE tasks SET status=?, closed_at=? WHERE id=?",
                      (new_status, dt.date.today().isoformat(), task_id))
     else:
-        db().execute("UPDATE tasks SET status=? WHERE id=?", (new_status, task_id))
+        db().execute("UPDATE tasks SET status=?, closed_at=NULL WHERE id=?", (new_status, task_id))
     log_task_status(task_id, new_status, request.form.get("by", ""))
     db().commit()
     if new_status != "פתוחה":
@@ -3151,6 +3235,20 @@ def suggest_assignees(task_id):
                              (task_id, cid))
     db().commit()
     return found
+
+
+def transfer_assignments(task_id, new_text):
+    """A protocol moved the task to someone else: people no longer named in 'לטיפול' leave the task
+    (and stop getting its reminders); people copied on purpose stay. suggest_assignees then links the new names."""
+    for a in db().execute(
+            "SELECT a.contact_id, c.first_name, c.last_name FROM task_assignments a "
+            "JOIN contacts c ON c.id = a.contact_id WHERE a.task_id=? AND COALESCE(a.is_cc, 0)=0",
+            (task_id,)).fetchall():
+        first, last = (a["first_name"] or "").strip(), (a["last_name"] or "").strip()
+        names = [n for n in (f"{first} {last}".strip(), f"{first} {last[:1]}".strip() if last else "", first) if n]
+        if not any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", new_text) for n in names):
+            db().execute("DELETE FROM task_assignments WHERE task_id=? AND contact_id=?", (task_id, a["contact_id"]))
+            log_task_status(task_id, "הוסר מהמשימה", f"{first} {last}".strip() + ": הוחלף באחראי חדש בפרוטוקול")
 
 
 @app.route("/tasks/<int:task_id>/assignees/<int:contact_id>/confirm", methods=["POST"])
@@ -3735,6 +3833,8 @@ def meeting_update(meeting_id):
     except ValueError:
         day = m["meeting_date"]
     kind = norm_kind(request.form.get("kind") or m["kind"])
+    if kind not in PROTOCOL_KINDS:
+        abort(400)
     db().execute("UPDATE meetings SET meeting_date=?, kind=? WHERE id=?", (day, kind, meeting_id))
     db().commit()
     return redirect(url_for("site_audit", site_id=m["site_id"]))
@@ -3775,9 +3875,13 @@ def meeting_delete(meeting_id):
     d.execute("DELETE FROM admin_queue WHERE meeting_id=?", (meeting_id,))
     for tid in task_ids:
         if d.execute("SELECT 1 FROM task_occurrences WHERE task_id=?", (tid,)).fetchone() is None:
-            for table in ("task_status_log", "task_comments", "task_docs", "task_links", "task_assignments", "task_images"):
-                d.execute(f"DELETE FROM {table} WHERE task_id=?", (tid,))
-            d.execute("DELETE FROM tasks WHERE id=?", (tid,))
+            delete_task_rows(tid)
+    # tasks that stay and were last seen in this protocol now point at their latest remaining protocol
+    for t in d.execute("SELECT id FROM tasks WHERE last_meeting_id=?", (meeting_id,)).fetchall():
+        latest = d.execute(
+            "SELECT o.meeting_id FROM task_occurrences o JOIN meetings mm ON mm.id = o.meeting_id "
+            "WHERE o.task_id=? ORDER BY mm.meeting_date DESC, o.id DESC LIMIT 1", (t["id"],)).fetchone()
+        d.execute("UPDATE tasks SET last_meeting_id=? WHERE id=?", (latest[0] if latest else None, t["id"]))
     d.execute("DELETE FROM meetings WHERE id=?", (meeting_id,))
     d.commit()
     return redirect(url_for("site_audit", site_id=m["site_id"]))
@@ -5625,7 +5729,19 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
     tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
     tmp.write(pdf_bytes)
     tmp.close()
-    rows = extract_rows(tmp.name, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)), layout=layout)
+    try:
+        return _ingest_pdf_at(tmp.name, site_id, pdf_bytes, filename, kind, recipients, meta, mode,
+                              fallback_date, layout, force_date)
+    finally:
+        try:
+            os.unlink(tmp.name)  # the original is kept elsewhere (keep_original_pdf); the temp copy goes
+        except OSError:
+            pass
+
+
+def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, meta, mode,
+                   fallback_date, layout, force_date):
+    rows = extract_rows(tmp_path, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)), layout=layout)
     kind = norm_kind(kind)
     group = kind_group(kind)
     kmarks = ",".join("?" * len(group))
@@ -5654,7 +5770,7 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
             r["meeting_date"] = fallback_date
     if not rows:
         # A table whose columns could not be read is not silently empty: the admin maps its columns in review.
-        _rows, unknown = extract_rows_checked(tmp.name, layout=layout)
+        _rows, unknown = extract_rows_checked(tmp_path, layout=layout)
         reason = "תבנית טבלה לא מזוהה: יש למפות את העמודות" if unknown else "לא נמצאו שורות בקובץ"
         _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients)
         return []
@@ -5777,6 +5893,7 @@ def mail_poll_once():
         if claim.rowcount == 0:
             M.store(num, "+FLAGS", "\\Seen")
             continue
+        sender, subject, kind, recipients, pdfs = "", str(msg.get("Subject", "") or ""), None, "", []
         try:
             sender = parseaddr(msg.get("From", ""))[1].lower()
             subject = str(make_header(decode_header(msg.get("Subject", ""))))
@@ -5826,11 +5943,25 @@ def mail_poll_once():
                 "UPDATE mail_inbox SET sender=?, subject=?, site_id=?, status=? WHERE message_id=?",
                 (sender, subject, site_id, status, msg_id))
             db().commit()
-        except Exception:
-            # Release the claim so the next run retries this message instead of skipping it.
-            db().execute("DELETE FROM mail_inbox WHERE message_id=? AND status='בעיבוד'", (msg_id,))
-            db().commit()
-            raise
+        except Exception as exc:
+            # One bad message never stops the intake of the others. Its files are kept for the admin
+            # with the error; if even that fails, the claim is released and the next run retries it.
+            db().rollback()
+            status = f"שגיאה בעיבוד: {type(exc).__name__}: {str(exc)[:200]}"
+            try:
+                for fn, data in pdfs:
+                    _save_review({"message_id": msg_id, "received": dt.datetime.now().isoformat(timespec="minutes"),
+                                  "sender": sender, "subject": subject},
+                                 None, kind, status, fn, data, recipients)
+                _log_intake(None, "שגיאה בקליטת מייל", f"{subject} | {status}")
+                db().execute("UPDATE mail_inbox SET subject=?, status=? WHERE message_id=?", (subject, status, msg_id))
+                db().commit()
+            except Exception:
+                db().rollback()
+                db().execute("DELETE FROM mail_inbox WHERE message_id=? AND status='בעיבוד'", (msg_id,))
+                db().commit()
+                summary.append({"subject": subject, "status": status + " (ינוסה שוב)"})
+                continue
         M.store(num, "+FLAGS", "\\Seen")
         summary.append({"subject": subject, "status": status})
     M.logout()
@@ -5841,7 +5972,7 @@ def mail_poll_once():
 def mail_poll(token):
     import hmac
     expected = os.environ.get("MAIL_POLL_TOKEN", "")
-    if not expected or not hmac.compare_digest(token, expected):
+    if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
         abort(404)
     try:
         return jsonify(mail_poll_once())
@@ -6810,6 +6941,9 @@ def meeting_view(meeting_id):
 def meeting_review(meeting_id):
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
     rows = json.loads(m["staged_rows"] or "[]")
+    if request.method == "POST" and m["status"] == "published":
+        flash("הפרוטוקול כבר פורסם")
+        return redirect(url_for("site_view", site_id=m["site_id"]))
     if request.method == "POST":
         for i, r in enumerate(rows):
             before = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
