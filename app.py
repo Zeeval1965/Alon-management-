@@ -648,6 +648,7 @@ def publish_meeting(meeting_id):
     rows.sort(key=key)
 
     published, queued = [], []
+    resp_changes = 0  # responsibility changes recorded by this publish
     used = set()  # (task, protocol date): one task appears at most once per protocol
     for r in rows:
         number = str(r["number"]).strip()
@@ -683,6 +684,7 @@ def publish_meeting(meeting_id):
             same_topic = [t for t in candidates if topic_key and _words(t["topic"]) == topic_key]
             if same_topic:
                 parent_id = max(same_topic, key=lambda t: t["id"])["id"]
+        parent_id = _head_of(parent_id)  # one level only: never under another sub-task
         match = hits[0] if hits else None
         target_date = current_target_date(r["target"])
         if match is None:
@@ -709,6 +711,7 @@ def publish_meeting(meeting_id):
             if new_who and old_who and frozenset(_words(old_who)) != frozenset(_words(new_who)):
                 # responsibility changed: recorded as an event on the same task, not a new task
                 log_task_status(task_id, "שינוי אחראי", f"מ-{old_who} ל-{new_who} (פרוטוקול {day or meeting_id})")
+                resp_changes += 1
                 db().execute("UPDATE tasks SET assignee_text=? WHERE id=?", (new_who, task_id))
             if match["target_text"] != r["target"]:  # new estimate from this protocol
                 db().execute(
@@ -770,9 +773,6 @@ def publish_meeting(meeting_id):
         "SELECT DISTINCT task_id FROM task_occurrences WHERE meeting_id != ?", (meeting_id,)).fetchall()}
     new_count = sum(1 for t in pub_ids if t not in seen_elsewhere)
     day = meeting_day(rows) or str(meeting_id)
-    resp_changes = db().execute(
-        "SELECT COUNT(*) FROM task_status_log WHERE status='שינוי אחראי' AND handled_by LIKE ?",
-        (f"%(פרוטוקול {day}%",)).fetchone()[0]
     pending_close = db().execute(
         "SELECT COUNT(*) FROM task_closure_pending WHERE meeting_id=?", (meeting_id,)).fetchone()[0]
     kind_name = m["kind"] or ""
@@ -1227,6 +1227,14 @@ def protocol_parent_number(number):
     return text.split(".", 1)[0].strip() or None
 
 
+def _head_of(task_id):
+    """The main task of task_id: itself when it has no parent, else its parent (one level only)."""
+    if task_id is None:
+        return None
+    row = db().execute("SELECT parent_task_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+    return row[0] if row and row[0] and row[0] != task_id else task_id
+
+
 def link_protocol_subitems(site_id):
     """Sub-items of one main protocol item (9.1 and 9.2 under 9) with the same topic form one group.
     The earliest task of a group is the head; the others keep their own text, status and person and
@@ -1256,6 +1264,15 @@ def link_protocol_subitems(site_id):
         if len(ids) < 2:
             continue
         head = max(ids)  # sub-items hang under the latest task of their group
+        # The head never keeps pointing at one of its own sub-items: that made a loop and hid a task
+        # from the site page. Sub-tasks of a member move up to the head, so there stays one level.
+        marks = ",".join("?" * len(ids))
+        d.execute(f"UPDATE tasks SET parent_task_id=NULL WHERE id=? AND parent_task_id IN ({marks}) "
+                  "AND COALESCE(parent_manual,0)=0", (head, *ids))
+        others = [i for i in ids if i != head]
+        om = ",".join("?" * len(others))
+        d.execute(f"UPDATE tasks SET parent_task_id=? WHERE parent_task_id IN ({om}) AND id NOT IN ({marks}) "
+                  "AND COALESCE(parent_manual,0)=0", (head, *others, *ids))
         for tid in ids:
             if tid != head:
                 cur = d.execute("UPDATE tasks SET parent_task_id=? WHERE id=? AND COALESCE(parent_task_id,-1) != ?",
@@ -1293,8 +1310,12 @@ def _auto_merge_site(site_id):
             skipped += 1
             continue
         head = max(g)  # the latest task stays and shows the latest status; earlier history moves to it
+        db().execute(f"UPDATE tasks SET parent_task_id=NULL WHERE id=? AND parent_task_id IN ({','.join('?' * len(g))})",
+                     (head, *g))
         for m_id in (i for i in g if i != head):
             db().execute("UPDATE task_occurrences SET task_id=? WHERE task_id=?", (head, m_id))
+            # sub-tasks of the cancelled task now hang under the task that stays
+            db().execute("UPDATE tasks SET parent_task_id=? WHERE parent_task_id=? AND id != ?", (head, m_id, head))
             db().execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head, m_id))
             log_task_status(m_id, "בוטלה", f"אוחדה אוטומטית לתוך משימה {head}")
         log_task_status(head, "נשארה לאחר איחוד אוטומטי", f"אוחדו אליה: {', '.join(str(i) for i in g if i != head)}")
