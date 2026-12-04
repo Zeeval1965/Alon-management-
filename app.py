@@ -4988,6 +4988,7 @@ def admin_overview():
 <h4>שם הפרויקט בכותרת המייל, לכל אתר</h4>
 {% for s in sites_kw %}<form method="post" action="{{ url_for('mail_admin_update') }}" style="margin:4px 0"><input type="hidden" name="action" value="set_keyword"><input type="hidden" name="site_id" value="{{ s['id'] }}">{{ s['name'] }}: <input name="keyword" value="{{ s['kw'] }}"> <button>שמור</button></form>{% endfor %}
 <p><a href="{{ url_for('intake_log_view') }}">יומן קליטה וסיכומי פרסום</a></p>
+<p><a href="{{ url_for('repair_links_view') }}">תיקון שיוכי תת-משימה</a></p>
 <h4>ממתין לבדיקה ({{ pending|length }})</h4>
 <p class="note">קבצים שהקליטה לא החליטה לגביהם לבד: שולח לא מאושר, אתר או סוג לא מזוהים, או סיכום שכבר נקלט לאותו תאריך. בחר את האתר והסוג, ואז הקלט.</p>
 {% for r in pending %}
@@ -5634,6 +5635,73 @@ def admin_equivalences():
 """, by_site=by_site, kinds=EQUIV_KINDS,
         general=db().execute("SELECT * FROM equivalences WHERE site_id=? ORDER BY kind, variant",
                              (GENERAL_SITE_ID,)).fetchall())
+
+
+def parent_link_problems():
+    """Sub-task links in the data that hide a task or point the wrong way. Each site on its own.
+    Returns [(task, site name, problem in words, new parent id or None)]. The older of two tasks that
+    point at each other becomes the main task, as publishing does (new tasks hang under existing ones)."""
+    d = db()
+    rows = {r["id"]: r for r in d.execute(
+        "SELECT t.id, t.site_id, t.public_no, t.text, t.status, t.merged_into, t.parent_task_id, s.name AS site_name "
+        "FROM tasks t LEFT JOIN sites s ON s.id = t.site_id").fetchall()}
+    parent = {tid: r["parent_task_id"] for tid, r in rows.items() if r["parent_task_id"] is not None}
+    fixes = {}
+
+    def why(tid, text, new):
+        fixes[tid] = (text, new)
+        parent.pop(tid, None) if new is None else parent.__setitem__(tid, new)
+
+    for tid, p in sorted(parent.items()):
+        r, pr = rows[tid], rows.get(p)
+        if p == tid:
+            why(tid, "מצביעה על עצמה", None)
+        elif pr is None:
+            why(tid, f"משימה ראשית {p} לא קיימת", None)
+        elif pr["site_id"] != r["site_id"]:
+            why(tid, f"משימה ראשית {p} שייכת לאתר אחר", None)
+    for tid, p in sorted(parent.items()):  # loops: the older task becomes the main task
+        if parent.get(p) == tid and tid < p:
+            why(tid, f"הפניה מעגלית עם משימה {p}: המשימה הישנה הופכת לראשית", None)
+    for tid, p in sorted(parent.items()):  # main task cancelled in a merge: follow it to the task that stayed
+        target, seen = p, set()
+        while rows[target]["status"] == "בוטלה" and rows[target]["merged_into"] and target not in seen:
+            seen.add(target)
+            target = rows[target]["merged_into"]
+        if target != p:
+            why(tid, f"משימה ראשית {p} אוחדה לתוך {target}", None if target == tid else target)
+    for tid, p in sorted(parent.items()):  # one level only: hang under the top main task
+        root, seen = p, {tid}
+        while parent.get(root) is not None and root not in seen:
+            seen.add(root)
+            root = parent[root]
+        if root != p:
+            why(tid, f"משימה ראשית {p} היא בעצמה תת-משימה", None if root == tid else root)
+    return [(rows[tid], rows[tid]["site_name"] or "", text, new)
+            for tid, (text, new) in sorted(fixes.items(), key=lambda kv: (rows[kv[0]]["site_id"] or 0, kv[0]))]
+
+
+@app.route("/admin/repair-links", methods=["GET", "POST"])
+def repair_links_view():
+    """Admin: one-time repair of sub-task links. GET shows what would change; POST applies it."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    problems = parent_link_problems()
+    if request.method == "POST":
+        for t, _site, text, new in problems:
+            db().execute("UPDATE tasks SET parent_task_id=? WHERE id=?", (new, t["id"]))
+            log_task_status(t["id"], "תיקון שיוך", f"{text}. משימה ראשית: {t['parent_task_id']} ← {new or 'אין'}")
+        db().commit()
+        flash(f"תוקנו {len(problems)} שיוכים")
+        return redirect(url_for("repair_links_view"))
+    return page("תיקון שיוכי תת-משימה", """
+<p class="note">שיוכים שגורמים למשימה להיעלם מדף האתר או מצביעים למקום הלא נכון. כל אתר נבדק בנפרד. שום דבר לא משתנה עד שלוחצים "תקן", וכל תיקון נרשם בהיסטוריה של המשימה.</p>
+<table class="cards"><tr><th>אתר</th><th>#</th><th>משימה</th><th>סטטוס</th><th>הבעיה</th><th>ראשית היום</th><th>ראשית אחרי</th></tr>
+{% for t, site, text, new in problems %}<tr><td data-label="אתר">{{ site }}</td><td data-label="#">{{ t['public_no']|pubno }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="סטטוס">{{ t['status'] }}</td><td data-label="הבעיה">{{ text }}</td><td data-label="היום">{{ t['parent_task_id'] }}</td><td data-label="אחרי">{{ new or 'משימה ראשית' }}</td></tr>
+{% else %}<tr><td colspan="7">לא נמצאו שיוכים לתיקון</td></tr>{% endfor %}</table>
+{% if problems %}<form method="post"><button>תקן {{ problems|length }} שיוכים</button></form>{% endif %}
+<p><a href="{{ url_for('admin_overview') }}">חזרה לניהול</a></p>
+""", problems=problems)
 
 
 @app.route("/admin/intake-log")
