@@ -993,6 +993,7 @@ def site_manage(site_id):
         "closure": d.execute("SELECT COUNT(*) FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
                              (site_id,)).fetchone()[0],
         "duplicates": len(duplicate_pairs(site_id)),
+        "splits": len(split_fragments(site_id)),
     }
     hub = hub_groups(SITE_HUB, me, site_id, counts)
     body = HUB_TPL + """
@@ -1492,6 +1493,96 @@ def site_duplicates(site_id):
 """, s=s, pairs=pairs)
 
 
+def split_fragments(site_id):
+    """Protocols stored under a date other than the one in their file name: older intake split one file
+    into fragments by dates quoted inside it. One group per file: the date in its name, the meeting that
+    already has that date (target, or None) and the fragments. A group whose meetings are partly drafts
+    and partly published is marked manual: it is shown and never changed here."""
+    by_file = {}
+    for m in db().execute("SELECT id, kind, meeting_date, status, source_name, staged_rows FROM meetings "
+                          "WHERE site_id=? AND source_name IS NOT NULL ORDER BY id", (site_id,)).fetchall():
+        day = date_from_filename(m["source_name"])
+        if day:
+            by_file.setdefault((norm_kind(m["kind"]), m["source_name"], day), []).append(m)
+    groups = []
+    for (kind, name, day), ms in by_file.items():
+        parts = [m for m in ms if m["meeting_date"] != day]
+        if not parts:
+            continue
+        targets = [m for m in ms if m["meeting_date"] == day]
+        target = targets[0] if targets else None
+        statuses = {m["status"] for m in parts + targets}
+        groups.append({"key": str(parts[0]["id"]), "file": name, "kind": kind, "day": day, "target": target,
+                       "parts": [dict(p, rows=len(json.loads(p["staged_rows"] or "[]"))) for p in parts],
+                       "manual": len(statuses) > 1 or len(targets) > 1})
+    groups.sort(key=lambda g: g["day"])
+    return groups
+
+
+def merge_meeting_into(part_id, target_id):
+    """Move one fragment's rows and task history into the target protocol, then delete the fragment.
+    A task that already appears in the target keeps that one appearance."""
+    d = db()
+    for o in d.execute("SELECT id, task_id FROM task_occurrences WHERE meeting_id=?", (part_id,)).fetchall():
+        if d.execute("SELECT 1 FROM task_occurrences WHERE meeting_id=? AND task_id=?", (target_id, o["task_id"])).fetchone():
+            d.execute("DELETE FROM task_occurrences WHERE id=?", (o["id"],))
+        else:
+            d.execute("UPDATE task_occurrences SET meeting_id=? WHERE id=?", (target_id, o["id"]))
+    for table, col in (("task_targets", "meeting_id"), ("task_images", "meeting_id"), ("task_closure_pending", "meeting_id"),
+                       ("tasks", "last_meeting_id"), ("intake_log", "meeting_id"), ("admin_queue", "meeting_id")):
+        d.execute(f"UPDATE {table} SET {col}=? WHERE {col}=?", (target_id, part_id))
+    part_rows = json.loads(d.execute("SELECT staged_rows FROM meetings WHERE id=?", (part_id,)).fetchone()[0] or "[]")
+    target_rows = json.loads(d.execute("SELECT staged_rows FROM meetings WHERE id=?", (target_id,)).fetchone()[0] or "[]")
+    day = d.execute("SELECT meeting_date FROM meetings WHERE id=?", (target_id,)).fetchone()[0]
+    day_txt = _ddmmyy(day)
+    for r in part_rows:
+        r["meeting_date"] = day_txt
+    d.execute("UPDATE meetings SET staged_rows=? WHERE id=?",
+              (json.dumps(target_rows + part_rows, ensure_ascii=False), target_id))
+    d.execute("DELETE FROM meetings WHERE id=?", (part_id,))
+
+
+@app.route("/sites/<int:site_id>/split-repair", methods=["GET", "POST"])
+def site_split_repair(site_id):
+    """One time: join back protocols that an older intake split by dates quoted inside the file. Preview
+    first; only the files the supervisor marks are changed. Tasks keep their history."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    groups = split_fragments(site_id)
+    if request.method == "POST":
+        chosen = set(request.form.getlist("group"))
+        done = 0
+        for g in groups:
+            if g["key"] not in chosen or g["manual"]:
+                continue
+            parts = [p["id"] for p in g["parts"]]
+            if g["target"] is None:
+                target_id = parts.pop(0)
+                db().execute("UPDATE meetings SET meeting_date=? WHERE id=?", (g["day"], target_id))
+            else:
+                target_id = g["target"]["id"]
+            for pid in parts:
+                merge_meeting_into(pid, target_id)
+            _log_intake(site_id, "איחוד פרוטוקול מפוצל",
+                        f"{g['file']}: {len(g['parts'])} חלקים אוחדו לפרוטוקול אחד בתאריך {_ddmmyy(g['day'])}", target_id)
+            done += 1
+        db().commit()
+        flash(f"תוקנו {done} קבצים")
+        return redirect(url_for("site_split_repair", site_id=site_id))
+    return page("פרוטוקולים שהתפצלו - " + s["name"], """
+<p class="note">קליטה קודמת פיצלה קובץ אחד לכמה פרוטוקולים, לפי תאריכים שהופיעו בתוכו, ושמרה חלקים בתאריכים ישנים. כאן כל קובץ מוצג עם החלקים שלו. באישור, החלקים מאוחדים לפרוטוקול אחד בתאריך שבשם הקובץ. המשימות וההיסטוריה שלהן נשמרות; רק השיוך לפרוטוקול משתנה. קובץ שלא סומן לא משתנה.</p>
+<p class="note">אחרי האיחוד כדאי לעבור על <a href="{{ url_for('site_duplicates', site_id=s['id']) }}">משימות שנרשמו פעמיים</a>.</p>
+<form method="post"><table class="cards"><tr><th>לתקן</th><th>קובץ</th><th>תאריך לפי שם הקובץ</th><th>פרוטוקול קיים בתאריך הזה</th><th>חלקים בתאריכים אחרים</th></tr>
+{% for g in groups %}<tr><td data-label="לתקן">{% if g.manual %}<span class="note">לטיפול ידני (טיוטה ופרסום מעורבים)</span>{% else %}<input type="checkbox" name="group" value="{{ g.key }}">{% endif %}</td>
+<td data-label="קובץ">{{ g.file }}</td><td data-label="תאריך">{{ g.day|ddmmyy }}</td>
+<td data-label="קיים">{% if g.target %}<a href="{{ url_for('meeting_view', meeting_id=g.target['id']) }}">#{{ g.target['id'] }}</a>{% else %}<span class="note">אין; החלק הראשון יקבל את התאריך</span>{% endif %}</td>
+<td data-label="חלקים">{% for p in g.parts %}<a href="{{ url_for('meeting_view', meeting_id=p['id']) }}">#{{ p['id'] }}</a> · {{ p['meeting_date']|ddmmyy }} · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}<br>{% endfor %}</td></tr>
+{% else %}<tr><td colspan="5">לא נמצאו פרוטוקולים מפוצלים</td></tr>{% endfor %}</table>
+{% if groups %}<p><button>אחד את הקבצים שסומנו</button></p>{% endif %}</form>
+""", s=s, groups=groups)
+
+
 @app.route("/sites/<int:site_id>/task-hygiene/reject", methods=["POST"])
 def task_hygiene_reject(site_id):
     """Mark a proposed group as not to be merged. It will not be proposed again. Nothing else changes."""
@@ -1761,7 +1852,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks",
+    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "site_split_repair": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -3958,6 +4049,7 @@ SITE_HUB = [
         ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("כל הסיכומים שהגיעו", "meetings_index", "כולל טיוטות, נמענים וחיפוש לפי תאריך", None),
         ("ביקורת פרוטוקולים", "site_audit", "פרוטוקול שנקלט פעמיים ופערי תאריכים", None),
+        ("פרוטוקולים שהתפצלו", "site_split_repair", "קובץ אחד שנשמר כמה פעמים בתאריכים ישנים", "splits"),
         ("בדיקת Gmail של האתר", "site_gmail_check", "מה הגיע במייל לאתר, בלי לקלוט", None),
     ]),
     ("המשכיות ואיחוד משימות", [
@@ -5281,9 +5373,17 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
     group = kind_group(kind)
     kmarks = ",".join("?" * len(group))
     named = date_from_filename(filename)
+    if named:
+        # A file named with a date is one protocol of that date. A date printed inside it (a page that
+        # quotes an earlier meeting) does not split it into fragments of other dates.
+        named_txt = dt.date.fromisoformat(named).strftime("%d.%m.%y")
+        inner = {parse_date(r.get("meeting_date")) for r in rows if r.get("meeting_date")} - {named, None}
+        if inner:
+            _log_intake(site_id, "תאריך לפי שם הקובץ",
+                        f"{filename}: בתוך הקובץ הופיעו גם התאריכים {', '.join(sorted(inner))}; הקובץ נקלט כפרוטוקול אחד של {named_txt}")
+        for r in rows:
+            r["meeting_date"] = named_txt
     for r in rows:
-        if not r.get("meeting_date") and named:
-            r["meeting_date"] = dt.date.fromisoformat(named).strftime("%d.%m.%y")
         if not r.get("meeting_date") and fallback_date:
             r["meeting_date"] = fallback_date
     if not rows:

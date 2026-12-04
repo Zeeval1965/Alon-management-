@@ -1,0 +1,70 @@
+"""A file named with a date is one protocol of that date, even when a page inside it quotes an earlier
+meeting date. Protocols an older intake split that way are joined back only on the supervisor's approval."""
+import io
+import json
+from unittest import mock
+
+from test_app import AppTestCase
+import app as A
+
+
+def row(n, task, date):
+    return {"number": n, "topic": "מעליות", "task": task, "assignee": "דני", "target": "לידיעה", "meeting_date": date}
+
+
+class SplitRepairTests(AppTestCase):
+    def test_file_date_wins_over_dates_quoted_inside(self):
+        rows = [row("1", "בדיקת מעלית ראשית בבניין", "19.10.25"), row("13", "פתרון חימום מים בבניין לשימור", "14.09.25")]
+        c = self.login("admin@test")
+        with mock.patch.object(A, "extract_rows", return_value=rows):
+            c.post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (io.BytesIO(b"%PDF-1.4"), "סיכום פגישה- 19.10.2025.pdf")},
+                   content_type="multipart/form-data")
+        got = [tuple(r) for r in self._q("SELECT meeting_date, staged_rows FROM meetings")]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "2025-10-19")
+        self.assertEqual(len(json.loads(got[0][1])), 2)
+
+    def _q(self, sql, args=()):
+        with A.app.app_context():
+            return A.db().execute(sql, args).fetchall()
+
+    def _pub(self, rows, day_txt, name):
+        with A.app.app_context():
+            d = A.db()
+            mid = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1,'ביצוע',?,?,?)",
+                            (name, json.dumps(rows, ensure_ascii=False), A.parse_date(day_txt))).lastrowid
+            A.publish_meeting(mid)
+            return mid
+
+    def test_fragments_are_joined_back_only_when_approved(self):
+        name = "סיכום פגישה- 19.10.2025.pdf"
+        frag = self._pub([row("13", "פתרון חימום מים בבניין לשימור", "14.09.25")], "14.09.25", name)
+        main = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "19.10.25")], "19.10.25", name)
+        with A.app.app_context():
+            groups = A.split_fragments(1)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["target"]["id"], main)
+        c = self.login("sup@test")
+        self.assertIn("פרוטוקולים שהתפצלו", c.get("/sites/1/split-repair").get_data(as_text=True))
+        c.post("/sites/1/split-repair", data={})
+        self.assertEqual(len(self._q("SELECT id FROM meetings")), 2)
+        c.post("/sites/1/split-repair", data={"group": groups[0]["key"]})
+        self.assertEqual([r[0] for r in self._q("SELECT id FROM meetings")], [main])
+        self.assertEqual(len(self._q("SELECT id FROM task_occurrences WHERE meeting_id=?", (main,))), 2)
+        self.assertEqual(len(self._q("SELECT id FROM task_occurrences WHERE meeting_id=?", (frag,))), 0)
+        staged = json.loads(self._q("SELECT staged_rows FROM meetings WHERE id=?", (main,))[0][0])
+        self.assertEqual({r["meeting_date"] for r in staged}, {"19.10.25"})
+        with A.app.app_context():
+            self.assertEqual(A.split_fragments(1), [])
+
+    def test_a_file_with_only_fragments_gets_the_file_date(self):
+        name = "סיכום פגישה- 28.09.2025.pdf"
+        a = self._pub([row("1", "פתרון חימום מים בבניין לשימור", "14.09.25")], "14.09.25", name)
+        self._pub([row("2", "בדיקת מעלית ראשית בבניין", "18.09.25")], "18.09.25", name)
+        with A.app.app_context():
+            key = A.split_fragments(1)[0]["key"]
+        self.login("sup@test").post("/sites/1/split-repair", data={"group": key})
+        self.assertEqual([tuple(r) for r in self._q("SELECT id, meeting_date FROM meetings")], [(a, "2025-09-28")])
+
+    def test_owner_cannot_open_the_repair(self):
+        self.assertEqual(self.login("owner@test").get("/sites/1/split-repair").status_code, 403)
