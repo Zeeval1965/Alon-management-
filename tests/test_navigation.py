@@ -23,9 +23,16 @@ class MenuDefinitionTests(unittest.TestCase):
         self.assertEqual(len(labels), len(set(labels)))
         self.assertEqual(len(endpoints), len(set(endpoints)))
 
-    def test_admin_site_tools_are_not_open_to_other_roles(self):
-        for _, endpoint in A.ADMIN_SITE_TOOLS:
-            self.assertNotIn(endpoint, A.SECTION_OF, endpoint)
+    def test_app_hub_screens_are_not_open_to_site_roles(self):
+        for _, items in A.APP_HUB:
+            for label, endpoint, _, _ in items:
+                self.assertNotIn(endpoint, A.SECTION_OF, label)
+
+    def test_every_hub_endpoint_exists(self):
+        for hub in (A.SITE_HUB, A.APP_HUB):
+            for _, items in hub:
+                for label, endpoint, _, _ in items:
+                    self.assertIn(endpoint, A.app.view_functions, label)
 
 
 class SupervisorMenuTests(AppTestCase):
@@ -39,7 +46,14 @@ class SupervisorMenuTests(AppTestCase):
         html = c.get("/sites/1/updates").get_data(as_text=True)  # the updates page side bar holds the screens
         for label in ("החלטות", "פיקוח", "התקדמות", "צימודי מילים ונושאים", "לוח התקדמות"):
             self.assertIn(label, html)
-        self.assertNotIn("בדיקת כללי משימות", c.get("/sites/1").get_data(as_text=True))  # admin tools stay out of a supervisor's menu
+        self.assertNotIn("בדיקת כללי משימות", c.get("/sites/1").get_data(as_text=True))  # management screens live on the hub
+        hub = c.get("/sites/1/manage")
+        self.assertEqual(hub.status_code, 200)
+        html = hub.get_data(as_text=True)
+        for label in ("קליטת פרוטוקולים", "משימות שנרשמו פעמיים", "ממתינות לסגירה ותיקונים", "לוח התקדמות לפי נושא"):
+            self.assertIn(label, html)
+        self.assertNotIn("ניהול כללי", html)  # the app-admin page is admin only
+        self.assertEqual(c.get("/admin").status_code, 403)
 
 
 class OwnerMenuTests(AppTestCase):
@@ -53,12 +67,23 @@ class OwnerMenuTests(AppTestCase):
 
 
 class AdminMenuTests(AppTestCase):
-    def test_admin_sees_site_tools_group(self):
+    def test_site_hub_holds_the_site_tools_and_app_hub_holds_the_app_tools(self):
         c = self.login("admin@test")
-        html = c.get("/sites/1").get_data(as_text=True)
-        for label in ("כלי מנהל", "בדיקת כללי משימות", "בדיקת המשכיות", "תור מנהל", "בדיקת Gmail"):
-            self.assertIn(label, html)
+        site = c.get("/sites/1/manage").get_data(as_text=True)
+        for label in ("בדיקת כללי משימות ואיחוד", "בדיקת המשכיות", "בדיקת Gmail של האתר", "הגדרות אתר"):
+            self.assertIn(label, site)
+        app_page = c.get("/admin").get_data(as_text=True)
+        for label in ("יומן קליטה וסיכומי פרסום", "תור מנהל", "איחוד סוג פרוטוקול", "תיקון שיוכי תת-משימה", "ניהול אתר"):
+            self.assertIn(label, app_page)
         self.assertEqual(c.get("/sites/1/task-hygiene").status_code, 200)
+
+    def test_main_bar_is_trimmed(self):
+        admin = self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn("ניהול כללי", admin)
+        self.assertNotIn("ייבוא אנשי קשר", admin)
+        self.assertNotIn("כלי מנהל", admin)
+        sup = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertNotIn("ניהול כללי", sup)
 
 
 if __name__ == "__main__":

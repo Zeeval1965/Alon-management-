@@ -23,11 +23,16 @@ SITE_SUBJECT_PHRASES = {
 
 
 def route_subject(subject, phrases=None):
-    """Return the site name for a subject, or None. A subject that matches two sites is not routed."""
+    """Return the site name for a subject, or None. A subject that matches two sites is not routed.
+    phrases: site name -> one phrase, or a list of phrases (the site's name and its mail keyword)."""
     phrases = SITE_SUBJECT_PHRASES if phrases is None else phrases
     # Collapse runs of spaces: senders often type a double space inside a site name.
     subject = " ".join((subject or "").split())
-    hits = [site for site, phrase in phrases.items() if " ".join(phrase.split()) in subject]
+    hits = []
+    for site, value in phrases.items():
+        options = [value] if isinstance(value, str) else list(value)
+        if any(p and " ".join(p.split()) and " ".join(p.split()) in subject for p in options):
+            hits.append(site)
     return hits[0] if len(hits) == 1 else None
 
 

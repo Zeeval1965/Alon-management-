@@ -1311,7 +1311,7 @@ class SideMenuTests(AppTestCase):
         html = self.login("admin@test").get("/sites/1").get_data(as_text=True)
         self.assertIn('class="side"', html)
         self.assertIn("ניהול כללי", html)
-        self.assertIn("אתר חדש", html)
+        self.assertIn("אתר חדש", self.login("admin@test").get("/admin").get_data(as_text=True))
 
     def test_menu_shows_only_screens_the_role_may_open(self):
         html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
@@ -1694,10 +1694,14 @@ class AuditActionsTests(AppTestCase):
 
     def test_update_changes_date_and_kind(self):
         mid = self._published("02.11.26", "בדיקת חשמל לקומה ראשונה בבניין")
-        self.login("admin@test").post(f"/meetings/{mid}/update", data={"meeting_date": "2026-11-05", "kind": "שבועית"})
+        self.login("admin@test").post(f"/meetings/{mid}/update", data={"meeting_date": "2026-11-05", "kind": "שימור"})
         with A.app.app_context():
             row = A.db().execute("SELECT meeting_date, kind FROM meetings WHERE id=?", (mid,)).fetchone()
-        self.assertEqual((row["meeting_date"], row["kind"]), ("2026-11-05", "שבועית"))
+        self.assertEqual((row["meeting_date"], row["kind"]), ("2026-11-05", "שימור"))
+        # weekly and execution are one kind: a weekly choice is stored as execution
+        self.login("admin@test").post(f"/meetings/{mid}/update", data={"meeting_date": "2026-11-05", "kind": "שבועית"})
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT kind FROM meetings WHERE id=?", (mid,)).fetchone()[0], "ביצוע")
 
 
 class ProtocolPicturesTests(AppTestCase):

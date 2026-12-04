@@ -619,11 +619,26 @@ def protocol_already_has(task_id, iso_date):
            WHERE o.task_id=? AND mm.meeting_date=?""", (task_id, iso_date)).fetchone() is not None
 
 
+EXECUTION_KINDS = ("ביצוע", "שבועית")  # a weekly protocol is an execution protocol: one kind
+PROTOCOL_KINDS = ("ביצוע", "תכנון להיתר", "שימור", "סופרפוזיציה")  # the kinds a protocol is stored as
+
+
+def norm_kind(kind):
+    """The kind a protocol is stored and compared as. 'שבועית' (older protocols) is 'ביצוע'."""
+    return "ביצוע" if kind in EXECUTION_KINDS else kind
+
+
+def kind_group(kind):
+    """Stored kinds that count as the same kind (older weekly protocols were stored as 'שבועית')."""
+    return EXECUTION_KINDS if kind in EXECUTION_KINDS else (kind,)
+
+
 def _same_kind_task_ids(site_id, kind):
     """Ids of the site's tasks that appear in at least one protocol of this kind."""
+    group = kind_group(kind)
     return {r[0] for r in db().execute(
         "SELECT DISTINCT o.task_id FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
-        "WHERE m.site_id=? AND m.kind=?", (site_id, kind)).fetchall()}
+        f"WHERE m.site_id=? AND m.kind IN ({','.join('?' * len(group))})", (site_id, *group)).fetchall()}
 
 
 def _log_intake(site_id, event, summary, meeting_id=None):
@@ -751,13 +766,13 @@ def publish_meeting(meeting_id):
 
     # Done by removal: only for full protocols, only tasks that were in this protocol's
     # listing and are missing from it. Tasks matched into the queue are not closed.
-    if m["kind"] in ("ביצוע", "שבועית"):
+    if m["kind"] in EXECUTION_KINDS:
         listed_ids = set(published)
-        # only tasks from the same kind of protocol: a weekly report does not close execution items
+        # only tasks from the same kind of protocol (weekly and execution are one kind)
         gone = db().execute(
             """SELECT t.id FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
-               WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind=? AND t.last_meeting_id != ?""",
-            (site_id, m["kind"], meeting_id)).fetchall()
+               WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?""",
+            (site_id, *EXECUTION_KINDS, meeting_id)).fetchall()
         for t in gone:
             if t["id"] not in listed_ids:
                 db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
@@ -957,11 +972,22 @@ def site_schedule(site_id):
 
 @app.route("/sites/<int:site_id>/manage")
 def site_manage(site_id):
-    """Site administration: guest link, daily and weekly digest settings, and the construction schedule."""
+    """Site management: every screen needed to run the site (SITE_HUB, by role), with what is waiting,
+    then the site settings: guest link, digest settings and the construction schedule."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
-    body = """
-<h3>ניהול אתר</h3>
+    d = db()
+    counts = {
+        "drafts": d.execute("SELECT COUNT(*) FROM meetings WHERE site_id=? AND status!='published'", (site_id,)).fetchone()[0]
+                  + d.execute("SELECT COUNT(*) FROM mail_review WHERE site_id=? AND status='ממתין'", (site_id,)).fetchone()[0],
+        "yellow": len(_yellow_rows(site_id)),
+        "closure": d.execute("SELECT COUNT(*) FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
+                             (site_id,)).fetchone()[0],
+        "duplicates": len(duplicate_pairs(site_id)),
+    }
+    hub = hub_groups(SITE_HUB, me, site_id, counts)
+    body = HUB_TPL + """
+<h3>הגדרות אתר</h3>
 {% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
@@ -970,11 +996,8 @@ def site_manage(site_id):
 <h3>לוח זמנים לבנייה</h3>
 <p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
-<h3>כלים נוספים</h3>
-<p><a href="{{ url_for('continuity_view', site_id=s['id']) }}">דוח המשכיות</a>{% if is_admin %} · <a href="{{ url_for('task_statuses_view') }}">סטטוסים: הוספת סטטוס חדש</a>{% endif %}</p>
-<p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
 """
-    return page("ניהול אתר - " + s["name"], body, s=s, is_admin=bool(me and me["is_admin"]), weekdays=WEEKDAYS,
+    return page("ניהול אתר - " + s["name"], body, s=s, hub=hub, is_admin=bool(me and me["is_admin"]), weekdays=WEEKDAYS,
                 land_txt=_dmy(s["land_date"]), delivery_txt=_dmy(s["delivery_date"]),
                 months_strip=construction_months_strip(s["land_date"], s["months_total"]),
                 month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
@@ -1370,6 +1393,96 @@ def task_hygiene_review_csv(site_id):
     return _csv_download("review_site_%d.csv" % site_id, header, rows)
 
 
+DUPLICATE_MIN_SCORE = 0.5  # share of the shorter text's words found in the other one
+
+
+def duplicate_pairs(site_id):
+    """A task waiting for closure (it dropped out of the latest full protocol) and an open task of the same
+    topic opened in a later protocol are probably the same matter, recorded twice. Each waiting task gets its
+    most similar candidate; each candidate is used once. Nothing is merged here: a person approves each pair.
+    Returns [{"old", "new", "score"}], most similar first."""
+    pairs_map = topic_pair_map(site_id)
+
+    def topic(raw):
+        key = task_hygiene.normalize_topic(raw)
+        return task_hygiene.normalize_topic(pairs_map.get(key, key))
+    old = db().execute(
+        "SELECT t.* FROM tasks t JOIN task_closure_pending p ON p.task_id = t.id WHERE t.site_id=? "
+        "AND COALESCE(t.status,'') NOT IN ('בוצע','בוטלה','החלטה')", (site_id,)).fetchall()
+    old_ids = {t["id"] for t in old}
+    new = [t for t in db().execute(
+        "SELECT * FROM tasks WHERE site_id=? AND COALESCE(status,'') NOT IN ('בוצע','בוטלה','החלטה') "
+        "AND merged_into IS NULL", (site_id,)).fetchall() if t["id"] not in old_ids]
+    scored = []
+    for o in old:
+        for n in new:
+            if n["id"] <= o["id"] or not topic(o["topic"]) or topic(o["topic"]) != topic(n["topic"]):
+                continue
+            score = task_hygiene.containment(o["text"] or "", n["text"] or "")
+            if score >= DUPLICATE_MIN_SCORE:
+                scored.append((score, task_hygiene.similarity(o["text"] or "", n["text"] or ""), o, n))
+    scored.sort(key=lambda s: (-s[0], -s[1], s[2]["id"]))
+    used_old, used_new, out = set(), set(), []
+    for score, _sim, o, n in scored:
+        if o["id"] in used_old or n["id"] in used_new:
+            continue
+        used_old.add(o["id"])
+        used_new.add(n["id"])
+        out.append({"old": o, "new": n, "score": round(100 * score)})
+    return out
+
+
+def merge_tasks(head, members, note):
+    """Members become part of head: their protocol history moves to it, sub-tasks hang under it, they are
+    set to בוטלה with merged_into and leave the closure queue. Every step is logged."""
+    for m in members:
+        db().execute("UPDATE task_occurrences SET task_id=? WHERE task_id=?", (head, m))
+        db().execute("UPDATE tasks SET parent_task_id=? WHERE parent_task_id=? AND id != ?", (head, m, head))
+        db().execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head, m))
+        db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (m,))
+        log_task_status(m, "בוטלה", f"{note}: אוחדה לתוך משימה {head}")
+    db().execute("UPDATE tasks SET parent_task_id=NULL WHERE id=? AND parent_task_id IN "
+                 f"({','.join('?' * len(members))})", (head, *members))
+    log_task_status(head, "נשארה לאחר איחוד", f"{note}: אוחדו אליה משימות {', '.join(str(m) for m in members)}")
+
+
+@app.route("/sites/<int:site_id>/duplicates", methods=["GET", "POST"])
+def site_duplicates(site_id):
+    """Pairs of tasks that are probably one matter recorded twice (see duplicate_pairs). The supervisor
+    approves each pair; the later task stays, with the earlier one's history."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    pairs = duplicate_pairs(site_id)
+    if request.method == "POST":
+        valid = {(p["old"]["id"], p["new"]["id"]) for p in pairs}
+        done = 0
+        for value in request.form.getlist("pair"):
+            try:
+                o, n = (int(x) for x in value.split(":"))
+            except ValueError:
+                abort(400)
+            if (o, n) not in valid:
+                abort(400)
+            merge_tasks(n, [o], "המשך שלא זוהה בקליטה")
+            done += 1
+        if done:
+            _log_intake(site_id, "איחוד כפולות", f"אושרו {done} זוגות: המשימה הישנה אוחדה לתוך החדשה")
+        db().commit()
+        flash(f"אוחדו {done} זוגות")
+        return redirect(url_for("site_duplicates", site_id=site_id))
+    return page("משימות שנרשמו פעמיים - " + s["name"], """
+<p class="note">בכל זוג: משימה שלא הופיעה בפרוטוקול האחרון וממתינה לאישור סגירה, ומשימה חדשה באותו נושא שנפתחה אחריה בנוסח דומה. כנראה זה אותו עניין שלא זוהה כהמשך. סמנו את הזוגות הנכונים: המשימה החדשה נשארת, וההיסטוריה של הישנה עוברת אליה. זוג שלא סומן לא משתנה.</p>
+<form method="post"><table class="cards"><tr><th>לאחד</th><th>נושא</th><th>משימה ישנה (ממתינה לסגירה)</th><th>משימה חדשה</th><th>דמיון</th></tr>
+{% for p in pairs %}<tr><td data-label="לאחד"><input type="checkbox" name="pair" value="{{ p.old['id'] }}:{{ p.new['id'] }}"></td><td data-label="נושא">{{ p.old['topic'] or '' }}</td>
+<td data-label="ישנה">{{ p.old['public_no']|pubno }} · {{ p.old['text'] }}<br><span class="note">{{ p.old['assignee_text'] or '' }} · {{ p.old['target_text'] or '' }}</span></td>
+<td data-label="חדשה">{{ p.new['public_no']|pubno }} · {{ p.new['text'] }}<br><span class="note">{{ p.new['assignee_text'] or '' }} · {{ p.new['target_text'] or '' }}</span></td>
+<td data-label="דמיון">{{ p.score }}%</td></tr>
+{% else %}<tr><td colspan="5">לא נמצאו זוגות</td></tr>{% endfor %}</table>
+{% if pairs %}<p><button>אחד את הזוגות שסומנו</button></p>{% endif %}</form>
+""", s=s, pairs=pairs)
+
+
 @app.route("/sites/<int:site_id>/task-hygiene/reject", methods=["POST"])
 def task_hygiene_reject(site_id):
     """Mark a proposed group as not to be merged. It will not be proposed again. Nothing else changes."""
@@ -1639,7 +1752,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_subitems_link": "tasks",
+    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -2400,9 +2513,22 @@ def meetings_index(site_id):
 
 
 def _site_phrases():
-    """Site name -> mail keyword, from the database. The same keyword decides the site in mail intake."""
-    return {r["name"]: r["mail_keyword"] for r in db().execute(
-        "SELECT name, mail_keyword FROM sites WHERE IFNULL(mail_keyword,'') != ''").fetchall()}
+    """Site name -> [site name, mail keyword]. A subject belongs to a site when it holds either one;
+    the same rule decides the site in mail intake (site_for_subject)."""
+    return {r["name"]: [p for p in (r["name"], r["mail_keyword"]) if (p or "").strip()]
+            for r in db().execute("SELECT name, mail_keyword FROM sites").fetchall()}
+
+
+def site_for_subject(subject):
+    """(site row or None, how many sites matched). A subject matches a site when it contains the site's
+    name or its mail keyword (spaces collapsed). Two or more sites is never guessed."""
+    norm = " ".join((subject or "").split())
+    matches = []
+    for site in db().execute("SELECT id, name, mail_keyword FROM sites").fetchall():
+        phrases = [" ".join((p or "").split()) for p in (site["name"], site["mail_keyword"])]
+        if any(p and p in norm for p in phrases):
+            matches.append(site)
+    return (matches[0] if len(matches) == 1 else None), len(matches)
 
 
 def _gmail_check_page(title, note, scan):
@@ -3245,7 +3371,7 @@ def site_audit(site_id):
         if a["day"] is None:
             a["flags"].append("תאריך לא זוהה")
         for b in items[:i]:
-            if a["day"] and b["day"] == a["day"] and b["m"]["kind"] == a["m"]["kind"]:
+            if a["day"] and b["day"] == a["day"] and norm_kind(b["m"]["kind"]) == norm_kind(a["m"]["kind"]):
                 a["flags"].append(f"כפילות תאריך עם פגישה #{b['m']['id']}")
                 break
         for b in items[:i]:
@@ -3256,7 +3382,7 @@ def site_audit(site_id):
     # Continuity per kind, in date order.
     by_kind = {}
     for it in items:
-        by_kind.setdefault(it["m"]["kind"], []).append(it)
+        by_kind.setdefault(norm_kind(it["m"]["kind"]), []).append(it)
     for kind, its in by_kind.items():
         its.sort(key=lambda it: (it["day"] or "9999-99-99", it["m"]["id"]))
         prev = None
@@ -3264,7 +3390,7 @@ def site_audit(site_id):
             if prev and prev["day"] and it["day"]:
                 gap = (dt.date.fromisoformat(it["day"]) - dt.date.fromisoformat(prev["day"])).days
                 it["gap"] = gap
-                if kind == "שבועית" and gap != 7:
+                if kind == "ביצוע" and gap != 7:  # execution (weekly) protocols come every 7 days
                     it["flags"].append(f"פער של {gap} ימים (צפוי 7)")
             prev = it
 
@@ -3280,11 +3406,11 @@ def site_audit(site_id):
 <td>{{ it['gap'] if it['gap'] is not none else '' }}</td><td>{{ it['flags']|join(' · ') if it['flags'] else 'תקין' }}</td>
 <td><a href="{{ url_for('meeting_view', meeting_id=it['m']['id']) }}">פתיחה</a>
 <form method="post" action="{{ url_for('meeting_update', meeting_id=it['m']['id']) }}" style="display:inline">
-<input type="date" name="meeting_date" value="{{ it['m']['meeting_date'] or '' }}"> <select name="kind"><option{% if it['m']['kind']=='ביצוע' %} selected{% endif %}>ביצוע</option><option{% if it['m']['kind']=='שבועית' %} selected{% endif %}>שבועית</option><option{% if it['m']['kind']=='סופרפוזיציה' %} selected{% endif %}>סופרפוזיציה</option></select> <button>שמירה</button></form>
+<input type="date" name="meeting_date" value="{{ it['m']['meeting_date'] or '' }}"> <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option{% if norm_kind(it['m']['kind']) == k %} selected{% endif %}>{{ k }}</option>{% endfor %}</select> <button>שמירה</button></form>
 <form method="post" action="{{ url_for('meeting_delete', meeting_id=it['m']['id']) }}" style="display:inline" onsubmit="return confirm('למחוק את הפרוטוקול ואת המשימות שנוצרו רק ממנו? הפעולה אינה הפיכה.')">
 <input type="hidden" name="confirm" value="מחק"><button>מחיקה</button></form></td></tr>
 {% else %}<tr><td colspan="8">אין פרוטוקולים שפורסמו</td></tr>{% endfor %}</table>
-""", s=s, items=items, problems=problems)
+""", s=s, items=items, problems=problems, norm_kind=norm_kind)
 
 
 @app.route("/meetings/<int:meeting_id>/update", methods=["POST"])
@@ -3295,7 +3421,7 @@ def meeting_update(meeting_id):
         day = dt.date.fromisoformat(request.form.get("meeting_date", "")).isoformat()
     except ValueError:
         day = m["meeting_date"]
-    kind = request.form.get("kind") or m["kind"]
+    kind = norm_kind(request.form.get("kind") or m["kind"])
     db().execute("UPDATE meetings SET meeting_date=?, kind=? WHERE id=?", (day, kind, meeting_id))
     db().commit()
     return redirect(url_for("site_audit", site_id=m["site_id"]))
@@ -3741,15 +3867,21 @@ dialog{border:1px solid var(--gray-line);border-radius:8px;padding:16px;box-shad
 .side-sep{border-top:1px solid #DDD;margin:8px 0}
 main{flex:1;min-width:0}
 .shell>main{width:80%;max-width:none;margin:0 auto}
+.hub{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin:10px 0 22px}
+.hub section{border:1px solid var(--gray-line);border-top:4px solid var(--red);border-radius:6px;padding:10px 12px;background:#fff}
+.hub h4{margin:0 0 6px;font-size:17px}
+.hub a{display:block;padding:7px 4px;border-bottom:1px solid var(--gray-light);color:#222;text-decoration:none}
+.hub a:last-child{border-bottom:0}.hub a:hover{background:var(--gray-light)}
+.hub small{display:block;color:var(--gray);font-size:13px}
+.hub .cnt{display:inline-block;min-width:22px;text-align:center;background:var(--red);color:#fff;border-radius:11px;font-size:13px;padding:0 6px}
 @media (max-width:640px){main{padding:10px 8px;width:100%;margin:0}.shell>main{width:100%;margin:0}h2{font-size:20px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:15px;padding:6px;white-space:normal}input,select,textarea{max-width:100%;box-sizing:border-box}button{min-height:40px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}}
 @media (max-width:640px){header{padding:8px 10px;display:flex;align-items:center;flex-wrap:nowrap;gap:10px}header b{font-size:15px;white-space:nowrap}header a{margin-left:0;font-size:13px;white-space:nowrap}header{overflow-x:auto}html,body{max-width:100vw;overflow-x:hidden}.shell{flex-direction:column;width:100%;min-width:0}.shell>main{min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}.side{flex:none;min-height:0;display:flex;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;padding:6px 8px;gap:4px;-webkit-overflow-scrolling:touch}.side a{padding:7px 12px;font-size:14px;flex:0 0 auto;border-radius:16px;background:#fff;border:1px solid #E0E0E0}.side a.on,.side a[aria-current]{background:var(--red);color:#fff;border-color:var(--red)}.side-title,.side-sep{display:none}}
 </style></head><body>
 <header><b>{{ brand }}</b>
-{% if home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}<a href="{{ url_for('sites') }}">אתרים</a>{% if can_import %}<a href="{{ url_for('contacts_import') }}">ייבוא אנשי קשר</a>{% endif %}</header>
+{% if home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}<a href="{{ url_for('sites') }}">אתרים</a>{% if app_admin_url %}<a href="{{ app_admin_url }}">ניהול כללי</a>{% endif %}</header>
 {% if crumbs %}<nav class="crumbs">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% else %}<b>{{ c[0] }}</b>{% endif %}{% endfor %}</nav>{% endif %}
-<div class="shell">{% if side or side_admin %}<aside class="side">{% if side_title %}<div class="side-title">{{ side_title }}</div>{% endif %}
+<div class="shell">{% if side %}<aside class="side">{% if side_title %}<div class="side-title">{{ side_title }}</div>{% endif %}
 {% for g in side_groups %}<div class="side-title">{{ g['name'] }}</div>{% for it in g['items'] %}<a href="{{ it['url'] }}" class="{{ 'on' if it['on'] else '' }}">{{ it['label'] }}</a>{% endfor %}{% endfor %}
-{% if side_admin %}<div class="side-sep"></div>{% for it in side_admin %}<a href="{{ it['url'] }}" class="{{ 'on' if it['on'] else '' }}">{{ it['label'] }}</a>{% endfor %}{% endif %}
 </aside>{% endif %}
 <main><h2>{{ title }}</h2>
 {% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
@@ -3801,19 +3933,106 @@ main{flex:1;min-width:0}
 
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
-    ("אתר", "ניהול אתר", "site_manage", "tasks"),
-    ("משימות", "עדכוני משימות ופרוטוקולים", "site_updates", "tasks"),
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
-    # Every other protocol, task and report page is reached from the updates page's side bar,
+    ("אתר", "ניהול אתר", "site_manage", "tasks"),
+    # Every other site screen is reached from the site management page (SITE_HUB),
     # so it is not repeated here (kept routable, with the same permissions).
 ]
 
-# Administrator-only tools for a site: shown in their own group, never to other roles.
-ADMIN_SITE_TOOLS = [
-    ("בדיקת כללי משימות", "task_hygiene_view"),
-    ("בדיקת המשכיות", "continuity_view"),
-    ("בדיקת Gmail של האתר", "site_gmail_check"),
+# The site management page: every screen needed to run a site, grouped by job. Each person sees only the
+# screens their role may open (may_open); screens outside SECTION_OF are for the administrator only.
+# (label, endpoint, what it is for, count key or None)
+SITE_HUB = [
+    ("קליטת פרוטוקולים", [
+        ("העלאת פרוטוקול", "meeting_upload", "קובץ PDF ידני, באותם כללים כמו מייל", None),
+        ("מאגר פרוטוקולים וטיוטות", "site_protocols", "פרסום טיוטות וקבצים שממתינים לבדיקה", "drafts"),
+        ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
+        ("כל הסיכומים שהגיעו", "meetings_index", "כולל טיוטות, נמענים וחיפוש לפי תאריך", None),
+        ("ביקורת פרוטוקולים", "site_audit", "פרוטוקול שנקלט פעמיים ופערי תאריכים", None),
+        ("בדיקת Gmail של האתר", "site_gmail_check", "מה הגיע במייל לאתר, בלי לקלוט", None),
+    ]),
+    ("המשכיות ואיחוד משימות", [
+        ("משימות שנרשמו פעמיים", "site_duplicates", "זוגות לאישור איחוד", "duplicates"),
+        ("ממתינות לסגירה ותיקונים", "site_warnings", "משימות שלא הופיעו בפרוטוקול האחרון", "closure"),
+        ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
+        ("בדיקת המשכיות", "continuity_view", "קבוצות משימות דומות לאורך הפרוטוקולים", None),
+        ("בדיקת כללי משימות ואיחוד", "task_hygiene_view", "איחוד ידני ואוטומטי לפי הכללים", None),
+        ("חוטי נושא", "topic_threads_view", "כל ההיסטוריה של נושא אחד", None),
+        ("צימודי מילים ונושאים", "site_equivalences", "נוסחים שונים לאותו נושא", None),
+    ]),
+    ("משימות ואנשים", [
+        ("לוח טיפול במשימות", "task_desk", "המשימות הפתוחות לעבודה", None),
+        ("שיוך משימות", "assignments", "אחראים ומכותבים", None),
+        ("אנשי קשר", "site_contacts", "", None),
+        ("דוח CC", "cc_report", "", None),
+        ("שליחת קישורים", "site_send_links", "קישור אישי לכל אחראי", None),
+        ("הרשאות לפי תפקיד", "site_role_permissions", "מה כל תפקיד רואה ומשנה באתר", None),
+    ]),
+    ("דוחות ומסמכים", [
+        ("החלטות", "decisions_view", "", None),
+        ("פיקוח", "supervision_view", "", None),
+        ("תוכניות", "plans_view", "", None),
+        ("התקדמות לפי קומה ושלב", "progress_view", "", None),
+        ("תמונות לפי נושא", "site_images", "", None),
+        ("הדפסה", "site_print", "", None),
+    ]),
 ]
+
+# The application management page (administrator): everything that is not one site's.
+APP_HUB = [
+    ("קליטה", [
+        ("יומן קליטה וסיכומי פרסום", "intake_log_view", "כל מייל, העלאה ופרסום, עם סיכום", None),
+        ("תור מנהל", "admin_queue", "שורות שלא זוהו בוודאות", "queue"),
+        ("בדיקת Gmail", "gmail_check", "מה הגיע ב-14 הימים האחרונים ולאיזה אתר", None),
+    ]),
+    ("אנשים והגדרות", [
+        ("ייבוא אנשי קשר", "contacts_import", "", None),
+        ("סנכרון תפקידים", "roles_sync", "", None),
+        ("סטטוסי משימות", "task_statuses_view", "", None),
+        ("צימודים כלליים", "admin_equivalences", "לכל האתרים", None),
+        ("אתר חדש", "site_new", "", None),
+    ]),
+    ("תחזוקת נתונים", [
+        ("תיקון שיוכי תת-משימה", "repair_links_view", "", None),
+        ("איחוד סוג פרוטוקול", "unify_kinds_view", "שבועית ← ביצוע", "weekly"),
+        ("ייצוא משימות (CSV)", "export_tasks_csv", "", None),
+        ("ייצוא פרוטוקולים (CSV)", "export_meetings_csv", "", None),
+    ]),
+]
+
+
+def may_open(me, site_id, endpoint):
+    """Whether this person may open the screen (read), by the same rules as require_access."""
+    if me is None:
+        return False
+    if me["is_admin"]:
+        return True
+    if endpoint in MANAGER_ENDPOINTS:
+        return is_manager(me)
+    section = SECTION_OF.get(endpoint)
+    if section is None or site_id is None:
+        return False
+    return any(section in role_sections(r, False, site_id) for r in roles_on_site(me, site_id))
+
+
+def hub_groups(hub, me, site_id=None, counts=None):
+    """The hub's groups with only the screens this person may open; empty groups are left out."""
+    out = []
+    for name, items in hub:
+        links = []
+        for label, endpoint, note, key in items:
+            if not may_open(me, site_id, endpoint):
+                continue
+            url = url_for(endpoint, site_id=site_id) if site_id is not None else url_for(endpoint)
+            links.append({"label": label, "url": url, "note": note, "count": (counts or {}).get(key) if key else None})
+        if links:
+            out.append({"name": name, "links": links})
+    return out
+
+
+HUB_TPL = """<div class="hub">{% for g in hub %}<section><h4>{{ g.name }}</h4>
+{% for l in g.links %}<a href="{{ l.url }}"><b>{{ l.label }}</b>{% if l.count %} <span class="cnt">{{ l.count }}</span>{% endif %}{% if l.note %}<small>{{ l.note }}</small>{% endif %}</a>{% endfor %}
+</section>{% endfor %}</div>"""
 
 
 def _side_menu():
@@ -3839,16 +4058,7 @@ def _side_menu():
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint})
-            if me["is_admin"]:
-                for label, endpoint in ADMIN_SITE_TOOLS:
-                    side.append({"group": "כלי מנהל", "label": label, "url": url_for(endpoint, site_id=site_id),
-                                 "on": request.endpoint == endpoint})
-    admin = []
-    if me["is_admin"]:
-        admin = [{"label": "ניהול כללי", "url": url_for("admin_overview"), "on": request.endpoint == "admin_overview"},
-                 {"label": "אתר חדש", "url": url_for("site_new"), "on": request.endpoint == "site_new"},
-                 {"label": "תור מנהל", "url": url_for("admin_queue"), "on": request.endpoint == "admin_queue"},
-                 {"label": "בדיקת Gmail", "url": url_for("gmail_check"), "on": request.endpoint == "gmail_check"}]
+    # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
         home_url = url_for("site_view", site_id=site_id)
@@ -3861,9 +4071,8 @@ def _side_menu():
         if not groups or groups[-1]["name"] != it["group"]:
             groups.append({"name": it["group"], "items": []})
         groups[-1]["items"].append(it)
-    can_import = bool(me and (me["is_admin"] or is_manager(me)))
-    return {"side": side, "side_groups": groups, "side_admin": admin, "side_title": title, "home_url": home_url,
-            "can_import": can_import}
+    return {"side": side, "side_groups": groups, "side_title": title, "home_url": home_url,
+            "app_admin_url": url_for("admin_overview") if me["is_admin"] else ""}
 
 
 def _pic_mark_maker(sid):
@@ -4966,12 +5175,14 @@ def admin_overview():
             if unknown:
                 headers[r["id"]] = [fix_visual(c or "") for c in unknown[0]]
     field_labels = [(f, COLUMN_FIELD_LABELS[f]) for f in ("target", "update", "assignee", "task", "topic", "number")]
-    return page("ניהול כללי", """
-<p><a href="{{ url_for('sites') }}">כל האתרים</a></p>
-<p><a href="{{ url_for('site_new') }}">+ אתר חדש</a> · <a href="{{ url_for('sites') }}">חזרה לרשימת האתרים</a></p>
+    counts = {"queue": db().execute("SELECT COUNT(*) FROM admin_queue WHERE COALESCE(status,'') IN ('', 'פתוח')").fetchone()[0],
+              "weekly": db().execute("SELECT COUNT(*) FROM meetings WHERE kind='שבועית'").fetchone()[0]}
+    hub = hub_groups(APP_HUB, current_contact(), None, counts)
+    return page("ניהול כללי", HUB_TPL + """
 <h3>אתרים</h3>
+<p class="note">כל אתר מנוהל בנפרד. "ניהול אתר" פותח את כל המסכים של אותו אתר: קליטה, המשכיות, אנשים ודוחות.</p>
 <table class="cards"><tr><th>אתר</th><th>פתוחות</th><th>נסגרו</th><th>אחוז סגירה</th><th>פרוטוקולים שפורסמו</th><th>מחיקה</th></tr>
-{% for r in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=r['s']['id']) }}">{{ r['s']['name'] }}</a> <form method="post" action="{{ url_for('admin_site_rename', site_id=r['s']['id']) }}" style="margin-top:4px"><input name="name" value="{{ r['s']['name'] }}" maxlength="60" required style="width:70%"><button>שנה שם</button></form></td>
+{% for r in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=r['s']['id']) }}">{{ r['s']['name'] }}</a> · <a href="{{ url_for('site_manage', site_id=r['s']['id']) }}">ניהול אתר</a> <form method="post" action="{{ url_for('admin_site_rename', site_id=r['s']['id']) }}" style="margin-top:4px"><input name="name" value="{{ r['s']['name'] }}" maxlength="60" required style="width:70%"><button>שנה שם</button></form></td>
 <td data-label="פתוחות">{{ r['kp']['open'] }}</td><td data-label="נסגרו">{{ r['kp']['closed'] }}</td><td data-label="אחוז סגירה">{{ r['pct'] }}%</td><td data-label="פרוטוקולים">{{ r['meetings'] }}</td>
 <td data-label="מחיקה"><form method="post" action="{{ url_for('admin_site_delete_request', site_id=r['s']['id']) }}" onsubmit="return confirm('לשלוח בקשת מחיקה לאישור? האתר יימחק רק לאחר אישור בקישור שיישלח לבעל הפרויקט.')"><button>בקשת מחיקה</button></form></td></tr>{% endfor %}</table>
 <h3>משתמשים עם גישת מנהל</h3>
@@ -4985,10 +5196,9 @@ def admin_overview():
 <h4>שולחים מאושרים</h4>
 <table>{% for e in mail_senders %}<tr><td>{{ e['email'] }}</td><td><form method="post" action="{{ url_for('mail_admin_update') }}"><input type="hidden" name="action" value="del_sender"><input type="hidden" name="email" value="{{ e['email'] }}"><button>הסר</button></form></td></tr>{% endfor %}</table>
 <form method="post" action="{{ url_for('mail_admin_update') }}"><input type="hidden" name="action" value="add_sender"><input name="email" placeholder="כתובת דוא&quot;ל" required> <button>הוסף שולח</button></form>
-<h4>שם הפרויקט בכותרת המייל, לכל אתר</h4>
-{% for s in sites_kw %}<form method="post" action="{{ url_for('mail_admin_update') }}" style="margin:4px 0"><input type="hidden" name="action" value="set_keyword"><input type="hidden" name="site_id" value="{{ s['id'] }}">{{ s['name'] }}: <input name="keyword" value="{{ s['kw'] }}"> <button>שמור</button></form>{% endfor %}
-<p><a href="{{ url_for('intake_log_view') }}">יומן קליטה וסיכומי פרסום</a></p>
-<p><a href="{{ url_for('repair_links_view') }}">תיקון שיוכי תת-משימה</a></p>
+<h4>זיהוי האתר לפי נושא המייל</h4>
+<p class="note">מייל משויך לאתר כשנושא המייל מכיל את שם האתר או את מילת המפתח שלו. מילת מפתח נדרשת רק כשהשם נכתב בנושא אחרת (למשל בקיצור). מייל שמתאים ליותר מאתר אחד נעצר לבדיקה.</p>
+{% for s in sites_kw %}<form method="post" action="{{ url_for('mail_admin_update') }}" style="margin:4px 0"><input type="hidden" name="action" value="set_keyword"><input type="hidden" name="site_id" value="{{ s['id'] }}">{{ s['name'] }}: <input name="keyword" value="{{ s['kw'] }}" placeholder="לא חובה"> <button>שמור</button></form>{% endfor %}
 <h4>ממתין לבדיקה ({{ pending|length }})</h4>
 <p class="note">קבצים שהקליטה לא החליטה לגביהם לבד: שולח לא מאושר, אתר או סוג לא מזוהים, או סיכום שכבר נקלט לאותו תאריך. בחר את האתר והסוג, ואז הקלט.</p>
 {% for r in pending %}
@@ -5000,7 +5210,7 @@ def admin_overview():
 {% for h in headers[r['id']] %}<span style="margin-left:8px">עמודה {{ loop.index }} ({{ h[:24] }}): <select name="col_{{ loop.index0 }}"><option value="">להתעלם</option>{% for f, lbl in field_labels %}<option value="{{ f }}">{{ lbl }}</option>{% endfor %}</select></span>
 {% endfor %}<br>{% endif %}
 אתר: <select name="site_id" required><option value="" {% if not r['site_id'] %}selected{% endif %}>בחר אתר</option>{% for s in sites_kw %}<option value="{{ s['id'] }}" {% if s['id']==r['site_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select>
-סוג: <select name="kind"><option {% if r['kind']=='ביצוע' %}selected{% endif %}>ביצוע</option><option {% if r['kind']=='שימור' %}selected{% endif %}>שימור</option></select>
+סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
@@ -5011,7 +5221,7 @@ def admin_overview():
 <h4>מיילים אחרונים</h4>
 <table class="cards"><tr><th>התקבל</th><th>שולח</th><th>נושא</th><th>סטטוס</th></tr>{% for m in mail_inbox %}<tr><td data-label="התקבל">{{ m['received'] }}</td><td data-label="שולח">{{ m['sender'] }}</td><td data-label="נושא">{{ m['subject'] }}</td><td data-label="סטטוס">{{ m['status'] }}</td></tr>{% else %}<tr><td colspan="4">אין עדיין</td></tr>{% endfor %}</table>
 """, rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
-        headers=headers, field_labels=field_labels, url_for=url_for)
+        headers=headers, field_labels=field_labels, url_for=url_for, hub=hub)
 
 
 def _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients=""):
@@ -5058,6 +5268,9 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
     tmp.write(pdf_bytes)
     tmp.close()
     rows = extract_rows(tmp.name, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)), layout=layout)
+    kind = norm_kind(kind)
+    group = kind_group(kind)
+    kmarks = ",".join("?" * len(group))
     named = date_from_filename(filename)
     for r in rows:
         if not r.get("meeting_date") and named:
@@ -5078,8 +5291,8 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
         # A date that already has a meeting of this site and kind is not decided here: the whole file
         # goes to the review queue, and the admin chooses (replace, keep both, or dismiss).
         for day, _group in groups:
-            same = db().execute("SELECT source_name FROM meetings WHERE site_id=? AND kind=? AND meeting_date IS ?",
-                                (site_id, kind, day)).fetchall()
+            same = db().execute(f"SELECT source_name FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ?",
+                                (site_id, *group, day)).fetchall()
             if same:
                 same_file = any(m["source_name"] == filename for m in same)
                 reason = "קובץ זהה כבר נקלט לאותו תאריך" if same_file else "כבר יש סיכום אחר לאותו תאריך (ייתכן עדכון)"
@@ -5089,8 +5302,8 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
     for day, group in groups:
         if mode == "replace":
             # Only drafts are replaced. A published meeting is never changed by a mail.
-            db().execute("DELETE FROM meetings WHERE site_id=? AND kind=? AND meeting_date IS ? AND status='draft'",
-                         (site_id, kind, day))
+            db().execute(f"DELETE FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ? AND status='draft'",
+                         (site_id, *group, day))
         cur = db().execute(
             "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients) VALUES (?,?,?,?,?,?)",
             (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None))
@@ -5161,7 +5374,7 @@ def _mail_recipients(msg):
 
 def mail_poll_once():
     """Reads unread mail from the protocol mailbox. Only trusted senders are taken, and only when the
-    subject contains a site's mail keyword. Their PDFs become drafts. Every message is logged once."""
+    subject contains one site's name or mail keyword. Their PDFs become drafts. Every message is logged once."""
     import imaplib
     from email import message_from_bytes
     from email.utils import parseaddr
@@ -5171,7 +5384,6 @@ def mail_poll_once():
     if not user or not pw:
         return {"error": "GMAIL_USER / GMAIL_APP_PASSWORD not set"}
     senders = {r["email"].lower() for r in db().execute("SELECT email FROM mail_senders").fetchall()}
-    sites = db().execute("SELECT id, mail_keyword FROM sites WHERE IFNULL(mail_keyword,'') != ''").fetchall()
     M = imaplib.IMAP4_SSL("imap.gmail.com")
     M.login(user, pw)
     M.select("INBOX")
@@ -5204,18 +5416,16 @@ def mail_poll_once():
             site_id = None
             ids = []
             kind = _kind_from_subject(subject)
-            # One rule for every intake path: the site's mail keyword, found inside the subject. Spaces are
-            # collapsed on both sides. Two sites matching at once is never guessed: the mail goes to review.
-            norm_subject = " ".join(subject.split())
-            matches = [x for x in sites if " ".join(x["mail_keyword"].split()) in norm_subject]
-            site = matches[0] if len(matches) == 1 else None
+            # One rule for every intake path: the site's name or mail keyword, found inside the subject.
+            # Two sites matching at once is never guessed: the mail goes to review.
+            site, n_matches = site_for_subject(subject)
             if sender not in senders:
                 reason = "שולח לא מאושר"
                 for fn, data in pdfs:
                     _save_review(meta, None, kind, reason, fn, data, recipients)
                 status = f"{reason}: נשמרו {len(pdfs)} קבצים לבדיקה" if pdfs else reason
             elif site is None:
-                reason = "יותר מאתר אחד מתאים לנושא" if len(matches) > 1 else "לא זוהה אתר לפי הנושא"
+                reason = "יותר מאתר אחד מתאים לנושא" if n_matches > 1 else "לא זוהה אתר לפי הנושא"
                 for fn, data in pdfs:
                     _save_review(meta, None, kind, reason, fn, data, recipients)
                 status = f"{reason}: נשמרו {len(pdfs)} קבצים לבדיקה" if pdfs else reason
@@ -5704,6 +5914,32 @@ def repair_links_view():
 """, problems=problems)
 
 
+@app.route("/admin/unify-kinds", methods=["GET", "POST"])
+def unify_kinds_view():
+    """Admin, one time: protocols stored as 'שבועית' become 'ביצוע', the kind every weekly protocol is
+    stored as now. GET lists them per site; POST converts. Tasks are not changed."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    rows = db().execute(
+        "SELECT m.id, m.site_id, m.meeting_date, m.status, m.source_name, s.name AS site_name FROM meetings m "
+        "LEFT JOIN sites s ON s.id = m.site_id WHERE m.kind='שבועית' ORDER BY s.name, m.meeting_date").fetchall()
+    if request.method == "POST":
+        for r in rows:
+            db().execute("UPDATE meetings SET kind='ביצוע' WHERE id=?", (r["id"],))
+        for site_id, n in Counter(r["site_id"] for r in rows).items():
+            _log_intake(site_id, "איחוד סוג פרוטוקול", f"{n} פרוטוקולים מסוג 'שבועית' הוגדרו כ'ביצוע'")
+        db().commit()
+        flash(f"עודכנו {len(rows)} פרוטוקולים")
+        return redirect(url_for("unify_kinds_view"))
+    return page("איחוד סוג פרוטוקול: שבועית ← ביצוע", """
+<p class="note">פרוטוקולים ישנים נשמרו כסוג "שבועית" וחדשים כסוג "ביצוע". ההמשכיות כבר מתייחסת לשניהם כסוג אחד; כאן הרישום עצמו מתעדכן. המשימות לא משתנות. שום דבר לא משתנה עד שלוחצים "עדכן".</p>
+<table class="cards"><tr><th>אתר</th><th>תאריך</th><th>מצב</th><th>קובץ</th></tr>
+{% for r in rows %}<tr><td data-label="אתר">{{ r['site_name'] or '' }}</td><td data-label="תאריך">{{ r['meeting_date'] or '' }}</td><td data-label="מצב">{{ 'פורסם' if r['status'] == 'published' else 'טיוטה' }}</td><td data-label="קובץ">{{ r['source_name'] or '' }}</td></tr>
+{% else %}<tr><td colspan="4">אין פרוטוקולים מסוג "שבועית"</td></tr>{% endfor %}</table>
+{% if rows %}<form method="post"><button>עדכן {{ rows|length }} פרוטוקולים ל"ביצוע"</button></form>{% endif %}
+""", rows=rows)
+
+
 @app.route("/admin/intake-log")
 def intake_log_view():
     """Admin: what the intake did, one line per mail and per publish, newest first."""
@@ -5743,9 +5979,9 @@ def mail_review_ingest(review_id):
     Allowed for the platform admin, and for a supervisor of the site it is taken for."""
     r = db().execute("SELECT * FROM mail_review WHERE id=? AND status='ממתין'", (review_id,)).fetchone() or abort(404)
     site_id = request.form.get("site_id", type=int) or r["site_id"]
-    kind = request.form.get("kind", "")
+    kind = norm_kind(request.form.get("kind", ""))
     mode = request.form.get("mode", "")
-    if not site_id or kind not in ("ביצוע", "שימור") or mode not in ("replace", "keep_both"):
+    if not site_id or kind not in PROTOCOL_KINDS or mode not in ("replace", "keep_both"):
         abort(400)
     if not is_task_manager(current_contact(), site_id):
         abort(403)
@@ -5994,7 +6230,7 @@ def site_protocols(site_id):
 <div><b>{{ r['filename'] }}</b> · {{ r['subject'] or '' }}</div>
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }}</div>
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}">
-סוג: <select name="kind"><option {% if r['kind']=='ביצוע' %}selected{% endif %}>ביצוע</option><option {% if r['kind']=='שימור' %}selected{% endif %}>שימור</option></select>
+סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
@@ -6038,15 +6274,18 @@ def date_from_filename(name):
 @app.route("/sites/<int:site_id>/meetings/new", methods=["GET", "POST"])
 def meeting_upload(site_id):
     if request.method == "POST":
-        kind = request.form.get("kind", "ביצוע")
-        if kind == "שבועית":  # a weekly summary is stored as 'ביצוע', the same as the mail path does
-            kind = "ביצוע"
+        kind = norm_kind(request.form.get("kind", "ביצוע"))  # a weekly summary is stored as 'ביצוע'
+        if kind not in PROTOCOL_KINDS:
+            abort(400)
         ids = []
         for f in request.files.getlist("file"):
             if not f or not f.filename:
                 continue
             # Same rules as a mail attachment: the date check, and a date already taken goes to review.
-            ids += _ingest_pdf(site_id, f.read(), f.filename, kind=kind, recipients="", meta=None, mode="review")
+            got = _ingest_pdf(site_id, f.read(), f.filename, kind=kind, recipients="", meta=None, mode="review")
+            _log_intake(site_id, "העלאה ידנית", f"{f.filename} ({kind}): " +
+                        (f"נוצרו {len(got)} טיוטות" if got else "לא נוצרה טיוטה, נשמר לבדיקה"))
+            ids += got
         db().commit()
         if len(ids) == 1:
             return redirect(url_for("meeting_review", meeting_id=ids[0]))
@@ -6054,7 +6293,7 @@ def meeting_upload(site_id):
         return redirect(url_for("site_protocols", site_id=site_id))
     return page("העלאת פרוטוקולים", STEPPER_TPL + """
 <form method="post" enctype="multipart/form-data">
-<p>סוג פגישה <select name="kind"><option>ביצוע</option><option>שבועית</option><option>סופרפוזיציה</option><option>תכנון להיתר</option><option>שימור</option></select></p>
+<p>סוג פגישה <select name="kind"><option value="ביצוע">ביצוע / שבועית</option><option>תכנון להיתר</option><option>שימור</option><option>סופרפוזיציה</option></select></p>
 <p>אפשר לבחור כמה קבצים בבת אחת. תאריך הפרוטוקול נקבע לפי התאריך שבקובץ, ואם אין כזה - לפי התאריך שבשם הקובץ.</p>
 <input type="file" name="file" accept=".pdf" multiple required> <button>העלאה לבדיקה</button></form>""", url_for=url_for, active=1, step_names=PROTOCOL_STEPS)
 

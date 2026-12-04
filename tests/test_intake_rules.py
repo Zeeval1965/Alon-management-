@@ -70,9 +70,24 @@ class IntakeRulesTests(AppTestCase):
         self.assertEqual(meetings[0]["n"], 1)
         self.assertEqual(len(self._rows("SELECT id FROM mail_review")), 1)
 
-    def test_gmail_page_routes_with_the_keywords_from_the_database(self):
+    def test_gmail_page_routes_with_the_site_name_and_keyword_from_the_database(self):
         c = self.login("admin@test")
         with mock.patch("gmail_reader.scan_for_sites", return_value=[]) as scan:
             c.get("/gmail-check")
         phrases = scan.call_args[0][0]
-        self.assertEqual(phrases.get(self.site_name), "הלל הזקן")
+        self.assertEqual(phrases.get(self.site_name), [self.site_name, "הלל הזקן"])
+
+    def test_site_name_in_subject_routes_the_mail_without_a_keyword(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE sites SET mail_keyword=NULL WHERE id=1")
+            A.db().commit()
+        result = self._run([_mail("<byname@t>", "supervisor@test", f"{self.site_name} - סיכום פגישה שבועית 01.12.2026")])
+        self.assertIn("נקלטו", result["items"][0]["status"])
+        self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM meetings WHERE site_id=1")[0]["n"], 1)
+
+    def test_dry_run_router_takes_name_or_keyword(self):
+        import gmail_reader
+        phrases = {"הלל הזקן 14": ["הלל הזקן 14", "הלל הזקן"], "בית העמודים": ["בית העמודים"]}
+        self.assertEqual(gmail_reader.route_subject("בית העמודים : סיכום פגישה שבועית", phrases), "בית העמודים")
+        self.assertEqual(gmail_reader.route_subject("הלל  הזקן - סיכום", phrases), "הלל הזקן 14")
+        self.assertIsNone(gmail_reader.route_subject("נושא אחר", phrases))
