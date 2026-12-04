@@ -1219,14 +1219,6 @@ def task_split_view(site_id, task_id):
 """, parsed=parsed, items=items, s=s, site_id=site_id)
 
 
-def protocol_parent_number(number):
-    """'9.1' -> '9'. A whole number is a main item of the protocol and has no parent."""
-    text = (number or "").strip()
-    if "." not in text:
-        return None
-    return text.split(".", 1)[0].strip() or None
-
-
 def _head_of(task_id):
     """The main task of task_id: itself when it has no parent, else its parent (one level only)."""
     if task_id is None:
@@ -1235,51 +1227,26 @@ def _head_of(task_id):
     return row[0] if row and row[0] and row[0] != task_id else task_id
 
 
-def link_protocol_subitems(site_id):
-    """Sub-items of one main protocol item (9.1 and 9.2 under 9) with the same topic form one group.
-    The earliest task of a group is the head; the others keep their own text, status and person and
-    point to the head through parent_task_id. Nothing is cancelled and no history moves.
-    Returns how many tasks were linked to a head."""
-    d = db()
-    # Tasks linked by hand (parent_manual=1) are never regrouped, so a manual choice is never overwritten.
-    tasks = d.execute("SELECT id, topic FROM tasks WHERE site_id=? AND COALESCE(status,'') != 'בוטלה' "
-                      "AND merged_into IS NULL AND COALESCE(parent_manual,0)=0 ORDER BY id", (site_id,)).fetchall()
-    latest, kinds = {}, {}
-    for tid, number, kind in d.execute(
-            "SELECT o.task_id, o.number, m.kind FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
-            "LEFT JOIN meetings m ON m.id = o.meeting_id WHERE t.site_id=? ORDER BY o.id DESC", (site_id,)).fetchall():
-        if tid not in latest:
-            latest[tid] = number
-            kinds[tid] = kind
-    groups = {}
-    for t in tasks:
-        parent = protocol_parent_number(latest.get(t["id"]))
-        topic = (t["topic"] or "").strip()
-        if parent is None or not topic:
-            continue
-        # Sub-items link only within the same kind of protocol.
-        groups.setdefault((parent, topic, kinds.get(t["id"])), []).append(t["id"])
-    linked = 0
-    for ids in groups.values():
-        if len(ids) < 2:
-            continue
-        head = max(ids)  # sub-items hang under the latest task of their group
-        # The head never keeps pointing at one of its own sub-items: that made a loop and hid a task
-        # from the site page. Sub-tasks of a member move up to the head, so there stays one level.
-        marks = ",".join("?" * len(ids))
-        d.execute(f"UPDATE tasks SET parent_task_id=NULL WHERE id=? AND parent_task_id IN ({marks}) "
-                  "AND COALESCE(parent_manual,0)=0", (head, *ids))
-        others = [i for i in ids if i != head]
-        om = ",".join("?" * len(others))
-        d.execute(f"UPDATE tasks SET parent_task_id=? WHERE parent_task_id IN ({om}) AND id NOT IN ({marks}) "
-                  "AND COALESCE(parent_manual,0)=0", (head, *others, *ids))
-        for tid in ids:
-            if tid != head:
-                cur = d.execute("UPDATE tasks SET parent_task_id=? WHERE id=? AND COALESCE(parent_task_id,-1) != ?",
-                                (head, tid, head))
-                linked += cur.rowcount
-    d.commit()
-    return linked
+def task_appearances(site_id):
+    """For every task of the site: in how many protocols it appeared and its first and last protocol
+    date. The item number is not used: it restarts in every protocol."""
+    out = {}
+    for tid, mid, day in db().execute(
+            "SELECT o.task_id, o.meeting_id, m.meeting_date FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
+            "LEFT JOIN meetings m ON m.id = o.meeting_id WHERE t.site_id=?", (site_id,)).fetchall():
+        a = out.setdefault(tid, {"meetings": set(), "dates": set()})
+        if mid is not None:
+            a["meetings"].add(mid)
+        iso = parse_date(day) or (day if day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None)
+        if iso:
+            a["dates"].add(iso)
+
+    def short(iso):
+        return dt.date.fromisoformat(iso).strftime("%d.%m.%y")
+    return {tid: {"count": len(a["meetings"]),
+                  "first": short(min(a["dates"])) if a["dates"] else "",
+                  "last": short(max(a["dates"])) if a["dates"] else ""}
+            for tid, a in out.items()}
 
 
 def _auto_merge_site(site_id):
@@ -1367,8 +1334,8 @@ def task_hygiene_auto_merge(site_id):
 
 @app.route("/tasks/auto-merge/<token>")
 def tasks_auto_merge_all(token):
-    """Periodic run for every site (called by the external scheduler): the same merge rules as the button,
-    then the sub-item links. Only the token holder can run it."""
+    """Periodic run for every site (called by the external scheduler): the same merge rules as the button.
+    Each site is handled on its own. Only the token holder can run it."""
     import hmac
     expected = os.environ.get("TASK_AUTOMERGE_TOKEN", "")
     if not expected or not hmac.compare_digest(token, expected):
@@ -1376,8 +1343,7 @@ def tasks_auto_merge_all(token):
     results = {}
     for site in db().execute("SELECT id, name FROM sites").fetchall():
         mg, mt, sk = _auto_merge_site(site["id"])
-        linked = link_protocol_subitems(site["id"])
-        results[site["name"]] = {"groups": mg, "cancelled": mt, "skipped": sk, "subitems_linked": linked}
+        results[site["name"]] = {"groups": mg, "cancelled": mt, "skipped": sk}
     return jsonify(results)
 
 
@@ -4730,8 +4696,8 @@ def continuity_tune(site_id):
 @app.route("/sites/<int:site_id>")
 def site_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    link_protocol_subitems(site_id)  # idempotent: only changes tasks that are not linked yet
     tasks = db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
+    seen = task_appearances(site_id)  # protocols each task appeared in, first and last date
     today = dt.date.today().isoformat()
     sort = request.args.get("sort", "")
     sort_keys = {
@@ -4922,7 +4888,7 @@ table.cards td[data-label="משימה"] div{font-size:15px!important}
 <button>הפוך לתת-משימות</button></form>{% endif %}
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in open_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="7" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}"><td data-label="#">{% if can_manage %}<input type="checkbox" form="subitems-form" name="member" value="{{ t['id'] }}">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin-top:3px"><select name="status">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin-top:3px"><select name="status">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td>
@@ -4938,7 +4904,7 @@ table.cards td[data-label="משימה"] div{font-size:15px!important}
 </div></div>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
         s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
-        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",

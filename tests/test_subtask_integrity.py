@@ -26,11 +26,10 @@ class SubtaskIntegrityTests(AppTestCase):
                 self.assertNotEqual(p, tid)
                 self.assertIsNone(parents.get(p), f"task {tid} hangs under {p}, which is itself a sub-task")
 
-    def test_publish_then_link_makes_no_loop_and_keeps_both_tasks_visible(self):
+    def test_publish_then_site_page_makes_no_loop_and_keeps_both_tasks_visible(self):
         with A.app.app_context():
             self.pub([row("9.1", "מיזוג אוויר", "התקנת יחידות מיזוג בקומה שלישית בצד מערב")], "01.12.26")
             self.pub([row("9.2", "מיזוג אוויר", "בדיקת לחץ צנרת גז במעבים על הגג", date="08.12.26")], "08.12.26")
-            A.link_protocol_subitems(1)
             parents = self.parents()
         self.assertNoLoop(parents)
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
@@ -65,6 +64,19 @@ class SubtaskIntegrityTests(AppTestCase):
         self.assertEqual(tuple(cancelled), ("בוטלה", ids[1]))
         self.assertEqual(parents[child], ids[1])
         self.assertNoLoop(parents)
+
+    def test_site_page_shows_protocol_count_and_first_last_dates(self):
+        t = "התקנת יחידות מיזוג בקומה שלישית בצד מערב"
+        with A.app.app_context():
+            # the item number changes from protocol to protocol; the task is followed by its content
+            self.pub([row("3", "מיזוג אוויר", t)], "01.12.26")
+            self.pub([row("7", "מיזוג אוויר", t, date="08.12.26")], "08.12.26")
+            self.pub([row("2", "מיזוג אוויר", t, date="15.12.26")], "15.12.26")
+            tid = A.db().execute("SELECT id FROM tasks").fetchone()[0]
+            seen = A.task_appearances(1)
+        self.assertEqual(seen[tid], {"count": 3, "first": "01.12.26", "last": "15.12.26"})
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn("הופיעה ב-3 פרוטוקולים · מ-01.12.26 עד 15.12.26", html)
 
     def test_intake_log_counts_responsibility_changes(self):
         t = "התקנת יחידות מיזוג בקומה שלישית בצד מערב"

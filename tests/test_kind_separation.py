@@ -1,5 +1,5 @@
 """Protocols of different kinds stay apart at task-management level: a planning-for-permit protocol
-never links to execution tasks, and sub-items link only within one kind."""
+never links to execution tasks."""
 from test_app import AppTestCase
 import app as A
 
@@ -28,15 +28,3 @@ class KindSeparationTests(AppTestCase):
             d.commit()
             self.assertEqual(A._same_kind_task_ids(1, "ביצוע"), {a})
             self.assertEqual(A._same_kind_task_ids(1, "תכנון להיתר"), {b})
-
-    def test_sub_items_of_different_kinds_are_not_linked(self):
-        with A.app.app_context():
-            d = A.db()
-            exe = self._meeting(d, "ביצוע")
-            permit = self._meeting(d, "תכנון להיתר")
-            a = self._task(d, "K3", "מיזוג אוויר", "9.1", exe)
-            b = self._task(d, "K4", "מיזוג אוויר", "9.2", permit)
-            d.commit()
-            A.link_protocol_subitems(1)
-            row_b = d.execute("SELECT parent_task_id FROM tasks WHERE id=?", (b,)).fetchone()
-        self.assertIsNone(row_b[0])
