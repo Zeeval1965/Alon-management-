@@ -1,6 +1,7 @@
 """Automatic merge keeps the latest task of a group; the earlier ones are cancelled and their history moves to it."""
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class AutoMergeKeepsLatestTests(AppTestCase):

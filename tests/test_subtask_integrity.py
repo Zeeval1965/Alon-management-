@@ -3,6 +3,7 @@ sub-item linking and after an automatic merge. The intake log counts responsibil
 import json
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 def row(n, topic, task, who="דני כהן", target="15.12.26", date="01.12.26"):

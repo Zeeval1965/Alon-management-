@@ -1,6 +1,7 @@
 """A task manager puts chosen tasks under one main task. Nothing is cancelled; statuses stay."""
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class ManualSubitemsTests(AppTestCase):

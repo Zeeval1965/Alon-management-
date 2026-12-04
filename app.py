@@ -13,6 +13,7 @@ from collections import Counter
 import openpyxl
 from flask import get_flashed_messages, has_request_context, Flask, abort, flash, g, jsonify, redirect, render_template_string, request, send_from_directory, session, url_for
 from markupsafe import Markup, escape
+from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import drive_storage
@@ -156,8 +157,58 @@ CREATE TABLE IF NOT EXISTS stage_status (
 );
 """
 
+def _secret_key():
+    """APP_SECRET when set (as on Render). Otherwise a random key made on first run and kept in a
+    file beside the database, never in the code: a key anyone can read would let them sign in as anyone."""
+    if os.environ.get("APP_SECRET"):
+        return os.environ["APP_SECRET"]
+    path = os.environ.get("APP_SECRET_FILE") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), ".secret_key")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            key = fh.read().strip()
+        if key:
+            return key
+    except FileNotFoundError:
+        pass
+    key = secrets.token_hex(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(key)
+    return key
+
+
 app = Flask(__name__)
-app.secret_key = os.environ.get("APP_SECRET", "dev-only")
+app.secret_key = _secret_key()
+# CSRF: every POST must carry the token of the signed-in browser, so another site cannot send
+# forms in a user's name. The token lives as long as the session (pages stay open for hours on site).
+app.config["WTF_CSRF_TIME_LIMIT"] = None
+csrf = CSRFProtect(app)
+_POST_FORM = re.compile(r"""(<form\b[^>]*\bmethod\s*=\s*["']?post["']?[^>]*>)""", re.I)
+
+
+@app.after_request
+def _add_csrf_field(resp):
+    """Adds the CSRF field to every POST form on an HTML page, so no template has to remember it."""
+    if resp.mimetype != "text/html" or resp.direct_passthrough or resp.is_streamed:
+        return resp
+    html = resp.get_data(as_text=True)
+    if "<form" not in html.lower():
+        return resp
+    field = f'<input type="hidden" name="csrf_token" value="{generate_csrf()}">'
+    new = _POST_FORM.sub(lambda m: m.group(1) + field, html)
+    if new != html:
+        resp.set_data(new)
+    return resp
+
+
+@app.errorhandler(CSRFError)
+def _csrf_failed(_):
+    msg = "הטופס פג תוקף או נשלח ממקום אחר. רעננו את הדף ונסו שוב."
+    if request.headers.get("X-Requested-With") == "fetch":
+        return jsonify(ok=False, message=msg), 400
+    return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><title>יש לרענן את הדף</title>'
+            f'<body style="font-family:Arial;padding:24px"><h1 style="color:#C62828">יש לרענן את הדף</h1>'
+            f'<p>{msg}</p><p><a href="javascript:history.back()">חזרה</a></p></body></html>'), 400
 
 
 def short_no(value):
@@ -841,8 +892,13 @@ def recipients_for_event(site_id):
 # Development phase: every outgoing message (updates, reminders, FYI) goes to the
 # developer instead of the real stakeholder. The intended recipient is kept in the text.
 DEV_MODE = os.environ.get("APP_DEV_MODE", "1") == "1"
-DEV_EMAIL = os.environ.get("APP_DEV_EMAIL", "zeeval@gmail.com")
-DEV_MOBILE = os.environ.get("APP_DEV_MOBILE", "054-5700906")  # kept for when WhatsApp is connected
+# The owner's address and mobile come from the environment only; personal details stay out of the code.
+DEV_EMAIL = os.environ.get("APP_DEV_EMAIL") or "dev@localhost"
+DEV_MOBILE = os.environ.get("APP_DEV_MOBILE", "")  # kept for when WhatsApp is connected
+if DEV_MODE and not os.environ.get("APP_DEV_EMAIL"):
+    import warnings
+    warnings.warn("APP_DEV_EMAIL is not set: development messages are queued for dev@localhost "
+                  "and reach nobody. Set APP_DEV_EMAIL to your address.", stacklevel=1)
 
 
 def dev_contact():

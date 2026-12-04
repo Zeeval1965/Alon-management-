@@ -5,6 +5,7 @@ from unittest import mock
 import protocol_parser as P
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class _Row:

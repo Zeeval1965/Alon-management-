@@ -1,6 +1,7 @@
 """Copies of the same task with near-identical text are grouped even when the responsible people differ."""
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 ALUM = ("אלומניום : 1. הקבלן נדרש לקדם התקשרות עם קבלן אלומיניום לצורך אישורו על ידי היועץ אלומניום . "
         "2. הקבלן נדרש להגיש SD לאישור אדריכל ויועצים. הבהרה : אישור מפרטים יערך עד 30 ימי עבודה .")

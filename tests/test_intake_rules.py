@@ -9,6 +9,7 @@ from unittest import mock
 from test_app import AppTestCase
 from test_mail_intake_end_to_end import FakeMailbox, _mail, ROW
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class IntakeRulesTests(AppTestCase):

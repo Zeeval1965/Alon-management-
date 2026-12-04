@@ -3,6 +3,7 @@ a corrected or released row loses its yellow mark; the tracking page can release
 import json
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 CLEAN = {"number": "3", "meeting_date": "02.11.26", "topic": "חשמל", "task": "להשלים לוח חשמל בקומה שנייה",

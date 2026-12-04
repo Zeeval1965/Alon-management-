@@ -1,6 +1,7 @@
 """A queued row becomes a task only after its missing details are completed in the form."""
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class QueueCompleteTests(AppTestCase):

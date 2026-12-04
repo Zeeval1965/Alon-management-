@@ -2,6 +2,7 @@
 import unittest
 
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class MailKindTests(unittest.TestCase):
