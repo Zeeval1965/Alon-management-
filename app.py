@@ -2939,6 +2939,8 @@ def task_triage(task_id):
         log_task_status(task_id, "בוטלה")
     else:
         abort(400)
+    # The supervisor has decided about this task, so it no longer waits in the closure check list.
+    db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
     db().commit()
     return _task_reply(task_id, url_for("site_warnings", site_id=t["site_id"]), hide=True,
                        message="המשימה בוטלה." if action == "delete" else "המשימה סומנה לידיעה.")
@@ -4215,8 +4217,11 @@ header form.switch select{font-size:14px;max-width:340px;margin-right:4px}
     if (dlg) { dlg.close(); }
     var row = form.closest('tr');
     if (d.hide && row) {
-      row.style.transition = 'opacity .3s'; row.style.opacity = '0';
-      setTimeout(function(){ row.remove(); }, 300);
+      // on the warnings page the buttons sit in their own row under the task's row: remove both
+      var rows = [row];
+      if (row.classList.contains('warn-act') && row.previousElementSibling) { rows.push(row.previousElementSibling); }
+      rows.forEach(function(r){ r.style.transition = 'opacity .3s'; r.style.opacity = '0'; });
+      setTimeout(function(){ rows.forEach(function(r){ r.remove(); }); }, 300);
     } else if (row && d.status) {
       var pill = row.querySelector('.pill');
       if (pill) { pill.textContent = d.status; pill.className = 'pill ' + (d.css || ''); }
