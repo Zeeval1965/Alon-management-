@@ -77,6 +77,37 @@ class AdminMenuTests(AppTestCase):
             self.assertIn(label, app_page)
         self.assertEqual(c.get("/sites/1/task-hygiene").status_code, 200)
 
+    def test_protocol_page_and_admin_page_stay_on_the_site_that_was_open(self):
+        with A.app.app_context():
+            d = A.db()
+            other = d.execute("INSERT INTO sites(name) VALUES ('אתר שני')").lastrowid
+            mid = d.execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (?,'ביצוע','2025-09-14','published')",
+                            (other,)).lastrowid
+            d.commit()
+        c = self.login("admin@test")
+        html = c.get(f"/meetings/{mid}/view").get_data(as_text=True)
+        self.assertIn(f'href="/sites/{other}">לוח בקרה', html)
+        self.assertIn(f'/sites/{other}/manage', html)
+        self.assertIn(f'href="/sites/{other}">לוח בקרה', c.get("/admin").get_data(as_text=True))
+
+    def test_site_switch_is_remembered_for_the_next_sign_in(self):
+        with A.app.app_context():
+            d = A.db()
+            other = d.execute("INSERT INTO sites(name) VALUES ('אתר שני')").lastrowid
+            sup = d.execute("SELECT id FROM contacts WHERE email='sup@test'").fetchone()[0]
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?, 'יועצים')", (other, sup))
+            d.commit()
+        c = self.login("sup@test")
+        html = c.get("/sites/1").get_data(as_text=True)
+        self.assertIn("החלפת אתר", html)
+        self.assertIn("הלל הזקן 14 · מפקח · ניהול", html)
+        self.assertIn("אתר שני · יועצים", html)
+        self.assertEqual(c.get(f"/switch-site?to={other}").headers["Location"], f"/sites/{other}")
+        again = self.login("sup@test").post("/login", data={"email": "sup@test", "password": "pw"})
+        self.assertEqual(again.headers["Location"], f"/sites/{other}")
+        self.assertEqual(self.login("owner@test").get(f"/switch-site?to={other}").status_code, 403)
+        self.assertNotIn("החלפת אתר", self.login("owner@test").get("/sites/1").get_data(as_text=True))
+
     def test_main_bar_is_trimmed(self):
         admin = self.login("admin@test").get("/sites/1").get_data(as_text=True)
         self.assertIn("ניהול כללי", admin)

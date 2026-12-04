@@ -364,6 +364,7 @@ def init_db():
                  "ALTER TABLE meetings ADD COLUMN original_path TEXT",
                  "ALTER TABLE meetings ADD COLUMN original_saved TEXT",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
+                 "ALTER TABLE contacts ADD COLUMN last_site_id INTEGER",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
                  # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
@@ -993,7 +994,7 @@ def site_manage(site_id):
         "closure": d.execute("SELECT COUNT(*) FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
                              (site_id,)).fetchone()[0],
         "duplicates": len(duplicate_pairs(site_id)),
-        "splits": len(split_fragments(site_id)),
+        "splits": sum(1 for g in split_fragments(site_id) if not g["manual"]),
     }
     hub = hub_groups(SITE_HUB, me, site_id, counts)
     body = HUB_TPL + """
@@ -1493,6 +1494,9 @@ def site_duplicates(site_id):
 """, s=s, pairs=pairs)
 
 
+SPLIT_MAX_DAYS = 60  # a protocol quotes meetings of the last two months at most
+
+
 def split_fragments(site_id):
     """Protocols stored under a date other than the one in their file name: older intake split one file
     into fragments by dates quoted inside it. One group per file: the date in its name, the meeting that
@@ -1512,9 +1516,16 @@ def split_fragments(site_id):
         targets = [m for m in ms if m["meeting_date"] == day]
         target = targets[0] if targets else None
         statuses = {m["status"] for m in parts + targets}
+        # A fragment quotes an earlier meeting of the last weeks. A stored date later than the file's date,
+        # or far before it, means the file name is wrong (a typo in the year), not that the file was split.
+        name_suspect = any(not p["meeting_date"] or p["meeting_date"] > day
+                           or (dt.date.fromisoformat(day) - dt.date.fromisoformat(p["meeting_date"])).days > SPLIT_MAX_DAYS
+                           for p in parts)
+        reason = ("תאריך בשם הקובץ כנראה שגוי" if name_suspect
+                  else "טיוטה ופרסום מעורבים" if len(statuses) > 1 or len(targets) > 1 else "")
         groups.append({"key": str(parts[0]["id"]), "file": name, "kind": kind, "day": day, "target": target,
                        "parts": [dict(p, rows=len(json.loads(p["staged_rows"] or "[]"))) for p in parts],
-                       "manual": len(statuses) > 1 or len(targets) > 1})
+                       "manual": bool(reason), "reason": reason})
     groups.sort(key=lambda g: g["day"])
     return groups
 
@@ -1572,9 +1583,10 @@ def site_split_repair(site_id):
         return redirect(url_for("site_split_repair", site_id=site_id))
     return page("פרוטוקולים שהתפצלו - " + s["name"], """
 <p class="note">קליטה קודמת פיצלה קובץ אחד לכמה פרוטוקולים, לפי תאריכים שהופיעו בתוכו, ושמרה חלקים בתאריכים ישנים. כאן כל קובץ מוצג עם החלקים שלו. באישור, החלקים מאוחדים לפרוטוקול אחד בתאריך שבשם הקובץ. המשימות וההיסטוריה שלהן נשמרות; רק השיוך לפרוטוקול משתנה. קובץ שלא סומן לא משתנה.</p>
+<p class="note">שורה שמסומנת "תאריך בשם הקובץ כנראה שגוי" לא מאוחדת: התאריך השמור מאוחר מהתאריך שבשם הקובץ, או מוקדם ממנו ביותר מחודשיים, כך שכנראה נפלה טעות בשם הקובץ (למשל בשנה). הפרוטוקול נשאר בתאריך שלו.</p>
 <p class="note">אחרי האיחוד כדאי לעבור על <a href="{{ url_for('site_duplicates', site_id=s['id']) }}">משימות שנרשמו פעמיים</a>.</p>
 <form method="post"><table class="cards"><tr><th>לתקן</th><th>קובץ</th><th>תאריך לפי שם הקובץ</th><th>פרוטוקול קיים בתאריך הזה</th><th>חלקים בתאריכים אחרים</th></tr>
-{% for g in groups %}<tr><td data-label="לתקן">{% if g.manual %}<span class="note">לטיפול ידני (טיוטה ופרסום מעורבים)</span>{% else %}<input type="checkbox" name="group" value="{{ g.key }}">{% endif %}</td>
+{% for g in groups %}<tr><td data-label="לתקן">{% if g.manual %}<span class="note" style="color:var(--red)">לא לאיחוד: {{ g.reason }}</span>{% else %}<input type="checkbox" name="group" value="{{ g.key }}">{% endif %}</td>
 <td data-label="קובץ">{{ g.file }}</td><td data-label="תאריך">{{ g.day|ddmmyy }}</td>
 <td data-label="קיים">{% if g.target %}<a href="{{ url_for('meeting_view', meeting_id=g.target['id']) }}">#{{ g.target['id'] }}</a>{% else %}<span class="note">אין; החלק הראשון יקבל את התאריך</span>{% endif %}</td>
 <td data-label="חלקים">{% for p in g.parts %}<a href="{{ url_for('meeting_view', meeting_id=p['id']) }}">#{{ p['id'] }}</a> · {{ p['meeting_date']|ddmmyy }} · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}<br>{% endfor %}</td></tr>
@@ -1932,6 +1944,28 @@ def is_confirmed_assignee(contact, task_id):
                         (task_id, contact["id"])).fetchone() is not None
 
 
+def my_sites(contact):
+    """The sites this person works on, with their roles there and whether they manage the site.
+    An administrator works on every site."""
+    out = []
+    for s in db().execute("SELECT id, name FROM sites ORDER BY id").fetchall():
+        roles = sorted(r for r in roles_on_site(contact, s["id"]) if r)
+        if not roles and not contact["is_admin"]:
+            continue
+        out.append({"id": s["id"], "name": s["name"], "roles": roles or ["מנהל אפליקציה"],
+                    "manage": is_task_manager(contact, s["id"])})
+    return out
+
+
+def remember_site(contact, site_id):
+    """The site this person is working on now: kept in the session and on the contact, so the next
+    sign-in opens it."""
+    session["last_site_id"] = site_id
+    if contact["last_site_id"] != site_id:
+        db().execute("UPDATE contacts SET last_site_id=? WHERE id=?", (site_id, contact["id"]))
+        db().commit()
+
+
 def is_task_manager(contact, site_id):
     """May change tasks on this site: an administrator, or anyone whose site role is allowed to
     edit the tasks section (the per-site permission rules, which default to the supervisor)."""
@@ -2100,7 +2134,7 @@ def require_access():
     me = current_contact()
     if me is None:
         return redirect(url_for("login"))
-    if me["is_admin"]:
+    if me["is_admin"] or endpoint == "switch_site":  # switch_site checks the person's own sites itself
         return None
     if endpoint in MANAGER_ENDPOINTS:
         return None if is_manager(me) else abort(403)
@@ -2144,9 +2178,13 @@ def login():
         row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
             session["cid"] = row["id"]
-            m = db().execute("SELECT site_id FROM memberships WHERE contact_id=? LIMIT 1", (row["id"],)).fetchone()
-            if m is not None:
-                return redirect(url_for("site_view", site_id=m["site_id"]))
+            mine = my_sites(row)
+            # the site last worked on, if this person still works on it; else their only site; else the list
+            last = next((s for s in mine if s["id"] == row["last_site_id"]), None)
+            if last is None and len(mine) == 1:
+                last = mine[0]
+            if last is not None:
+                return redirect(url_for("site_view", site_id=last["id"]))
             return redirect(url_for("sites"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
@@ -2154,6 +2192,17 @@ def login():
 <form method="post"><input name="email" placeholder="דוא״ל" required>
 <input name="password" type="password" placeholder="סיסמה" required>
 <button>כניסה</button></form>""", error=error)
+
+
+@app.route("/switch-site")
+def switch_site():
+    """Move to another site this person works on. The choice is remembered for the next sign-in."""
+    me = current_contact()
+    to = request.args.get("to", type=int)
+    if to is None or to not in {s["id"] for s in my_sites(me)}:
+        abort(403)
+    remember_site(me, to)
+    return redirect(url_for("site_view", site_id=to))
 
 
 @app.route("/logout")
@@ -3973,12 +4022,14 @@ main{flex:1;min-width:0}
 .hub a{display:block;padding:7px 4px;border-bottom:1px solid var(--gray-light);color:#222;text-decoration:none}
 .hub a:last-child{border-bottom:0}.hub a:hover{background:var(--gray-light)}
 .hub small{display:block;color:var(--gray);font-size:13px}
+header form.switch{display:inline-block;margin-left:16px;color:#fff;font-weight:bold}
+header form.switch select{font-size:14px;max-width:340px;margin-right:4px}
 .hub .cnt{display:inline-block;min-width:22px;text-align:center;background:var(--red);color:#fff;border-radius:11px;font-size:13px;padding:0 6px}
 @media (max-width:640px){main{padding:10px 8px;width:100%;margin:0}.shell>main{width:100%;margin:0}h2{font-size:20px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:15px;padding:6px;white-space:normal}input,select,textarea{max-width:100%;box-sizing:border-box}button{min-height:40px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}}
 @media (max-width:640px){header{padding:8px 10px;display:flex;align-items:center;flex-wrap:nowrap;gap:10px}header b{font-size:15px;white-space:nowrap}header a{margin-left:0;font-size:13px;white-space:nowrap}header{overflow-x:auto}html,body{max-width:100vw;overflow-x:hidden}.shell{flex-direction:column;width:100%;min-width:0}.shell>main{min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}.side{flex:none;min-height:0;display:flex;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;padding:6px 8px;gap:4px;-webkit-overflow-scrolling:touch}.side a{padding:7px 12px;font-size:14px;flex:0 0 auto;border-radius:16px;background:#fff;border:1px solid #E0E0E0}.side a.on,.side a[aria-current]{background:var(--red);color:#fff;border-color:var(--red)}.side-title,.side-sep{display:none}}
 </style></head><body>
 <header><b>{{ brand }}</b>
-{% if home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}<a href="{{ url_for('sites') }}">אתרים</a>{% if app_admin_url %}<a href="{{ app_admin_url }}">ניהול כללי</a>{% endif %}</header>
+{% if home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}{% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label>אתר: <select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% for o in switch_sites %}<option value="{{ o.id }}" {% if o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>{% endif %}<a href="{{ url_for('sites') }}">אתרים</a>{% if app_admin_url %}<a href="{{ app_admin_url }}">ניהול כללי</a>{% endif %}<a href="{{ url_for('logout') }}" style="float:left">יציאה</a></header>
 {% if crumbs %}<nav class="crumbs">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% else %}<b>{{ c[0] }}</b>{% endif %}{% endfor %}</nav>{% endif %}
 <div class="shell">{% if side %}<aside class="side">{% if side_title %}<div class="side-title">{{ side_title }}</div>{% endif %}
 {% for g in side_groups %}<div class="side-title">{{ g['name'] }}</div>{% for it in g['items'] %}<a href="{{ it['url'] }}" class="{{ 'on' if it['on'] else '' }}">{{ it['label'] }}</a>{% endfor %}{% endfor %}
@@ -4136,6 +4187,19 @@ HUB_TPL = """<div class="hub">{% for g in hub %}<section><h4>{{ g.name }}</h4>
 </section>{% endfor %}</div>"""
 
 
+def _page_site_id():
+    """The site a page belongs to: from its address, or from the protocol or task it shows."""
+    args = request.view_args or {}
+    if args.get("site_id") is not None:
+        return args["site_id"]
+    for key, sql in (("meeting_id", "SELECT site_id FROM meetings WHERE id=?"),
+                     ("task_id", "SELECT site_id FROM tasks WHERE id=?")):
+        if args.get(key) is not None:
+            row = db().execute(sql, (args[key],)).fetchone()
+            return row[0] if row else None
+    return None
+
+
 def _side_menu():
     """Side menu for signed-in people: the site's screens they may open, then general administration."""
     if not has_request_context():
@@ -4143,7 +4207,9 @@ def _side_menu():
     me = current_contact()
     if me is None or request.endpoint is None or request.endpoint in PUBLIC_ENDPOINTS:
         return {}
-    site_id = (request.view_args or {}).get("site_id")
+    site_id = _page_site_id()
+    if site_id is not None and site_id != session.get("last_site_id"):
+        remember_site(me, site_id)
     side, title = [], ""
     if site_id is not None:
         row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
@@ -4164,16 +4230,19 @@ def _side_menu():
     if side:
         home_url = url_for("site_view", site_id=site_id)
     else:
-        first = db().execute("SELECT id FROM sites ORDER BY id LIMIT 1").fetchone()
-        if first is not None:
-            home_url = url_for("site_view", site_id=first["id"])
+        # a page of no site (the admin pages): back to the site last opened, not to the first site
+        last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id") or me["last_site_id"],)).fetchone() \
+            or db().execute("SELECT id FROM sites ORDER BY id LIMIT 1").fetchone()
+        if last is not None:
+            home_url = url_for("site_view", site_id=last["id"])
     groups = []
     for it in side:
         if not groups or groups[-1]["name"] != it["group"]:
             groups.append({"name": it["group"], "items": []})
         groups[-1]["items"].append(it)
     return {"side": side, "side_groups": groups, "side_title": title, "home_url": home_url,
-            "app_admin_url": url_for("admin_overview") if me["is_admin"] else ""}
+            "app_admin_url": url_for("admin_overview") if me["is_admin"] else "",
+            "switch_sites": my_sites(me), "current_site_id": site_id or session.get("last_site_id")}
 
 
 def _pic_mark_maker(sid):
@@ -5376,13 +5445,19 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
     if named:
         # A file named with a date is one protocol of that date. A date printed inside it (a page that
         # quotes an earlier meeting) does not split it into fragments of other dates.
-        named_txt = dt.date.fromisoformat(named).strftime("%d.%m.%y")
         inner = {parse_date(r.get("meeting_date")) for r in rows if r.get("meeting_date")} - {named, None}
-        if inner:
+        name_suspect = any(d > named or (dt.date.fromisoformat(named) - dt.date.fromisoformat(d)).days > SPLIT_MAX_DAYS
+                           for d in inner)
+        day = max(inner) if name_suspect else named  # a wrong name (a typo in the year): the file's own latest date
+        day_txt = dt.date.fromisoformat(day).strftime("%d.%m.%y")
+        if name_suspect:
+            _log_intake(site_id, "תאריך בשם הקובץ כנראה שגוי",
+                        f"{filename}: בתוך הקובץ התאריכים {', '.join(sorted(inner))}; הקובץ נקלט כפרוטוקול אחד של {day_txt}")
+        elif inner:
             _log_intake(site_id, "תאריך לפי שם הקובץ",
-                        f"{filename}: בתוך הקובץ הופיעו גם התאריכים {', '.join(sorted(inner))}; הקובץ נקלט כפרוטוקול אחד של {named_txt}")
+                        f"{filename}: בתוך הקובץ הופיעו גם התאריכים {', '.join(sorted(inner))}; הקובץ נקלט כפרוטוקול אחד של {day_txt}")
         for r in rows:
-            r["meeting_date"] = named_txt
+            r["meeting_date"] = day_txt
     for r in rows:
         if not r.get("meeting_date") and fallback_date:
             r["meeting_date"] = fallback_date

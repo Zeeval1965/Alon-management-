@@ -66,5 +66,24 @@ class SplitRepairTests(AppTestCase):
         self.login("sup@test").post("/sites/1/split-repair", data={"group": key})
         self.assertEqual([tuple(r) for r in self._q("SELECT id, meeting_date FROM meetings")], [(a, "2025-09-28")])
 
+    def test_a_wrong_year_in_the_file_name_is_not_offered_for_joining(self):
+        a = self._pub([row("1", "פתרון חימום מים בבניין לשימור", "25.01.26")], "25.01.26", "סיכום פגישה- 01.02.2025.pdf")
+        b = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "17.08.25")], "17.08.25", "סיכום פגישה 28.07.25.pdf")
+        with A.app.app_context():
+            groups = A.split_fragments(1)
+        self.assertEqual([g["manual"] for g in groups], [True, True])
+        for g in groups:
+            self.login("sup@test").post("/sites/1/split-repair", data={"group": g["key"]})
+        self.assertEqual(sorted(tuple(r) for r in self._q("SELECT id, meeting_date FROM meetings")),
+                         [(a, "2026-01-25"), (b, "2025-08-17")])
+
+    def test_intake_with_a_wrong_year_in_the_name_keeps_the_file_date(self):
+        rows = [row("1", "בדיקת מעלית ראשית בבניין", "25.01.26"), row("2", "פתרון חימום מים בבניין לשימור", "18.01.26")]
+        c = self.login("admin@test")
+        with mock.patch.object(A, "extract_rows", return_value=rows):
+            c.post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (io.BytesIO(b"%PDF-1.4"), "סיכום פגישה- 01.02.2025.pdf")},
+                   content_type="multipart/form-data")
+        self.assertEqual([r[0] for r in self._q("SELECT meeting_date FROM meetings")], ["2026-01-25"])
+
     def test_owner_cannot_open_the_repair(self):
         self.assertEqual(self.login("owner@test").get("/sites/1/split-repair").status_code, 403)
