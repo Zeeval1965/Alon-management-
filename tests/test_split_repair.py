@@ -114,10 +114,10 @@ class SplitRepairTests(AppTestCase):
         ok = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "08.02.26")], "08.02.26", "סיכום פגישה- 08.02.2025.pdf")
         c = self.login("sup@test")
         html = c.get("/sites/1/split-repair").get_data(as_text=True)
-        self.assertIn("לתיקון תאריך (3)", html)  # only the year is wrong in #ok's name: its date is right, not listed
+        self.assertIn("תאריכים לבדיקה (3)", html)  # only the year is wrong in #ok's name: its date is right, not listed
         self.assertNotIn(f"פרוטוקול #{ok}<", html)
         self.assertIn("7 ימים לפני התאריך שבשם הקובץ (01.02.25, וכנראה השנה בשם הקובץ שגויה: 2025 במקום 2026)", html)
-        self.assertIn("לשנות את תאריך הפרוטוקול ל-01.02.26?", html)
+        self.assertIn("לשנות את התאריך ל-01.02.26?", html)
         self.assertIn("כנראה אותו פרוטוקול נקלט פעמיים", html)
         c.post(f"/sites/1/split-repair/date/{a}", data={"answer": "yes"})
         c.post(f"/sites/1/split-repair/date/{b}", data={"answer": "other", "date_other": "15/11/26"})

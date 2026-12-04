@@ -1621,31 +1621,55 @@ def site_split_repair(site_id):
         flash(f"תוקנו {done} קבצים")
         return redirect(url_for("site_split_repair", site_id=site_id))
     return page("פרוטוקולים שהתפצלו - " + s["name"], """
-<p class="note">קליטה קודמת פיצלה קובץ אחד לכמה פרוטוקולים, לפי תאריכים שהופיעו בתוכו, ושמרה חלקים בתאריכים ישנים. כאן כל קובץ מוצג עם החלקים שלו. באישור, החלקים מאוחדים לפרוטוקול אחד בתאריך שבשם הקובץ. המשימות וההיסטוריה שלהן נשמרות; רק השיוך לפרוטוקול משתנה. קובץ שלא סומן לא משתנה.</p>
-<p class="note">אחרי האיחוד כדאי לעבור על <a href="{{ url_for('site_duplicates', site_id=s['id']) }}">משימות שנרשמו פעמיים</a>.</p>
-<h3>לאיחוד ({{ merge|length }})</h3>
-<form method="post"><table class="cards"><tr><th>לאחד</th><th>קובץ</th><th>תאריך לפי שם הקובץ</th><th>פרוטוקול קיים בתאריך הזה</th><th>חלקים בתאריכים אחרים</th></tr>
-{% for g in merge %}<tr><td data-label="לאחד"><input type="checkbox" name="group" value="{{ g.key }}"></td>
+<style>
+.rp{font-size:18px;line-height:1.6}
+.rp h3{font-size:24px!important}
+.rp .lead{font-size:18px;color:#333;margin:6px 0 16px}
+.fixrow{border:2px solid var(--gray-line);border-right:8px solid var(--red);border-radius:12px;padding:16px 20px;margin:18px 0;background:#fff}
+.fixrow .head{font-size:20px;font-weight:bold}.fixrow .head a{color:#1565c0}
+.fixrow .file{font-size:15px;color:#666;margin-top:2px}
+.dates{display:flex;flex-wrap:wrap;gap:14px;margin:14px 0}
+.dbox{flex:1 1 220px;border-radius:10px;padding:10px 14px;background:var(--gray-light)}
+.dbox span{display:block;font-size:16px;color:#555}.dbox b{display:block;font-size:30px;letter-spacing:1px}
+.dbox.prop{background:#E8F5E9}.dbox.prop b{color:#2E7D32}
+.why{font-size:18px;color:#333}
+.twin{font-size:18px;color:var(--red);font-weight:bold;margin-top:8px}
+.fixrow .q{font-size:24px;font-weight:bold;margin:16px 0 12px}
+.fixrow .btns{display:flex;flex-wrap:wrap;gap:12px}
+.fixrow .btns button{font-size:20px;padding:12px 28px;border-radius:8px;min-height:52px}
+.fixrow .yes{background:#2E7D32}.fixrow .yes:hover{background:#1B5E20}
+.fixrow .no{background:#fff;color:#222;border:2px solid #888}.fixrow .no:hover{background:#F2F2F2}
+.fixrow details{margin-top:12px;font-size:16px}.fixrow details input{font-size:18px;padding:6px}
+.mergebox{font-size:17px}
+@media (max-width:640px){.dbox b{font-size:26px}.fixrow .btns button{flex:1 1 100%}}
+</style>
+<div class="rp">
+{% if merge %}<h3>קבצים שהתפצלו: לאיחוד ({{ merge|length }})</h3>
+<p class="lead">קובץ אחד נשמר בטעות כמה פרוטוקולים. באישור החלקים מאוחדים לפרוטוקול אחד בתאריך שבשם הקובץ. המשימות נשמרות.</p>
+<form method="post" class="mergebox"><table class="cards"><tr><th>לאחד</th><th>קובץ</th><th>תאריך לפי שם הקובץ</th><th>פרוטוקול קיים בתאריך הזה</th><th>חלקים בתאריכים אחרים</th></tr>
+{% for g in merge %}<tr><td data-label="לאחד"><input type="checkbox" name="group" value="{{ g.key }}" style="width:22px;height:22px"></td>
 <td data-label="קובץ">{{ g.file }}</td><td data-label="תאריך">{{ g.day|ddmmyy }}</td>
-<td data-label="קיים">{% if g.target %}<a href="{{ url_for('meeting_view', meeting_id=g.target['id']) }}">#{{ g.target['id'] }}</a>{% else %}<span class="note">אין; החלק הראשון יקבל את התאריך</span>{% endif %}</td>
-<td data-label="חלקים">{% for p in g.parts %}<a href="{{ url_for('meeting_view', meeting_id=p['id']) }}">#{{ p['id'] }}</a> · {{ p['meeting_date']|ddmmyy }} · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}<br>{% endfor %}</td></tr>
-{% else %}<tr><td colspan="5">אין קבצים לאיחוד</td></tr>{% endfor %}</table>
-{% if merge %}<p><button>אחד את הקבצים שסומנו</button></p>{% endif %}</form>
-<h3>לתיקון תאריך ({{ fix|length }})</h3>
-<p class="note">בכל שורה: מה הבעיה, ושאלה אחת. לפני שעונים כדאי לפתוח את הפרוטוקול ולבדוק את התאריך בראש העמוד הראשון. "כן" משנה את התאריך לתאריך המוצע. "לא" משאיר את התאריך השמור. בשני המקרים השורה יורדת מהרשימה.</p>
-<style>.fixrow{border:1px solid var(--gray-line);border-right:5px solid var(--red);border-radius:8px;padding:10px 12px;margin:10px 0;background:#fff}
-.fixrow .q{font-size:17px;font-weight:bold;margin:8px 0}.fixrow .yes{background:#2E7D32}.fixrow .no{background:#fff;color:#333;border:1px solid #999}
-.fixrow button{min-width:70px;font-size:16px;margin-left:8px}.fixrow details{margin-top:6px;font-size:14px}</style>
+<td data-label="קיים">{% if g.target %}<a href="{{ url_for('meeting_view', meeting_id=g.target['id']) }}">#{{ g.target['id'] }}</a>{% else %}אין; החלק הראשון יקבל את התאריך{% endif %}</td>
+<td data-label="חלקים">{% for p in g.parts %}<a href="{{ url_for('meeting_view', meeting_id=p['id']) }}">#{{ p['id'] }}</a> · {{ p['meeting_date']|ddmmyy }} · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}<br>{% endfor %}</td></tr>{% endfor %}</table>
+<p><button style="font-size:18px;padding:10px 22px">אחד את הקבצים שסומנו</button></p></form>{% endif %}
+<h3>תאריכים לבדיקה ({{ fix|length }})</h3>
+<p class="lead">בכל כרטיס: התאריך השמור מול התאריך בשם הקובץ. פתחו את הפרוטוקול, בדקו את התאריך בראש העמוד הראשון, וענו כן או לא.</p>
 {% for g in fix %}{% for p in g.parts %}<div class="fixrow">
-<div><a href="{{ url_for('meeting_view', meeting_id=p['id']) }}" target="_blank">פרוטוקול #{{ p['id'] }}</a> · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %} · <span class="note">{{ g.file }}</span></div>
-<div><b>הבעיה:</b> {{ p['problem'] }}</div>
-{% if p['twins'] %}<div style="color:var(--red)"><b>וגם:</b> כנראה אותו פרוטוקול נקלט פעמיים, ראו {% for t in p['twins'] %}<a href="{{ url_for('meeting_view', meeting_id=t) }}" target="_blank">#{{ t }}</a> {% endfor %}(אותו תאריך ואותו מספר שורות). את הכפול מוחקים ב<a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת פרוטוקולים</a>.</div>{% endif %}
+<div class="head"><a href="{{ url_for('meeting_view', meeting_id=p['id']) }}" target="_blank">פתיחת פרוטוקול #{{ p['id'] }}</a> · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}</div>
+<div class="file">{{ g.file }}</div>
+<div class="dates"><div class="dbox"><span>שמור במערכת</span><b>{{ p['meeting_date']|ddmmyy }}</b></div>
+<div class="dbox"><span>בשם הקובץ</span><b>{{ g.day|ddmmyy }}</b></div>
+{% if p['proposed'] != g.day %}<div class="dbox prop"><span>שם הקובץ בתיקון השנה</span><b>{{ p['proposed']|ddmmyy }}</b></div>{% endif %}</div>
+<div class="why">{{ p['problem'] }}</div>
+{% if p['twins'] %}<div class="twin">שימו לב: כנראה אותו פרוטוקול נקלט פעמיים, ראו {% for t in p['twins'] %}<a href="{{ url_for('meeting_view', meeting_id=t) }}" target="_blank">#{{ t }}</a>{% if not loop.last %}, {% endif %}{% endfor %}. את הכפול מוחקים ב<a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת פרוטוקולים</a>.</div>{% endif %}
 <form method="post" action="{{ url_for('split_repair_date', site_id=s['id'], meeting_id=p['id']) }}">
-<div class="q">לשנות את תאריך הפרוטוקול ל-{{ p['proposed']|ddmmyy }}?</div>
-<button class="yes" name="answer" value="yes">כן</button><button class="no" name="answer" value="no">לא, {{ p['meeting_date']|ddmmyy }} נכון</button>
-<details><summary>תאריך אחר</summary><input name="date_other" placeholder="dd/mm/yy" style="width:110px"> <button name="answer" value="other">שמירה</button></details>
+<div class="q">לשנות את התאריך ל-{{ p['proposed']|ddmmyy }}?</div>
+<div class="btns"><button class="yes" name="answer" value="yes">כן, לשנות ל-{{ p['proposed']|ddmmyy }}</button>
+<button class="no" name="answer" value="no">לא, {{ p['meeting_date']|ddmmyy }} נכון</button></div>
+<details><summary>תאריך אחר</summary><input name="date_other" placeholder="dd/mm/yy" style="width:130px"> <button name="answer" value="other">שמירה</button></details>
 </form></div>{% endfor %}
-{% else %}<p>אין פרוטוקולים לתיקון תאריך.</p>{% endfor %}
+{% else %}<p class="lead">אין תאריכים לבדיקה. הכול תקין.</p>{% endfor %}
+</div>
 """, s=s, merge=[g for g in groups if not g["manual"]], fix=[g for g in groups if g["manual"]])
 
 
