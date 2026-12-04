@@ -365,6 +365,7 @@ def init_db():
                  "ALTER TABLE meetings ADD COLUMN original_saved TEXT",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "ALTER TABLE contacts ADD COLUMN last_site_id INTEGER",
+                 "ALTER TABLE mail_review ADD COLUMN date_options TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
                  # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
@@ -5381,7 +5382,7 @@ def admin_overview():
 {% endfor %}<br>{% endif %}
 אתר: <select name="site_id" required><option value="" {% if not r['site_id'] %}selected{% endif %}>בחר אתר</option>{% for s in sites_kw %}<option value="{{ s['id'] }}" {% if s['id']==r['site_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select>
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
-תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">
+{{ review_date_field(r) }}
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
 </form>
@@ -5394,15 +5395,17 @@ def admin_overview():
         headers=headers, field_labels=field_labels, url_for=url_for, hub=hub)
 
 
-def _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients=""):
+def _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients="", date_options=None):
     """Keeps a mail attachment that could not be taken automatically, for the admin to decide.
-    The file is stored under UPLOAD_DIR so it can be ingested later."""
+    The file is stored under UPLOAD_DIR so it can be ingested later.
+    date_options: [(dd.mm.yy, where it was found)] when the dates disagree, offered as choices in review."""
     meta = meta or {}
     cur = db().execute(
-        "INSERT INTO mail_review(message_id, received, sender, subject, site_id, kind, reason, filename, recipients, status) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO mail_review(message_id, received, sender, subject, site_id, kind, reason, filename, recipients, status, "
+        "date_options) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (meta.get("message_id"), meta.get("received"), meta.get("sender"), meta.get("subject"),
-         site_id, kind, reason, filename, recipients or None, "ממתין"))
+         site_id, kind, reason, filename, recipients or None, "ממתין",
+         json.dumps(date_options, ensure_ascii=False) if date_options else None))
     rid = cur.lastrowid
     folder = os.path.join(UPLOAD_DIR, "mail_review")
     os.makedirs(folder, exist_ok=True)
@@ -5411,6 +5414,25 @@ def _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients=""
         fh.write(pdf_bytes or b"")
     db().execute("UPDATE mail_review SET file_path=? WHERE id=?", (path, rid))
     return rid
+
+
+def review_date_field(r):
+    """The date part of a review form. When the file's dates disagree: one choice per date found (file name
+    first) and a box for another date; otherwise a box for a date the file does not give."""
+    options = json.loads(r["date_options"]) if r["date_options"] else []
+    if not options:
+        return Markup('תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">')
+    parts = ['<fieldset style="border:1px solid var(--red);border-radius:6px;padding:6px 10px;margin:6px 0">'
+             '<legend style="color:var(--red);font-weight:bold">באיזה תאריך הפגישה?</legend>']
+    for i, (day, where) in enumerate(options):
+        parts.append(f'<label style="margin-left:14px"><input type="radio" name="date" value="{escape(day)}"'
+                     f'{" checked" if i == 0 else ""}> {escape(day)} <span class="note">({escape(where)})</span></label>')
+    parts.append('<label>תאריך אחר: <input name="date_other" placeholder="dd/mm/yy" style="width:110px"></label>'
+                 '<div class="note">הקובץ כולו יישמר כפרוטוקול אחד בתאריך שנבחר.</div></fieldset>')
+    return Markup("".join(parts))
+
+
+app.jinja_env.globals["review_date_field"] = review_date_field
 
 
 def _normalize_day(text):
@@ -5427,7 +5449,7 @@ def _normalize_day(text):
 
 
 def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", meta=None, mode="review",
-                fallback_date=None, layout=None):
+                fallback_date=None, layout=None, force_date=None):
     """Same steps as the manual upload: split by date, store one draft per date.
     recipients: the mail's To and Cc as text ('אל: ...; עותק: ...'), empty for manual uploads.
     mode: 'review' (a date already taken goes to the review queue), 'replace' (existing drafts for that
@@ -5442,22 +5464,25 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
     group = kind_group(kind)
     kmarks = ",".join("?" * len(group))
     named = date_from_filename(filename)
-    if named:
-        # A file named with a date is one protocol of that date. A date printed inside it (a page that
-        # quotes an earlier meeting) does not split it into fragments of other dates.
-        inner = {parse_date(r.get("meeting_date")) for r in rows if r.get("meeting_date")} - {named, None}
-        name_suspect = any(d > named or (dt.date.fromisoformat(named) - dt.date.fromisoformat(d)).days > SPLIT_MAX_DAYS
-                           for d in inner)
-        day = max(inner) if name_suspect else named  # a wrong name (a typo in the year): the file's own latest date
-        day_txt = dt.date.fromisoformat(day).strftime("%d.%m.%y")
-        if name_suspect:
-            _log_intake(site_id, "תאריך בשם הקובץ כנראה שגוי",
-                        f"{filename}: בתוך הקובץ התאריכים {', '.join(sorted(inner))}; הקובץ נקלט כפרוטוקול אחד של {day_txt}")
-        elif inner:
-            _log_intake(site_id, "תאריך לפי שם הקובץ",
-                        f"{filename}: בתוך הקובץ הופיעו גם התאריכים {', '.join(sorted(inner))}; הקובץ נקלט כפרוטוקול אחד של {day_txt}")
+    if force_date:
+        # the date a person chose in review: the whole file is one protocol of that date
         for r in rows:
-            r["meeting_date"] = day_txt
+            r["meeting_date"] = force_date
+    elif named and rows:
+        # A file named with a date is one protocol of that date, when the file agrees: its latest date is
+        # that date, or it prints none. Otherwise the intake stops here and a person chooses the date.
+        inner = {parse_date(r.get("meeting_date")) for r in rows if r.get("meeting_date")} - {None}
+        if inner and max(inner) != named:
+            options = [(_ddmmyy(named), "לפי שם הקובץ")] + [(_ddmmyy(d), "מתוך הקובץ") for d in sorted(inner, reverse=True)]
+            _save_review(meta, site_id, kind,
+                         f"התאריך בשם הקובץ ({_ddmmyy(named)}) שונה מהתאריך בתוך הקובץ "
+                         f"({', '.join(_ddmmyy(d) for d in sorted(inner, reverse=True))}): יש לבחור תאריך",
+                         filename, pdf_bytes, recipients, date_options=options)
+            _log_intake(site_id, "תאריך לא תואם", f"{filename}: נשמר לבדיקה עד שייבחר תאריך")
+            return []
+        named_txt = _ddmmyy(named)
+        for r in rows:
+            r["meeting_date"] = named_txt
     for r in rows:
         if not r.get("meeting_date") and fallback_date:
             r["meeting_date"] = fallback_date
@@ -6174,15 +6199,20 @@ def mail_review_ingest(review_id):
     with open(r["file_path"], "rb") as fh:
         data = fh.read()
     meta = {"message_id": r["message_id"], "received": r["received"], "sender": r["sender"], "subject": r["subject"]}
-    fallback = _normalize_day(request.form.get("date", ""))
-    if request.form.get("date", "").strip() and not fallback:
+    typed = (request.form.get("date_other") or "").strip() or (request.form.get("date") or "").strip()
+    fallback = _normalize_day(typed)
+    if typed and not fallback:
+        abort(400)
+    # a date chosen for a file whose dates disagree is the protocol's date; otherwise it fills a missing date
+    force = fallback if r["date_options"] else None
+    if r["date_options"] and not force:
         abort(400)
     # The admin's column mapping, when the table could not be read: one field per column, left to right.
     layout = [request.form.get(f"col_{i}", "") for i in range(12) if f"col_{i}" in request.form]
     if any(f and f not in COLUMN_FIELDS for f in layout):
         abort(400)
     ids = _ingest_pdf(site_id, data, r["filename"], kind=kind, recipients=r["recipients"] or "",
-                      meta=meta, mode=mode, fallback_date=fallback, layout=layout or None)
+                      meta=meta, mode=mode, fallback_date=fallback, layout=layout or None, force_date=force)
     db().execute("UPDATE mail_review SET status=?, site_id=?, kind=? WHERE id=?",
                  ("טופל" if ids else "לא נקלט", site_id, kind, review_id))
     _log_intake(site_id, "הקלטה מתור הבדיקה",
@@ -6415,7 +6445,7 @@ def site_protocols(site_id):
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }}</div>
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}">
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
-תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">
+{{ review_date_field(r) }}
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
 </form>
@@ -6470,6 +6500,8 @@ def meeting_upload(site_id):
             _log_intake(site_id, "העלאה ידנית", f"{f.filename} ({kind}): " +
                         (f"נוצרו {len(got)} טיוטות" if got else "לא נוצרה טיוטה, נשמר לבדיקה"))
             ids += got
+            if not got:
+                flash(f"{f.filename}: לא נקלט עדיין. הקובץ ממתין לבדיקה בתחתית המאגר (למשל לבחירת תאריך)")
         db().commit()
         if len(ids) == 1:
             return redirect(url_for("meeting_review", meeting_id=ids[0]))

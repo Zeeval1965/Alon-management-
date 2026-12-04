@@ -77,13 +77,35 @@ class SplitRepairTests(AppTestCase):
         self.assertEqual(sorted(tuple(r) for r in self._q("SELECT id, meeting_date FROM meetings")),
                          [(a, "2026-01-25"), (b, "2025-08-17")])
 
-    def test_intake_with_a_wrong_year_in_the_name_keeps_the_file_date(self):
+    def test_dates_that_disagree_stop_the_intake_until_a_date_is_chosen(self):
         rows = [row("1", "בדיקת מעלית ראשית בבניין", "25.01.26"), row("2", "פתרון חימום מים בבניין לשימור", "18.01.26")]
         c = self.login("admin@test")
         with mock.patch.object(A, "extract_rows", return_value=rows):
             c.post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (io.BytesIO(b"%PDF-1.4"), "סיכום פגישה- 01.02.2025.pdf")},
                    content_type="multipart/form-data")
-        self.assertEqual([r[0] for r in self._q("SELECT meeting_date FROM meetings")], ["2026-01-25"])
+        self.assertEqual(self._q("SELECT id FROM meetings"), [])
+        review = self._q("SELECT id, reason, date_options FROM mail_review")
+        self.assertEqual(len(review), 1)
+        self.assertIn("יש לבחור תאריך", review[0]["reason"])
+        self.assertEqual([d for d, _ in json.loads(review[0]["date_options"])], ["01.02.25", "25.01.26", "18.01.26"])
+        page_html = c.get("/sites/1/protocols").get_data(as_text=True)
+        self.assertIn("באיזה תאריך הפגישה?", page_html)
+        rid = review[0]["id"]
+        self.assertEqual(c.post(f"/admin/mail-review/{rid}/ingest", data={"kind": "ביצוע", "mode": "keep_both"}).status_code, 400)
+        with mock.patch.object(A, "extract_rows", return_value=rows):
+            c.post(f"/admin/mail-review/{rid}/ingest", data={"kind": "ביצוע", "mode": "keep_both", "date": "01.02.25",
+                                                             "date_other": "01.02.26"})
+        got = self._q("SELECT meeting_date, staged_rows FROM meetings")
+        self.assertEqual([r[0] for r in got], ["2026-02-01"])  # the typed date wins over the choice
+        self.assertEqual(len(json.loads(got[0][1])), 2)
+
+    def test_file_that_agrees_with_its_name_is_taken_without_asking(self):
+        rows = [row("1", "בדיקת מעלית ראשית בבניין", "19.10.25"), row("2", "פתרון חימום מים בבניין לשימור", "14.09.25")]
+        with mock.patch.object(A, "extract_rows", return_value=rows):
+            self.login("admin@test").post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (io.BytesIO(b"%PDF-1.4"), "x 19.10.2025.pdf")},
+                                          content_type="multipart/form-data")
+        self.assertEqual(self._q("SELECT id FROM mail_review"), [])
+        self.assertEqual([r[0] for r in self._q("SELECT meeting_date FROM meetings")], ["2025-10-19"])
 
     def test_owner_cannot_open_the_repair(self):
         self.assertEqual(self.login("owner@test").get("/sites/1/split-repair").status_code, 403)
