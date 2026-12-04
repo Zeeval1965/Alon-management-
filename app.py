@@ -366,6 +366,7 @@ def init_db():
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "ALTER TABLE contacts ADD COLUMN last_site_id INTEGER",
                  "ALTER TABLE mail_review ADD COLUMN date_options TEXT",
+                 "ALTER TABLE meetings ADD COLUMN date_confirmed INTEGER",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
                  # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
@@ -995,7 +996,7 @@ def site_manage(site_id):
         "closure": d.execute("SELECT COUNT(*) FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
                              (site_id,)).fetchone()[0],
         "duplicates": len(duplicate_pairs(site_id)),
-        "splits": sum(1 for g in split_fragments(site_id) if not g["manual"]),
+        "splits": sum(len(g["parts"]) if g["manual"] else 1 for g in split_fragments(site_id)),
     }
     hub = hub_groups(SITE_HUB, me, site_id, counts)
     body = HUB_TPL + """
@@ -1505,7 +1506,8 @@ def split_fragments(site_id):
     and partly published is marked manual: it is shown and never changed here."""
     by_file = {}
     for m in db().execute("SELECT id, kind, meeting_date, status, source_name, staged_rows FROM meetings "
-                          "WHERE site_id=? AND source_name IS NOT NULL ORDER BY id", (site_id,)).fetchall():
+                          "WHERE site_id=? AND source_name IS NOT NULL AND COALESCE(date_confirmed, 0)=0 ORDER BY id",
+                          (site_id,)).fetchall():
         day = date_from_filename(m["source_name"])
         if day:
             by_file.setdefault((norm_kind(m["kind"]), m["source_name"], day), []).append(m)
@@ -1525,10 +1527,34 @@ def split_fragments(site_id):
         reason = ("תאריך בשם הקובץ כנראה שגוי" if name_suspect
                   else "טיוטה ופרסום מעורבים" if len(statuses) > 1 or len(targets) > 1 else "")
         groups.append({"key": str(parts[0]["id"]), "file": name, "kind": kind, "day": day, "target": target,
-                       "parts": [dict(p, rows=len(json.loads(p["staged_rows"] or "[]"))) for p in parts],
+                       "parts": [dict(p, rows=len(json.loads(p["staged_rows"] or "[]")),
+                                      choices=_date_choices(day, p["meeting_date"])) for p in parts],
                        "manual": bool(reason), "reason": reason})
     groups.sort(key=lambda g: g["day"])
+    # the same protocol taken twice: two parts with the same stored date and the same number of rows
+    seen = {}
+    for g in groups:
+        for p in g["parts"]:
+            seen.setdefault((p["meeting_date"], p["rows"]), []).append(p["id"])
+    for g in groups:
+        for p in g["parts"]:
+            p["twins"] = [i for i in seen[(p["meeting_date"], p["rows"])] if i != p["id"]]
     return groups
+
+
+def _date_choices(named, stored):
+    """Dates to offer for a protocol whose stored date disagrees with its file name: the file-name date,
+    the file-name date with the stored year (a typo in the year), and the stored date as it is."""
+    out = [(named, "לפי שם הקובץ")]
+    if stored:
+        try:
+            fixed = dt.date.fromisoformat(named).replace(year=dt.date.fromisoformat(stored).year).isoformat()
+        except ValueError:
+            fixed = None
+        if fixed and fixed not in (named, stored):
+            out.append((fixed, "לפי שם הקובץ, בתיקון השנה"))
+        out.append((stored, "התאריך השמור, נכון כמו שהוא"))
+    return out
 
 
 def merge_meeting_into(part_id, target_id):
@@ -1584,16 +1610,52 @@ def site_split_repair(site_id):
         return redirect(url_for("site_split_repair", site_id=site_id))
     return page("פרוטוקולים שהתפצלו - " + s["name"], """
 <p class="note">קליטה קודמת פיצלה קובץ אחד לכמה פרוטוקולים, לפי תאריכים שהופיעו בתוכו, ושמרה חלקים בתאריכים ישנים. כאן כל קובץ מוצג עם החלקים שלו. באישור, החלקים מאוחדים לפרוטוקול אחד בתאריך שבשם הקובץ. המשימות וההיסטוריה שלהן נשמרות; רק השיוך לפרוטוקול משתנה. קובץ שלא סומן לא משתנה.</p>
-<p class="note">שורה שמסומנת "תאריך בשם הקובץ כנראה שגוי" לא מאוחדת: התאריך השמור מאוחר מהתאריך שבשם הקובץ, או מוקדם ממנו ביותר מחודשיים, כך שכנראה נפלה טעות בשם הקובץ (למשל בשנה). הפרוטוקול נשאר בתאריך שלו.</p>
 <p class="note">אחרי האיחוד כדאי לעבור על <a href="{{ url_for('site_duplicates', site_id=s['id']) }}">משימות שנרשמו פעמיים</a>.</p>
-<form method="post"><table class="cards"><tr><th>לתקן</th><th>קובץ</th><th>תאריך לפי שם הקובץ</th><th>פרוטוקול קיים בתאריך הזה</th><th>חלקים בתאריכים אחרים</th></tr>
-{% for g in groups %}<tr><td data-label="לתקן">{% if g.manual %}<span class="note" style="color:var(--red)">לא לאיחוד: {{ g.reason }}</span>{% else %}<input type="checkbox" name="group" value="{{ g.key }}">{% endif %}</td>
+<h3>לאיחוד ({{ merge|length }})</h3>
+<form method="post"><table class="cards"><tr><th>לאחד</th><th>קובץ</th><th>תאריך לפי שם הקובץ</th><th>פרוטוקול קיים בתאריך הזה</th><th>חלקים בתאריכים אחרים</th></tr>
+{% for g in merge %}<tr><td data-label="לאחד"><input type="checkbox" name="group" value="{{ g.key }}"></td>
 <td data-label="קובץ">{{ g.file }}</td><td data-label="תאריך">{{ g.day|ddmmyy }}</td>
 <td data-label="קיים">{% if g.target %}<a href="{{ url_for('meeting_view', meeting_id=g.target['id']) }}">#{{ g.target['id'] }}</a>{% else %}<span class="note">אין; החלק הראשון יקבל את התאריך</span>{% endif %}</td>
 <td data-label="חלקים">{% for p in g.parts %}<a href="{{ url_for('meeting_view', meeting_id=p['id']) }}">#{{ p['id'] }}</a> · {{ p['meeting_date']|ddmmyy }} · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}<br>{% endfor %}</td></tr>
-{% else %}<tr><td colspan="5">לא נמצאו פרוטוקולים מפוצלים</td></tr>{% endfor %}</table>
-{% if groups %}<p><button>אחד את הקבצים שסומנו</button></p>{% endif %}</form>
-""", s=s, groups=groups)
+{% else %}<tr><td colspan="5">אין קבצים לאיחוד</td></tr>{% endfor %}</table>
+{% if merge %}<p><button>אחד את הקבצים שסומנו</button></p>{% endif %}</form>
+<h3>לתיקון תאריך ({{ fix|length }})</h3>
+<p class="note">כאן התאריך השמור לא מתאים לשם הקובץ, ואין דרך לדעת לבד מי צודק. פתחו את הפרוטוקול, בדקו את התאריך בראש העמוד הראשון, בחרו את התאריך הנכון ושמרו. אם התאריך השמור נכון, בחרו "התאריך השמור, נכון כמו שהוא": הפרוטוקול לא משתנה ויורד מהרשימה.</p>
+<table class="cards"><tr><th>קובץ</th><th>פרוטוקול</th><th>תאריך נכון</th></tr>
+{% for g in fix %}{% for p in g.parts %}<tr><td data-label="קובץ">{{ g.file }}<div class="note" style="color:var(--red)">{{ g.reason }}</div></td>
+<td data-label="פרוטוקול"><a href="{{ url_for('meeting_view', meeting_id=p['id']) }}">#{{ p['id'] }}</a> · שמור ב-{{ p['meeting_date']|ddmmyy }} · {{ p['rows'] }} שורות{% if p['status'] != 'published' %} · טיוטה{% endif %}
+{% if p['twins'] %}<div class="note" style="color:var(--red)">כנראה אותו פרוטוקול נקלט פעמיים: {% for t in p['twins'] %}<a href="{{ url_for('meeting_view', meeting_id=t) }}">#{{ t }}</a> {% endfor %}(אותו תאריך ואותו מספר שורות). אפשר למחוק אחד מהם ב<a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת פרוטוקולים</a>.</div>{% endif %}</td>
+<td data-label="תאריך נכון"><form method="post" action="{{ url_for('split_repair_date', site_id=s['id'], meeting_id=p['id']) }}">
+{% for d, where in p['choices'] %}<label style="display:block"><input type="radio" name="date" value="{{ d }}" {% if loop.first %}checked{% endif %}> {{ d|ddmmyy }} <span class="note">({{ where }})</span></label>{% endfor %}
+<label>תאריך אחר: <input name="date_other" placeholder="dd/mm/yy" style="width:100px"></label> <button>שמירה</button></form></td></tr>{% endfor %}
+{% else %}<tr><td colspan="3">אין פרוטוקולים לתיקון תאריך</td></tr>{% endfor %}</table>
+""", s=s, merge=[g for g in groups if not g["manual"]], fix=[g for g in groups if g["manual"]])
+
+
+@app.route("/sites/<int:site_id>/split-repair/date/<int:meeting_id>", methods=["POST"])
+def split_repair_date(site_id, meeting_id):
+    """Set the date of one protocol whose stored date disagrees with its file name, and mark the date as
+    checked, so the protocol leaves the repair list. Tasks are not changed."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    m = db().execute("SELECT * FROM meetings WHERE id=? AND site_id=?", (meeting_id, site_id)).fetchone() or abort(404)
+    typed = (request.form.get("date_other") or "").strip()
+    if typed:
+        day = parse_date(_normalize_day(typed) or "")
+    else:
+        try:
+            day = dt.date.fromisoformat(request.form.get("date", "")).isoformat()
+        except ValueError:
+            day = None
+    if not day:
+        abort(400)
+    db().execute("UPDATE meetings SET meeting_date=?, date_confirmed=1 WHERE id=?", (day, meeting_id))
+    _log_intake(site_id, "תיקון תאריך פרוטוקול",
+                f"{m['source_name']}: {_ddmmyy(m['meeting_date'])} ← {_ddmmyy(day)}" if m["meeting_date"] != day
+                else f"{m['source_name']}: התאריך {_ddmmyy(day)} אושר כנכון", meeting_id)
+    db().commit()
+    flash(f"#{meeting_id}: נשמר התאריך {_ddmmyy(day)}")
+    return redirect(url_for("site_split_repair", site_id=site_id))
 
 
 @app.route("/sites/<int:site_id>/task-hygiene/reject", methods=["POST"])
@@ -1865,7 +1927,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "site_split_repair": "tasks",
+    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -4101,7 +4163,7 @@ SITE_HUB = [
         ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("כל הסיכומים שהגיעו", "meetings_index", "כולל טיוטות, נמענים וחיפוש לפי תאריך", None),
         ("ביקורת פרוטוקולים", "site_audit", "פרוטוקול שנקלט פעמיים ופערי תאריכים", None),
-        ("פרוטוקולים שהתפצלו", "site_split_repair", "קובץ אחד שנשמר כמה פעמים בתאריכים ישנים", "splits"),
+        ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
         ("בדיקת Gmail של האתר", "site_gmail_check", "מה הגיע במייל לאתר, בלי לקלוט", None),
     ]),
     ("המשכיות ואיחוד משימות", [

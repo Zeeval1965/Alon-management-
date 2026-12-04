@@ -107,5 +107,23 @@ class SplitRepairTests(AppTestCase):
         self.assertEqual(self._q("SELECT id FROM mail_review"), [])
         self.assertEqual([r[0] for r in self._q("SELECT meeting_date FROM meetings")], ["2025-10-19"])
 
+    def test_a_protocol_with_a_wrong_date_is_fixed_on_the_screen_and_leaves_the_list(self):
+        a = self._pub([row("1", "פתרון חימום מים בבניין לשימור", "25.01.26")], "25.01.26", "סיכום פגישה- 01.02.2025.pdf")
+        b = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "22.11.26")], "22.11.26", "סיכום פגישה- 15.11.2026.pdf")
+        c2 = self._pub([row("1", "בדיקת מעלית ראשית בבניין", "22.11.26")], "22.11.26", "סיכום פגישה 15.11.2026.pdf")
+        c = self.login("sup@test")
+        html = c.get("/sites/1/split-repair").get_data(as_text=True)
+        self.assertIn("לתיקון תאריך (3)", html)
+        self.assertIn("01.02.26", html)  # the file-name date with the year corrected
+        self.assertIn("כנראה אותו פרוטוקול נקלט פעמיים", html)
+        c.post(f"/sites/1/split-repair/date/{a}", data={"date": "2026-02-01"})
+        c.post(f"/sites/1/split-repair/date/{b}", data={"date": "2026-11-22", "date_other": "15/11/26"})
+        c.post(f"/sites/1/split-repair/date/{c2}", data={"date": "2026-11-22"})  # stored date confirmed as it is
+        got = dict((r[0], r[1]) for r in self._q("SELECT id, meeting_date FROM meetings"))
+        self.assertEqual(got, {a: "2026-02-01", b: "2026-11-15", c2: "2026-11-22"})
+        with A.app.app_context():
+            self.assertEqual(A.split_fragments(1), [])
+        self.assertEqual(self.login("owner@test").post(f"/sites/1/split-repair/date/{a}", data={"date": "2026-02-01"}).status_code, 403)
+
     def test_owner_cannot_open_the_repair(self):
         self.assertEqual(self.login("owner@test").get("/sites/1/split-repair").status_code, 403)
