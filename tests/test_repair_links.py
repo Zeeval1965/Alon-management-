@@ -1,6 +1,7 @@
 """One-time repair of sub-task links: preview first, change only on approval, each site on its own."""
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class RepairLinksTests(AppTestCase):

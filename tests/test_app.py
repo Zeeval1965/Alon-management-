@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 import app as A  # noqa: E402
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 import protocol_parser as P  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 

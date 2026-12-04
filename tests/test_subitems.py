@@ -2,6 +2,7 @@
 Item numbers (9.1, 9.2) never link tasks: they restart in every protocol."""
 from test_app import AppTestCase
 import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class SubitemTests(AppTestCase):

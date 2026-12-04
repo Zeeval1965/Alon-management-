@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 from test_app import AppTestCase  # noqa: E402
 import app as A  # noqa: E402
+A.app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests in test_security.py
 
 
 class MenuDefinitionTests(unittest.TestCase):
