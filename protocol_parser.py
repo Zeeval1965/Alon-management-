@@ -201,13 +201,14 @@ def extract_rows_checked(pdf_path, image_dir=None, layout=None):
                     rows.append(row)
                     bbox = table.rows[i].bbox if i < len(table.rows) else None
                     placed.append((len(rows) - 1, bbox))
-            if image_dir and placed:
+            if image_dir and rows:
                 for box in page.images:
                     if box["x1"] - box["x0"] < 60 or box["bottom"] - box["top"] < 60:
                         continue  # logos, stamps and icons are not protocol pictures
                     if box["top"] < 80:
                         continue  # page header
-                    idx = _row_for_box(placed, box)
+                    # a page with pictures and no new rows continues the last row of the page before
+                    idx = _row_for_box(placed, box) if placed else len(rows) - 1
                     if idx is None:
                         continue
                     pictures.append((idx, _save_crop(page, box, image_dir), page.page_number))

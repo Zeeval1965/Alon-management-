@@ -169,6 +169,15 @@ app.jinja_env.filters["pubno"] = short_no
 app.jinja_env.filters["dtfmt"] = lambda d: d.strftime("%d.%m.%y") if d else ""
 
 
+def _ddmmyy(iso):
+    """'2026-12-06' -> '06.12.26'; anything else is shown as it is."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
+    return f"{m.group(3)}.{m.group(2)}.{m.group(1)[2:]}" if m else (iso or "ללא תאריך")
+
+
+app.jinja_env.filters["ddmmyy"] = _ddmmyy
+
+
 def db():
     if "db" not in g:
         g.db = sqlite3.connect(DB_PATH)
@@ -6307,26 +6316,37 @@ def protocol_image(site_id, name):
 
 @app.route("/sites/<int:site_id>/images")
 def site_images(site_id):
-    """Pictures from the protocols, filed by topic. ?topic= shows one topic."""
+    """Pictures from the protocols, newest protocol first. ?topic= shows one topic, ?meeting= one protocol."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     topic = request.args.get("topic", "")
     rows = db().execute(
-        """SELECT i.file, i.topic, i.task_id, i.meeting_id, t.public_no, t.text
-           FROM task_images i JOIN tasks t ON t.id = i.task_id
-           WHERE i.site_id=? ORDER BY i.topic, i.id""", (site_id,)).fetchall()
+        """SELECT i.file, i.topic, i.task_id, i.meeting_id, t.public_no, t.text, m.meeting_date
+           FROM task_images i JOIN tasks t ON t.id = i.task_id LEFT JOIN meetings m ON m.id = i.meeting_id
+           WHERE i.site_id=? ORDER BY COALESCE(m.meeting_date, '') DESC, i.meeting_id DESC, i.id""",
+        (site_id,)).fetchall()
     topics = sorted({r["topic"] for r in rows})
     task_f = request.args.get("task", "")
-    shown = [r for r in rows if (not topic or r["topic"] == topic) and (not task_f or str(r["task_id"]) == task_f)]
+    meeting_f = request.args.get("meeting", "")
+    shown = [r for r in rows if (not topic or r["topic"] == topic) and (not task_f or str(r["task_id"]) == task_f)
+             and (not meeting_f or str(r["meeting_id"]) == meeting_f)]
+    # every published protocol of the site, with its picture count: a protocol with 0 is visible too
+    per_meeting = db().execute(
+        """SELECT m.id, m.meeting_date, m.source_name, COUNT(i.id) AS n FROM meetings m
+           LEFT JOIN task_images i ON i.meeting_id = m.id
+           WHERE m.site_id=? AND m.status='published' GROUP BY m.id ORDER BY m.meeting_date DESC, m.id DESC LIMIT 12""",
+        (site_id,)).fetchall()
     return page("תמונות מהפרוטוקולים - " + s["name"], """
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
+<p>פרוטוקולים אחרונים:
+{% for m in per_meeting %}{% if not loop.first %} · {% endif %}<a href="{{ url_for('site_images', site_id=s['id'], meeting=m['id']) }}" {% if meeting_f == m['id']|string %}style="font-weight:bold"{% endif %}>{{ m['meeting_date']|ddmmyy }} ({{ m['n'] }})</a>{% endfor %}</p>
 <p>נושאים: <a href="{{ url_for('site_images', site_id=s['id']) }}">הכול</a>
 {% for t in topics %} · <a href="{{ url_for('site_images', site_id=s['id'], topic=t) }}">{{ t }}</a>{% endfor %}</p>
 <div style="display:flex;flex-wrap:wrap;gap:10px">
 {% for r in shown %}<figure style="margin:0;width:200px">
 <a href="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}" target="_blank"><img src="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}" style="width:200px;border:1px solid #ddd"></a>
-<figcaption style="font-size:12px">{{ r['topic'] }} · {{ r['public_no']|pubno }}<br><a href="{{ url_for('meeting_view', meeting_id=r['meeting_id']) }}">הפרוטוקול</a></figcaption></figure>
-{% else %}<p>אין תמונות{% if topic %} בנושא זה{% endif %}.</p>{% endfor %}
-</div>""", s=s, topics=topics, shown=shown)
+<figcaption style="font-size:12px">{{ r['topic'] }} · {{ r['public_no']|pubno }}<br><a href="{{ url_for('meeting_view', meeting_id=r['meeting_id']) }}">פרוטוקול {{ r['meeting_date']|ddmmyy }}</a></figcaption></figure>
+{% else %}<p>אין תמונות{% if topic %} בנושא זה{% endif %}{% if meeting_f %} בפרוטוקול זה{% endif %}.</p>{% endfor %}
+</div>""", s=s, topics=topics, shown=shown, per_meeting=per_meeting, meeting_f=meeting_f)
 
 
 @app.route("/meetings/<int:meeting_id>/view")
