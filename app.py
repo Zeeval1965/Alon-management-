@@ -990,40 +990,82 @@ MAIL_SUBJECT = "עדכון ממערכת ניהול הפרויקט"
 MAIL_MAX_ATTEMPTS = 3
 
 
-def deliver_outbox(limit=50):
-    """Send queued email rows. A failed send stays queued and is retried on the next run,
-    until it has failed MAIL_MAX_ATTEMPTS times. A row without an address is marked failed at once."""
+_PY_WEEKDAY = {"שני": 0, "שלישי": 1, "רביעי": 2, "חמישי": 3, "שישי": 4, "שבת": 5, "ראשון": 6}
+
+
+def digest_due_at(created, mode, digest_time, weekly_day):
+    """When a row queued at `created` goes out: 'מיידי' at once; 'יומי' at the first digest time
+    after it was queued; 'שבועי' at the first digest time on the site's weekly day after it was queued."""
+    if mode not in ("יומי", "שבועי"):
+        return created
+    try:
+        hh, mm = (int(x) for x in (digest_time or "08:00").split(":"))
+        slot = created.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    except ValueError:
+        slot = created.replace(hour=8, minute=0, second=0, microsecond=0)
+    if slot < created:
+        slot += dt.timedelta(days=1)
+    if mode == "שבועי":
+        want = _PY_WEEKDAY.get(weekly_day or "ראשון", 6)
+        slot += dt.timedelta(days=(want - slot.weekday()) % 7)
+    return slot
+
+
+def deliver_outbox(limit=200, now=None):
+    """Send queued email rows. 'מיידי' rows go out one by one. 'יומי' and 'שבועי' rows wait for the site's
+    digest time (and weekly day) and then go out together: one mail per person, site and schedule.
+    A failed send stays queued and is retried on the next run, until it has failed MAIL_MAX_ATTEMPTS times.
+    A row without an address is marked failed at once."""
     import mail_sender
-    counts = {"sent": 0, "dry_run": 0, "failed": 0, "retry": 0}
+    now = now or dt.datetime.now()
+    counts = {"sent": 0, "dry_run": 0, "failed": 0, "retry": 0, "waiting": 0}
     rows = db().execute(
-        """SELECT o.id, o.body, o.subject, o.attempts, c.email FROM outbox o
-           LEFT JOIN contacts c ON c.id = o.contact_id
+        """SELECT o.id, o.body, o.subject, o.attempts, o.mode, o.created, o.site_id, o.contact_id, c.email,
+                  s.name AS site_name, s.digest_time, s.weekly_day FROM outbox o
+           LEFT JOIN contacts c ON c.id = o.contact_id LEFT JOIN sites s ON s.id = o.site_id
            WHERE o.channel='email' AND o.status='queued' ORDER BY o.id LIMIT ?""", (limit,)).fetchall()
+    batches = {}  # key -> rows sent together in one mail
     for r in rows:
         if not r["email"]:
             db().execute("UPDATE outbox SET status='failed', error=? WHERE id=?", ("אין כתובת מייל לאיש הקשר", r["id"]))
             counts["failed"] += 1
             continue
-        attempts = (r["attempts"] or 0) + 1
+        mode = r["mode"] if r["mode"] in ("יומי", "שבועי") else "מיידי"
         try:
-            status, msg_id = mail_sender.deliver(r["email"], r["subject"] or MAIL_SUBJECT, r["body"])
-        except Exception as exc:  # network or authorization error: keep the row for another try
-            if attempts >= MAIL_MAX_ATTEMPTS:
-                db().execute("UPDATE outbox SET status='failed', attempts=?, error=? WHERE id=?",
-                             (attempts, str(exc)[:300], r["id"]))
-                counts["failed"] += 1
-            else:
-                db().execute("UPDATE outbox SET attempts=?, error=? WHERE id=?",
-                             (attempts, str(exc)[:300], r["id"]))
-                counts["retry"] += 1
+            created = dt.datetime.fromisoformat(r["created"])
+        except (TypeError, ValueError):
+            created = now
+        if digest_due_at(created, mode, r["digest_time"], r["weekly_day"]) > now:
+            counts["waiting"] += 1
+            continue
+        key = ("row", r["id"]) if mode == "מיידי" else (r["contact_id"], r["site_id"], mode)
+        batches.setdefault(key, []).append(r)
+    for key, group in batches.items():
+        first = group[0]
+        ids = [r["id"] for r in group]
+        marks = ",".join("?" * len(ids))
+        if key[0] == "row":
+            subject, body = first["subject"] or MAIL_SUBJECT, first["body"]
+        else:
+            title = "סיכום יומי" if key[2] == "יומי" else "סיכום שבועי"
+            subject = f"{title} - {first['site_name'] or MAIL_SUBJECT}"
+            body = f"{title} ({len(group)} עדכונים):\n\n" + "\n\n".join(f"• {r['body']}" for r in group)
+        attempts = max((r["attempts"] or 0) for r in group) + 1
+        try:
+            status, msg_id = mail_sender.deliver(first["email"], subject, body)
+        except Exception as exc:  # network or authorization error: keep the rows for another try
+            done = attempts >= MAIL_MAX_ATTEMPTS
+            db().execute(f"UPDATE outbox SET status=?, attempts=?, error=? WHERE id IN ({marks})",
+                         ("failed" if done else "queued", attempts, str(exc)[:300], *ids))
+            counts["failed" if done else "retry"] += len(ids)
             continue
         if status == "sent":
-            db().execute("UPDATE outbox SET status='sent', attempts=?, error=NULL, sent_at=? WHERE id=?",
-                         (attempts, dt.datetime.now().isoformat(timespec="minutes"), r["id"]))
-            counts["sent"] += 1
-        else:  # dry run: nothing left the system, so the row is not sent again later
-            db().execute("UPDATE outbox SET status='dry_run', attempts=? WHERE id=?", (attempts, r["id"]))
-            counts["dry_run"] += 1
+            db().execute(f"UPDATE outbox SET status='sent', attempts=?, error=NULL, sent_at=? WHERE id IN ({marks})",
+                         (attempts, now.isoformat(timespec="minutes"), *ids))
+            counts["sent"] += len(ids)
+        else:  # dry run: nothing left the system, so the rows are not sent again later
+            db().execute(f"UPDATE outbox SET status='dry_run', attempts=? WHERE id IN ({marks})", (attempts, *ids))
+            counts["dry_run"] += len(ids)
     db().commit()
     return counts
 
@@ -2161,6 +2203,13 @@ def roles_on_site(contact, site_id):
 EMAIL_ROLES = {"מפקח", "יזם", "נציגות"}
 
 
+def can_see_phones(site_id):
+    """Phone numbers are shown only to administrators and to this site's supervisor; contractors,
+    other participants and guests see name and role only."""
+    me = current_contact()
+    return me is not None and is_supervisor(me, site_id)
+
+
 def can_see_emails(site_id):
     """Participants' email addresses are shown only to administrators and to the supervisor,
     the developer and the committee on this site."""
@@ -2241,6 +2290,9 @@ def can_manage_contact(contact, contact_id):
     supervisor supervises. A person who belongs to another site is changed by the administrator only."""
     if contact["is_admin"]:
         return True
+    target = db().execute("SELECT is_admin FROM contacts WHERE id=?", (contact_id,)).fetchone()
+    if target is not None and target["is_admin"]:
+        return False  # an administrator's details (and login email) are changed by an administrator only
     sites = _sites_of_contact(contact_id)
     return bool(sites) and sites <= _supervised_sites(contact)
 
@@ -4169,8 +4221,8 @@ def contact_card(site_id, contact_id):
 <tr><th>ארגון</th><td>{{ c['org'] or '' }}</td></tr>
 <tr><th>תפקיד</th><td>{{ c['role'] or '' }}</td></tr>
 <tr><th>תפקיד באתר</th><td>{{ roles|join(', ') }}</td></tr>
-<tr><th>טלפון</th><td>{{ c['phone'] or '' }}</td></tr>
-<tr><th>נייד</th><td>{{ c['mobile'] or '' }}</td></tr>
+{% if show_phone %}<tr><th>טלפון</th><td>{{ c['phone'] or '' }}</td></tr>
+<tr><th>נייד</th><td>{{ c['mobile'] or '' }}</td></tr>{% endif %}
 {% if show_email %}<tr><th>דוא"ל</th><td dir="ltr">{{ c['email'] or '' }}</td></tr>{% endif %}
 <tr><th>כתובת</th><td>{{ c['address'] or '' }}</td></tr>
 </table>
@@ -4180,7 +4232,8 @@ def contact_card(site_id, contact_id):
 <td>{% if not t['confirmed'] %}ממתין לאישור{% elif t['is_responsible'] %}אחראי לביצוע{% elif t['is_cc'] %}מכותב{% else %}לצפייה{% endif %}</td></tr>
 {% else %}<tr><td colspan="3">אין משימות משויכות</td></tr>{% endfor %}</table>
 <p><a href="{{ url_for('site_contacts', site_id=s['id']) }}">חזרה לרשימת אנשי הקשר</a></p>
-""", c=c, roles=roles, tasks=tasks, show_email=can_see_emails(site_id), s=s, url_for=url_for)
+""", c=c, roles=roles, tasks=tasks, show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
+        s=s, url_for=url_for)
 
 
 @app.route("/sites/<int:site_id>/contacts")
@@ -4198,10 +4251,10 @@ def site_contacts(site_id):
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
 {% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'למחוק את האנשים שסומנו? הפעולה אינה הפיכה.')">{% endif %}
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
-<th>שם</th><th>ארגון</th><th>תפקיד באתר</th><th>טלפון</th><th>נייד</th>{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
+<th>שם</th><th>ארגון</th><th>תפקיד באתר</th>{% if show_phone %}<th>טלפון</th><th>נייד</th>{% endif %}{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
 <td>{{ r['first_name'] }} {{ r['last_name'] or '' }}</td><td>{{ r['org'] or '' }}</td>
-<td>{{ r['site_roles'] }}</td><td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
+<td>{{ r['site_roles'] }}</td>{% if show_phone %}<td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% endif %}{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
 {% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}
 {% if is_admin %}<button type="submit" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>{% else %}<form method="post" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" style="display:inline"><button>הסר מהאתר</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
 {% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>מחיקת הנבחרים</button> <span class="note">המחיקה מוחקת את האדם מכל האתרים. מנהל המערכת לא נמחק.</span></p>{% endif %}
@@ -4209,7 +4262,8 @@ def site_contacts(site_id):
 <p><a href="{{ url_for('site_view', site_id=s['id']) }}">חזרה לאתר</a></p>
 """, rows=rows, s=s, url_for=url_for, can_edit=is_task_manager(current_contact(), site_id),
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
-        show_email=can_see_emails(site_id), is_admin=bool(current_contact()["is_admin"]))
+        show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
+        is_admin=bool(current_contact()["is_admin"]))
 
 
 @app.route("/contacts/bulk-delete", methods=["POST"])
