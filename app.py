@@ -4798,6 +4798,11 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 .chips a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--gray-line);border-radius:999px;background:#fff;color:#3D4550;text-decoration:none;font-size:14px}
 .chips a.on{background:var(--ink);border-color:var(--ink);color:#fff}.chips a b{margin-inline-start:6px}
+.topics{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin:0 0 14px}
+.topics a{display:flex;flex-direction:column;gap:2px;padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
+.topics a:hover{border-color:#9AA3AF}.topics a.on{border:2px solid var(--ink)}
+.topics .tname{font-weight:700;font-size:16px;overflow-wrap:anywhere}.topics b{font-size:26px;line-height:1.1;color:#2F3B4C}.topics small{color:var(--gray);font-size:13px}
+.topicon{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .pager{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:12px 0;color:var(--gray);font-size:14px}
 @media (max-width:640px){main{padding:12px 10px 32px}h1{font-size:22px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:15px;padding:6px;white-space:normal}input,select,textarea{max-width:100%}button,input[type=submit],select,input:not([type=checkbox]):not([type=radio]){min-height:44px}td a,li a,.subnav a,.note a{display:inline-block;min-height:44px;line-height:44px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}
 header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x:hidden}
@@ -5908,7 +5913,8 @@ def continuity_tune(site_id):
 """, s=s, rows=rows)
 
 
-SITE_PAGE_SIZE = 25  # open tasks shown at once on the site page
+SITE_PAGE_SIZE = 25
+TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
 WAITING_CARDS = [
     ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_warnings", "hot"),
@@ -6029,11 +6035,26 @@ def site_view(site_id):
     f = request.args.get("f", default_f)
     if f not in {k for k, _, _ in filters}:
         f = "all"
+    # Topics: spelling variants approved as one topic count together. A mention is one appearance of a
+    # task in a published protocol, so a topic that keeps coming back weighs more.
+    reads = [{"id": t["id"], "topic": t["topic"] or "", "text": t["text"] or ""} for t in tasks]
+    apply_topic_pairs(site_id, reads)
+    topic_of = {r["id"]: _topic_label(r) for r in reads}
+    seen_n = dict(db().execute(
+        "SELECT o.task_id, COUNT(*) FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+        "WHERE m.site_id=? AND m.status='published' GROUP BY o.task_id", (site_id,)).fetchall())
+    mentions, topic_open = Counter(), Counter(topic_of[t["id"]] for t in open_t)
+    for t in tasks:
+        mentions[topic_of[t["id"]]] += seen_n.get(t["id"], 1)
+    topic = (request.args.get("topic") or "").strip()
+    topic_cards = [{"name": n, "mentions": c, "open": topic_open.get(n, 0), "on": n == topic,
+                    "url": url_for("site_view", site_id=site_id, f=f, topic=n, sort=sort or None) + "#open-h"}
+                   for n, c in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))]
     keep = dict((k, ids) for k, _, ids in filters)[f]
-    shown_t = [t for t in open_t if keep is None or t["id"] in keep]
+    shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)]
     filter_links = [{"key": k, "label": lbl, "on": k == f,
                      "n": len(open_t) if ids is None else sum(1 for t in open_t if t["id"] in ids),
-                     "url": url_for("site_view", site_id=site_id, f=k, sort=sort or None)} for k, lbl, ids in filters]
+                     "url": url_for("site_view", site_id=site_id, f=k, topic=topic or None, sort=sort or None)} for k, lbl, ids in filters]
     per_page = SITE_PAGE_SIZE
     pages = max(1, -(-len(shown_t) // per_page))
     page_no = min(max(request.args.get("page", 1, type=int), 1), pages)
@@ -6060,6 +6081,11 @@ def site_view(site_id):
 <section aria-labelledby="wait-h"><h2 id="wait-h">מחכה לטיפולך</h2>
 {% if waiting %}<div class="waiting">{% for w in waiting %}<a href="{{ w.url }}"><b class="{{ w.tone }}">{{ w.n }}</b><span>{{ w.label }}</span><small>{{ w.hint }}</small></a>{% endfor %}</div>
 {% else %}<p class="note">אין כרגע דבר שמחכה לטיפולך.</p>{% endif %}</section>
+{% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים <span class="note">לפי אזכורים בפרוטוקולים</span></h2>
+{% macro tcard(c) %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}><span class="tname">{{ c.name }}</span><b>{{ c.mentions }}</b><small>אזכורים · {{ c.open }} פתוחות</small></a>{% endmacro %}
+<div class="topics">{% for c in topic_cards[:topic_more] %}{{ tcard(c) }}{% endfor %}</div>
+{% if topic_cards|length > topic_more %}<details class="more"><summary>כל הנושאים ({{ topic_cards|length }})</summary><div class="topics">{% for c in topic_cards[topic_more:] %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
+</section>{% endif %}
 <div class="panel prog">
 {% if months_strip %}<div class="pcol"><div class="plabel"><b>חודש ביצוע נוכחי: {{ month_txt }}</b></div><div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div></div>{% endif %}
 <a class="pcol" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><div class="plabel"><b>הושלמו <span data-live="closed">{{ kp.closed }}</span></b> <span>מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</span></div><div class="pbar"><span style="width:{{ pct }}%"></span></div></a>
@@ -6096,6 +6122,7 @@ def site_view(site_id):
 <option value="target" {% if sort == 'target' %}selected{% endif %}>יעד</option>
 <option value="status" {% if sort == 'status' %}selected{% endif %}>סטטוס</option>
 </select> <button>מיין</button></form></div>
+{% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
 <div class="legend"><span><span class="led" style="background:#C62828"></span>באיחור או מיידי</span><span><span class="led" style="background:#F9A825"></span>יעד קרוב</span></div>
 {% if can_manage %}<form id="subitems-form" method="post" action="{{ url_for('task_subitems_link', site_id=s['id']) }}" style="margin:8px 0">
@@ -6199,7 +6226,9 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
         can_manage=can_manage, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
-        page_url=lambda n: url_for("site_view", site_id=site_id, f=f, sort=sort or None, page=n))
+        topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN,
+        clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
+        page_url=lambda n: url_for("site_view", site_id=site_id, f=f, topic=topic or None, sort=sort or None, page=n))
 
 
 PROTOCOL_STEPS = ["העלאת מסמך", "פענוח תוכן", "השוואה להיסטוריה", "בקרת קליטה", "אישור הפיקוח", "עדכון כלל המשתמשים"]
