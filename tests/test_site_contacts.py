@@ -82,3 +82,19 @@ class SiteContactListTests(AppTestCase):
             A.db().commit()
         html = self.login("sup@test").get("/sites/1/warnings").get_data(as_text=True)
         self.assertIn("ותיק מאתר אחר · חברה ישנה · יועצים", html)
+
+
+class QuickStatusTests(AppTestCase):
+    def test_protocol_view_has_one_list_per_row_and_the_name_comes_from_the_login(self):
+        with A.app.app_context():
+            d = A.db()
+            m = d.execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-08-18')").lastrowid
+            t = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'Q1','חשמל','משימה','פתוחה')").lastrowid
+            d.execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text) VALUES (?,?,'1','חשמל','משימה')", (t, m))
+            d.commit()
+        c = self.login("sup@test")
+        html = c.get(f"/meetings/{m}/view").get_data(as_text=True)
+        self.assertIn('class="qstat"', html)
+        self.assertNotIn('placeholder="מי טיפל"', html)
+        c.post(f"/tasks/{t}/status", data={"status": "בטיפול"})
+        self.assertEqual(self.db_val("SELECT handled_by FROM task_status_log WHERE task_id=?", (t,)), "sup@test")

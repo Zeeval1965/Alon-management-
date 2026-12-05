@@ -3471,13 +3471,15 @@ def task_status(task_id):
                                message="נשלחה בקשת סגירה למפקח לאישור.")
         if new_status in LINK_STATUSES_EXCLUDED:
             abort(400)
-    by_name = request.form.get("by", "לא צוין")
+    # who handled it: what was typed, else the person signed in
+    by_name = (request.form.get("by") or "").strip() or (
+        f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() if me else "") or "לא צוין"
     if new_status in CLOSED_STATUSES:
         db().execute("UPDATE tasks SET status=?, closed_at=? WHERE id=?",
                      (new_status, dt.date.today().isoformat(), task_id))
     else:
         db().execute("UPDATE tasks SET status=?, closed_at=NULL WHERE id=?", (new_status, task_id))
-    log_task_status(task_id, new_status, request.form.get("by", ""))
+    log_task_status(task_id, new_status, by_name)
     db().commit()
     if new_status != "פתוחה":
         notify_supervisors_task_handled(t, by_name, new_status)
@@ -7475,13 +7477,13 @@ def meeting_view(meeting_id):
     return page(f"פרוטוקול {date_txt}", """
 <p><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">חזרה למאגר הפרוטוקולים</a></p>
 <p>סוג: {{ m['kind'] }} · תאריך: {{ date_txt }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></p>
+<p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>
+<style>.qstat{margin:0}.qstat select.qsel{min-height:36px;border:1px solid var(--gray-line);border-radius:999px;padding:4px 12px;font-size:15px;font-weight:700;cursor:pointer}</style>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס היום</th></tr>
 {% for r in rows %}<tr><td data-label="#">{{ r['number'] }}</td><td data-label="נושא">{{ r['topic'] or '' }}</td>
 <td data-label="משימה" style="width:100%">{{ r['text'] }}{{ pic_mark(r['task_id']) }}{% for f in pics.get(r['task_id'], []) %} <a href="{{ url_for('protocol_image', site_id=m['site_id'], name=f) }}" target="_blank"><img src="{{ url_for('protocol_image', site_id=m['site_id'], name=f) }}" style="max-width:160px;max-height:110px;display:block;margin-top:4px;border:1px solid #ddd"></a>{% endfor %}</td><td data-label="יעד">{{ r['target'] or '' }}</td>
-<td data-label="סטטוס היום"><span class="pill {{ sclass.get(r['status'], '') }}">{{ r['status'] }}</span>
-<form method="post" action="{{ url_for('task_status', task_id=r['task_id']) }}" data-ajax>
-<select name="status" style="width:100%;min-width:150px">{% for o in options %}<option {% if o == r['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
-<input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td></tr>
+<td data-label="סטטוס היום" style="white-space:nowrap"><form method="post" action="{{ url_for('task_status', task_id=r['task_id']) }}" data-ajax class="qstat">
+<select name="status" class="qsel {{ sclass.get(r['status'], '') }}" aria-label="סטטוס" onchange="this.className='qsel';this.form.requestSubmit()">{% for o in options %}<option {% if o == r['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></form></td></tr>
 {% else %}<tr><td colspan="5">אין שורות בפרוטוקול זה</td></tr>{% endfor %}</table>""",
         m=m, rows=rows, date_txt=date_txt, sclass=STATUS_CLASS, options=task_status_names(), pics=pics)
 
