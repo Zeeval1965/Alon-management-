@@ -42,3 +42,8 @@ class ProtocolDatesTests(AppTestCase):
         self.assertEqual(self.login("owner@test").get("/sites/1/protocol-dates").status_code, 403)
         self.login("owner@test").post("/sites/1/protocol-dates", data={f"date_{self.wrong}": "2026-01-01"})
         self.assertEqual(self.db_val("SELECT meeting_date FROM meetings WHERE id=?", (self.wrong,)), "2026-08-18")
+
+    def test_the_page_is_reachable_from_site_management_and_the_protocol_view(self):
+        c = self.login("sup@test")
+        self.assertIn('href="/sites/1/protocol-dates"', c.get("/sites/1/manage").get_data(as_text=True))
+        self.assertIn('href="/sites/1/protocol-dates"', c.get(f"/meetings/{self.wrong}/view").get_data(as_text=True))
