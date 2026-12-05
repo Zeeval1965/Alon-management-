@@ -666,6 +666,7 @@ def _words(text):
 
 # Same matter = at least 60% of the words overlap. Below that the row is a different matter.
 SAME_TASK_OVERLAP = 0.6
+SUBTASK_MIN_SIMILARITY = 0.25  # a new row joins a task of the same topic as a sub-task only from this word overlap
 
 
 def same_task(existing, row):
@@ -807,11 +808,14 @@ def publish_meeting(meeting_id):
             parent_id = max(hits, key=lambda t: task_hygiene.similarity(t["text"] or "", r.get("task") or ""))["id"]
             hits = []
         if not hits and parent_id is None:
-            # Same topic and kind, different matter: a sub-task under the latest task of that topic.
+            # Same topic and kind, and wording that shares the matter: a sub-task under the closest task of
+            # that topic. A topic alone ("קבלן") says nothing about the matter, so it never links by itself.
             topic_key = _words(r.get("topic"))
             same_topic = [t for t in candidates if topic_key and _words(t["topic"]) == topic_key]
-            if same_topic:
-                parent_id = max(same_topic, key=lambda t: t["id"])["id"]
+            close = [(task_hygiene.similarity(t["text"] or "", r.get("task") or ""), t["id"]) for t in same_topic]
+            close = [c for c in close if c[0] >= SUBTASK_MIN_SIMILARITY]
+            if close:
+                parent_id = max(close)[1]
         parent_id = _head_of(parent_id)  # one level only: never under another sub-task
         match = hits[0] if hits else None
         target_date = current_target_date(r["target"])
@@ -6133,7 +6137,7 @@ def site_view(site_id):
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in page_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="7" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}"><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" form="subitems-form" name="member" value="{{ t['id'] }}">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin-top:3px"><select name="status">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{% for c in sub_of.get(t['id'], []) %}<div style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 <details class="upd"><summary>עדכון</summary><form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form>{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</details></td>
@@ -6796,6 +6800,18 @@ def topic_model_view(site_id):
                             VALUES (?,'topic',?,?,'נדחה',?,?,?) ON CONFLICT(site_id, kind, variant) DO NOTHING""",
                          (site_id, variant, canonical, now, who, now))
             flash("ההצעה הוסרה")
+        elif action == "release":
+            done = 0
+            for raw in request.form.getlist("task"):
+                if not raw.isdigit():
+                    continue
+                t = db().execute("SELECT status, parent_task_id FROM tasks WHERE id=? AND site_id=?", (int(raw), site_id)).fetchone()
+                if t and t["parent_task_id"]:
+                    db().execute("UPDATE tasks SET parent_task_id=NULL, parent_manual=1 WHERE id=?", (int(raw),))
+                    log_task_status(int(raw), t["status"], f"שוחררה מתת-משימה (חיבור ללא קשר בנוסח), על ידי {who}")
+                    done += 1
+            _log_intake(site_id, "שחרור תתי-משימות", f"{done} תתי-משימות שוחררו למשימות עצמאיות, על ידי {who}")
+            flash(f"{done} תתי-משימות שוחררו והן עכשיו משימות עצמאיות")
         elif action == "new_task":
             topic, text = (request.form.get("topic") or "").strip(), (request.form.get("text") or "").strip()
             if not text:
@@ -6839,6 +6855,15 @@ def topic_model_view(site_id):
     spelling = model.spelling_proposals(known)
     new_tasks = topic_model.new_task_proposals(occ, open_by_topic, recent)
     all_topics = sorted(model.topic_words)
+    # sub-tasks linked automatically whose wording shares little with their head task
+    loose = []
+    for c in rows:
+        if c["parent_task_id"] and not c["parent_manual"] and c["parent_task_id"] in by_id:
+            head = by_id[c["parent_task_id"]]
+            sim = task_hygiene.similarity(head["text"] or "", c["text"] or "")
+            if sim < SUBTASK_MIN_SIMILARITY:
+                loose.append({"c": c, "head": head, "sim": round(100 * sim)})
+    loose.sort(key=lambda x: (x["head"]["id"], x["sim"]))
     return page("זיהוי נושאים", """
 <p class="note">ההצעות מחושבות מכל הפרוטוקולים של האתר, לפי מילים וצירופים שחוזרים בנוסח המשימות. שום דבר לא משתנה בלי אישור שלך.
 נושא שנקבע כאן נשמר ליד הנושא שבפרוטוקול: הוא קובע את כרטיסי הנושאים והסינון, והנושא המקורי ממשיך לזהות את המשימה בפרוטוקולים הבאים.</p>
@@ -6846,7 +6871,19 @@ def topic_model_view(site_id):
 <a href="#split"><b class="warm">{{ splits|length }}</b><span>נושאים גדולים לפירוק</span></a>
 <a href="#none"><b class="warm">{{ untopiced|length }}</b><span>משימות בלי נושא עם הצעה</span></a>
 <a href="#spell"><b class="warm">{{ spelling|length }}</b><span>נושאים שנכתבו אחרת</span></a>
-<a href="#new"><b class="warm">{{ new_tasks|length }}</b><span>הצעות למשימות חדשות</span></a></nav>
+<a href="#new"><b class="warm">{{ new_tasks|length }}</b><span>הצעות למשימות חדשות</span></a>
+<a href="#loose"><b class="hot">{{ loose|length }}</b><span>תתי-משימות שחוברו בלי קשר</span></a></nav>
+
+<h2 id="loose">תתי-משימות שחוברו בלי קשר</h2>
+<p class="note">משימות שחוברו אוטומטית כתת-משימה רק כי הנושא שלהן זהה (למשל "קבלן"), בלי קשר בנוסח. שחרור הופך אותן למשימות עצמאיות; הסטטוס, האחראי וההיסטוריה נשמרים, והן לא יחוברו שוב אוטומטית.</p>
+{% if loose %}<form method="post"><input type="hidden" name="action" value="release"><input type="hidden" name="back" value="loose">
+<table class="cards"><tr><th>שחרור</th><th>משימה ראשית</th><th>תת-משימה</th><th>דמיון בנוסח</th></tr>
+{% for x in loose %}<tr><td data-label="שחרור"><input type="checkbox" name="task" value="{{ x.c['id'] }}" checked aria-label="שחרור"></td>
+<td data-label="משימה ראשית">{{ x.head['public_no']|pubno }} · {{ x.head['text'][:110] }}</td>
+<td data-label="תת-משימה">{{ x.c['public_no']|pubno }} · {{ x.c['text'][:110] }}</td>
+<td data-label="דמיון">{{ x.sim }}%</td></tr>{% endfor %}</table>
+<p><button class="primary">שחרור המסומנות</button></p></form>
+{% else %}<p class="note">אין תתי-משימות שחוברו בלי קשר.</p>{% endif %}
 
 <h2 id="split">פירוק נושאים גדולים</h2>
 {% for g in splits %}<div class="panel"><h3 style="margin-top:0">{{ g.topic }} <span class="note">{{ g.size }} משימות</span></h3>
@@ -6886,7 +6923,7 @@ def topic_model_view(site_id):
 .tmact{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.tmact label{display:flex;flex-direction:column;gap:4px}
 .tmpair{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:8px 0}.tmpair form{margin:0}.tmbtns{display:flex;flex-wrap:wrap;gap:6px}</style>
 """, s=s, splits=splits, untopiced=untopiced, spelling=spelling, new_tasks=new_tasks, by_id=by_id,
-        all_topics=all_topics, recent_n=len(recent))
+        all_topics=all_topics, recent_n=len(recent), loose=loose)
 
 
 @app.route("/sites/<int:site_id>/threads")
