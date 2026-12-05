@@ -71,3 +71,32 @@ class PageTests(AppTestCase):
     def test_only_managers(self):
         self.assertEqual(self.login("owner@test").get("/sites/1/topic-model").status_code, 403)
         self.assertEqual(self.login("owner@test").post("/sites/1/topic-model", data={"action": "new_task", "text": "x"}).status_code, 403)
+
+
+class LooseSubtaskTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.head = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES "
+                                  "(1,'H','קבלן','פתח שחרור עשן מעלית רכבים חזית דרומית','פתוחה')").lastrowid
+            self.loose = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, parent_task_id) VALUES "
+                                   "(1,'L','קבלן','הקבלן יעביר פרט לפרגולה בקומה 6 לאישור האדריכל','פתוחה',?)", (self.head,)).lastrowid
+            self.close = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, parent_task_id) VALUES "
+                                   "(1,'C','קבלן','פתח שחרור עשן מעלית רכבים חזית צפונית','פתוחה',?)", (self.head,)).lastrowid
+            d.commit()
+
+    def test_unrelated_sub_tasks_are_listed_and_released(self):
+        c = self.login("sup@test")
+        html = c.get("/sites/1/topic-model").get_data(as_text=True)
+        section = html[html.index('id="loose"'):html.index('id="split"')]
+        self.assertIn("פרגולה", section)
+        self.assertNotIn("חזית צפונית", section)  # a real sub-task stays
+        c.post("/sites/1/topic-model", data={"action": "release", "task": [str(self.loose)]})
+        row = self.db_one("SELECT parent_task_id, parent_manual FROM tasks WHERE id=?", (self.loose,))
+        self.assertEqual((row[0], row[1]), (None, 1))
+        self.assertEqual(self.db_val("SELECT parent_task_id FROM tasks WHERE id=?", (self.close,)), self.head)
+
+    def test_site_page_offers_release_on_each_sub_task(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn(f'action="/tasks/{self.loose}/release"', html)
