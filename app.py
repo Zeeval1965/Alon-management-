@@ -2542,7 +2542,7 @@ def access_decision(me, endpoint, view_args, method):
         return None
     if me is None:
         return "login"
-    if me["is_admin"] or endpoint == "switch_site":  # switch_site checks the person's own sites itself
+    if me["is_admin"] or endpoint in ("switch_site", "choose_site"):  # both check the person's own sites themselves
         return None
     if endpoint in MANAGER_ENDPOINTS:
         return None if is_manager(me) else 403
@@ -2569,9 +2569,10 @@ def require_access():
     if request.endpoint == "sites" and me is not None and not me["is_admin"]:
         # the list of all sites is the administrator's; anyone else goes home to their own site
         mine = my_sites(me)
-        last = next((x for x in mine if x["id"] == me["last_site_id"]), mine[0] if mine else None)
-        if last is not None:
-            return redirect(url_for("site_view", site_id=last["id"]))
+        if len(mine) > 1:
+            return redirect(url_for("choose_site"))
+        if mine:
+            return redirect(url_for("site_view", site_id=mine[0]["id"]))
     decision = access_decision(me, request.endpoint, request.view_args, request.method)
     if decision == "login":
         return redirect(url_for("login"))
@@ -2719,19 +2720,40 @@ def login():
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
             session["cid"] = row["id"]
             mine = my_sites(row)
-            # the site last worked on, if this person still works on it; else their only site; else the list
-            last = next((s for s in mine if s["id"] == row["last_site_id"]), None)
-            if last is None and len(mine) == 1:
-                last = mine[0]
-            if last is not None:
-                return redirect(url_for("site_view", site_id=last["id"]))
-            return redirect(url_for("sites"))
+            # one site: straight in; more than one: the person picks the site to open
+            if len(mine) == 1:
+                return redirect(url_for("site_view", site_id=mine[0]["id"]))
+            return redirect(url_for("choose_site"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
         PAGE_CSS + """<h1>כניסה</h1><p style="color:#C62828">{{ error }}</p>
 <form method="post"><input name="email" placeholder="דוא״ל" required>
 <input name="password" type="password" placeholder="סיסמה" required>
 <button>כניסה</button></form>""", error=error)
+
+
+@app.route("/choose-site")
+def choose_site():
+    """After sign-in, for someone who works on more than one site: every site of theirs, with the role
+    they hold there and what is open, so they choose which one to open."""
+    me = current_contact()
+    mine = my_sites(me)
+    if len(mine) == 1:
+        return redirect(url_for("site_view", site_id=mine[0]["id"]))
+    cards = []
+    for x in mine:
+        kp = site_kpis(x["id"])
+        cards.append({**x, "open": kp["open"], "closed": kp["closed"], "last": x["id"] == me["last_site_id"]})
+    return page("בחירת אתר", """
+{% if cards %}<p class="note">יש לך גישה ליותר מאתר אחד. בחר את האתר שברצונך לראות. אפשר לעבור אתר בכל רגע מהפס העליון.</p>
+<div class="sitepick">{% for c in cards %}<a href="{{ url_for('switch_site', to=c.id) }}"><b>{{ c.name }}</b>
+<span>{{ c.roles|join(', ') }}{% if c.manage %} · ניהול{% endif %}</span>
+<small>{{ c.open }} משימות פתוחות · {{ c.closed }} בוצעו{% if c.last %} · האתר האחרון שבו עבדת{% endif %}</small></a>{% endfor %}</div>
+{% else %}<p>עדיין לא שויכת לאף אתר. פנה למפקח האתר או למנהל המערכת.</p>{% endif %}
+<style>.sitepick{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:12px}
+.sitepick a{display:flex;flex-direction:column;gap:4px;padding:18px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
+.sitepick a:hover{border-color:#9AA3AF}.sitepick b{font-size:20px}.sitepick small{color:var(--gray)}</style>
+""", cards=cards)
 
 
 @app.route("/switch-site")
@@ -2856,9 +2878,7 @@ def admin_queue_complete(qid):
         abort(404)
     row = json.loads(q["item_json"])
     site = db().execute("SELECT * FROM sites WHERE id=?", (q["site_id"],)).fetchone()
-    contacts = db().execute(
-        """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m JOIN contacts c ON c.id = m.contact_id
-           WHERE m.site_id=? ORDER BY c.first_name, c.last_name""", (q["site_id"],)).fetchall()
+    contacts = site_people(q["site_id"])
     statuses = task_status_names()
     kind_labels = {"open": "פתוחה", "info": "לידיעה", "closed": "סגורה"}
     status_rows = [{"name": r["name"], "label": kind_labels.get(r["kind"], r["kind"])}
@@ -2934,7 +2954,7 @@ def admin_queue_complete(qid):
 <form method="post">
 <p>נושא <input name="topic" value="{{ v['topic'] }}" required></p>
 <p>תיאור המשימה<br><textarea name="text" rows="3" style="width:100%" required>{{ v['text'] }}</textarea></p>
-<p>אחראי <select name="contact_id" required><option value="">בחר</option>{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == v['contact_id'] %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select></p>
+<p>אחראי <select name="contact_id" required><option value="">בחר</option>{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == v['contact_id'] %}selected{% endif %}>{{ c|person }}</option>{% endfor %}</select></p>
 <p>סטטוס: <b id="status-label">{{ v['status'] }}</b> <button type="button" onclick="document.getElementById('status-dlg').showModal()">בחירת סטטוס</button></p>
 <input type="hidden" name="status" id="status-input" value="{{ v['status'] }}">
 <dialog id="status-dlg" style="max-width:460px">
@@ -3451,13 +3471,15 @@ def task_status(task_id):
                                message="נשלחה בקשת סגירה למפקח לאישור.")
         if new_status in LINK_STATUSES_EXCLUDED:
             abort(400)
-    by_name = request.form.get("by", "לא צוין")
+    # who handled it: what was typed, else the person signed in
+    by_name = (request.form.get("by") or "").strip() or (
+        f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() if me else "") or "לא צוין"
     if new_status in CLOSED_STATUSES:
         db().execute("UPDATE tasks SET status=?, closed_at=? WHERE id=?",
                      (new_status, dt.date.today().isoformat(), task_id))
     else:
         db().execute("UPDATE tasks SET status=?, closed_at=NULL WHERE id=?", (new_status, task_id))
-    log_task_status(task_id, new_status, request.form.get("by", ""))
+    log_task_status(task_id, new_status, by_name)
     db().commit()
     if new_status != "פתוחה":
         notify_supervisors_task_handled(t, by_name, new_status)
@@ -3465,6 +3487,26 @@ def task_status(task_id):
 
 
 # ---------- assignee linking: text in 'לטיפול' -> contacts (supervisor confirms) ----------
+def site_people(site_id):
+    """The site's own people for a choice list: name, organization and roles on this site, guests left out."""
+    return db().execute(
+        """SELECT c.id, c.first_name, c.last_name, c.org, GROUP_CONCAT(DISTINCT m.site_role) AS roles
+           FROM memberships m JOIN contacts c ON c.id = m.contact_id
+           WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0
+           GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
+
+
+@app.template_filter("person")
+def person_label(c):
+    """'first last · organization · roles' for a choice list; parts that are missing are left out."""
+    keys = c.keys() if hasattr(c, "keys") else []
+    parts = [f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()]
+    for k in ("org", "roles"):
+        if k in keys and c[k]:
+            parts.append(str(c[k]).replace(",", ", "))
+    return " · ".join(p for p in parts if p)
+
+
 def _full_names(site_id):
     rows = db().execute(
         """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m
@@ -3752,7 +3794,7 @@ def site_search(site_id, embed=False):
     topics = sorted({r[0] for r in db().execute(
         "SELECT topic FROM tasks WHERE site_id=? AND topic IS NOT NULL UNION SELECT topic FROM decisions "
         "WHERE site_id=? AND topic IS NOT NULL", (site_id, site_id)).fetchall() if r[0]})
-    contacts = _full_names(site_id)
+    contacts = site_people(site_id)
 
     tasks, decisions = [], []
     contact_names = []
@@ -3963,7 +4005,7 @@ def site_search(site_id, embed=False):
 {% for st in statuses %}<option {% if st == status %}selected{% endif %}>{{ st }}</option>{% endfor %}</select></label>
 {% endif %}
 <label>איש קשר <select name="contact"><option value="">הכול</option>
-{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == contact_id %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select></label>
+{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == contact_id %}selected{% endif %}>{{ c|person }}</option>{% endfor %}</select></label>
 <label>נושא <select name="topic"><option value="">הכול</option>
 {% for tp in topics %}<option {% if tp == topic %}selected{% endif %}>{{ tp }}</option>{% endfor %}</select></label>
 <input type="hidden" name="view" value="{{ view }}">
@@ -4414,9 +4456,7 @@ def site_warnings(site_id):
         """SELECT t.id AS task_id, t.public_no, t.topic, t.text, a.raw_name, a.contact_id, c.first_name, c.last_name, c.org
            FROM task_assignments a JOIN tasks t ON t.id = a.task_id JOIN contacts c ON c.id = a.contact_id
            WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה') AND a.confirmed=0 ORDER BY t.public_no""", (site_id,)).fetchall()
-    choices = db().execute(
-        """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m JOIN contacts c ON c.id = m.contact_id
-           WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
+    choices = site_people(site_id)
     closures = db().execute(
         """SELECT t.id, t.public_no, t.topic, t.text FROM task_closure_pending p
            JOIN tasks t ON t.id = p.task_id WHERE t.site_id=? ORDER BY t.public_no""", (site_id,)).fetchall()
@@ -4459,7 +4499,7 @@ def site_warnings(site_id):
 {% for p in pending %}<tr><td>{{ p['public_no']|pubno }}</td><td style="min-width:260px">{{ p['topic'] or '' }}: {{ p['text'] }}</td>
 <td>{{ p['raw_name'] }}</td>
 <td><form method="post" action="{{ url_for('assign_task', task_id=p['task_id']) }}">
-<select name="contact_id">{% for c in choices %}<option value="{{ c['id'] }}" {% if c['id'] == p['contact_id'] %}selected{% endif %}>{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select>
+<select name="contact_id">{% for c in choices %}<option value="{{ c['id'] }}" {% if c['id'] == p['contact_id'] %}selected{% endif %}>{{ c|person }}</option>{% endfor %}</select>
 <button>שייך</button></form></td><td>{{ p['org'] or '' }}</td></tr>
 {% else %}<tr><td colspan="5">אין שיוכים ממתינים. לאישור השיוכים: <a href="{{ url_for('assignments', site_id=s['id']) }}">שיוך משימות</a></td></tr>{% endfor %}</table>
 <h3>משימות פתוחות ללא שיוך לאיש קשר</h3>
@@ -4467,7 +4507,7 @@ def site_warnings(site_id):
 {% for t in unassigned %}<tr><td>{{ t['public_no']|pubno }}</td><td>{{ t['topic'] or '' }}</td><td>{{ t['text'] }}</td>
 <td>{{ t['assignee_text'] or '' }}
 <form method="post" data-ajax action="{{ url_for('assign_task', task_id=t['id']) }}" style="margin-top:4px">
-<select name="contact_id">{% for c in choices %}<option value="{{ c['id'] }}">{{ c['first_name'] }} {{ c['last_name'] or '' }}</option>{% endfor %}</select>
+<select name="contact_id">{% for c in choices %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select>
 <button>שייך</button></form>
 <form method="post" data-ajax action="{{ url_for('task_triage', task_id=t['id']) }}" style="margin-top:4px">
 <button name="action" value="info">1 - לידיעה</button>
@@ -4543,7 +4583,7 @@ def site_contacts(site_id):
            WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
     return page("אנשי קשר - " + s["name"], """
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
-<p><a href="{{ url_for('contacts_import') }}">ייבוא אנשי קשר מקובץ</a></p>
+<p><a href="{{ url_for('contacts_import', site_id=s['id']) }}">ייבוא או עדכון רשימת אנשי הקשר של האתר מקובץ</a></p>
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
 {% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'למחוק את האנשים שסומנו? הפעולה אינה הפיכה.')">{% endif %}
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
@@ -5228,14 +5268,32 @@ def contact_delete(contact_id):
 @app.route("/contacts/import", methods=["GET"])
 def contacts_import():
     all_sites = db().execute("SELECT id, name FROM sites ORDER BY id").fetchall()
+    chosen = request.args.get("site_id", type=int)
     return page("ייבוא אנשי קשר", """
 <form method="post" action="{{ url_for('contacts_import_preview') }}" enctype="multipart/form-data">
 <p><label>אתר: <select name="site_id" required>
-<option value="" disabled selected>בחר אתר</option>{% for s in sites %}<option value="{{ s['id'] }}">{{ s['name'] }}</option>{% endfor %}</select></label></p>
+<option value="" disabled {% if not chosen %}selected{% endif %}>בחר אתר</option>{% for s in sites %}<option value="{{ s['id'] }}" {% if s['id'] == chosen %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select></label></p>
 <p><input type="file" name="file" accept=".xlsx" required></p>
+<p><label><input type="checkbox" name="replace" value="1"> זו הרשימה המלאה של האתר: להסיר מהאתר את מי שלא מופיע בקובץ</label><br>
+<span class="note">בשלב הבדיקה תראה מי יוסר, ותוכל לבטל לכל אחד. מי שמוסר נשאר במערכת ובאתרים האחרים שלו; רק לא יופיע ברשימות של האתר הזה.</span></p>
 <button>בדיקה לפני ייבוא</button></form>
 <p class="note">התפקיד במערכת נלקח מעמודת "תפקיד" (או "סוג") בכל שורה: יזם, נציגות, בעלי דירות, יועצים, מפקח, קבלן. בשלב הבדיקה תראה מה ייובא ומה דורש תיקון, ורק אחרי אישור הייבוא יתבצע.</p>""",
-                url_for=url_for, sites=all_sites)
+                url_for=url_for, sites=all_sites, chosen=chosen)
+
+
+def _site_members_not_in(site_id, emails):
+    """Members of the site whose email is not in the list: who a full list for the site would remove.
+    Administrators, guests and the person importing are left out; each comes with their open tasks here."""
+    me = current_contact()
+    rows = db().execute(
+        """SELECT c.id, c.first_name, c.last_name, c.org, c.email, GROUP_CONCAT(DISTINCT m.site_role) AS roles,
+                  (SELECT COUNT(*) FROM task_assignments a JOIN tasks t ON t.id = a.task_id
+                   WHERE a.contact_id = c.id AND t.site_id = m.site_id
+                     AND t.status NOT IN ('בוצע', 'בוטלה', 'לידיעה')) AS open_tasks
+           FROM memberships m JOIN contacts c ON c.id = m.contact_id
+           WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 AND COALESCE(c.is_admin, 0)=0 AND c.id != ?
+           GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id, me["id"] if me else 0)).fetchall()
+    return [r for r in rows if (r["email"] or "").strip().lower() not in emails]
 
 
 def _import_rows_file(token):
@@ -5265,10 +5323,18 @@ def contacts_import_preview():
     with open(_import_rows_file(token), "w", encoding="utf-8") as fh:
         json.dump(rows, fh, ensure_ascii=False)
     site = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
+    replace = request.form.get("replace") == "1"
+    leaving = _site_members_not_in(site_id, {(r.get("email") or "").strip().lower() for r in rows}) if replace else []
     return page("בדיקה לפני ייבוא", """
 <p>אתר: <b>{{ site_name }}</b> | שורות בקובץ: {{ rows|length }}. סמן או בטל את הסימון "ייובא" לכל שורה, ערוך כל שדה לפי הצורך, ואז לחץ על אישור.</p>
 <form method="post" action="{{ url_for('contacts_import_confirm') }}">
 <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="site_id" value="{{ site_id }}">
+{% if replace %}<h2>יוסרו מהאתר {{ site_name }} ({{ leaving|length }})</h2>
+<p class="note">אנשים שרשומים היום באתר ואינם בקובץ. הם יוסרו מרשימות האתר הזה בלבד; הם נשארים במערכת ובאתרים האחרים. בטל את הסימון למי שצריך להישאר.</p>
+{% if leaving %}<table><tr><th>הסרה</th><th>שם</th><th>ארגון</th><th>תפקיד באתר</th><th>משימות פתוחות באתר</th></tr>
+{% for p in leaving %}<tr><td><input type="checkbox" name="remove" value="{{ p['id'] }}" checked aria-label="הסרת {{ p['first_name'] }}"></td><td>{{ p['first_name'] }} {{ p['last_name'] or '' }}</td><td>{{ p['org'] or '' }}</td><td>{{ p['roles'] }}</td><td>{% if p['open_tasks'] %}<b style="color:#A61B1B">{{ p['open_tasks'] }}</b> (השיוך למשימות נשמר){% else %}0{% endif %}</td></tr>{% endfor %}</table>
+{% else %}<p>כל הרשומים באתר מופיעים בקובץ.</p>{% endif %}
+<h2>שורות הקובץ</h2>{% endif %}
 <table><tr><th>ייובא</th><th>שורה</th><th>דוא"ל</th><th>שם פרטי</th><th>שם משפחה</th><th>תפקיד</th>
 <th>ארגון</th><th>טלפון</th><th>נייד</th><th>כתובת</th><th>הערות</th></tr>
 {% for r in rows %}{% set i = loop.index0 %}
@@ -5287,7 +5353,7 @@ def contacts_import_preview():
 </table>
 <p><button>אישור וייבוא</button> <a href="{{ url_for('contacts_import') }}">ביטול</a></p></form>""",
                 url_for=url_for, rows=rows, token=token, site_id=site_id,
-                site_name=site["name"] if site else "")
+                site_name=site["name"] if site else "", replace=replace, leaving=leaving)
 
 
 @app.route("/contacts/import/confirm", methods=["POST"])
@@ -5331,8 +5397,16 @@ def contacts_import_confirm():
         chosen = allowed
     added, skipped = import_rows(chosen, site_id=site_id)
     skipped += blocked
+    removed = 0
+    for cid in {int(x) for x in request.form.getlist("remove") if x.isdigit()}:
+        row = db().execute("SELECT is_admin FROM contacts WHERE id=?", (cid,)).fetchone()
+        if row is None or row["is_admin"] or cid == me["id"]:
+            continue
+        removed += db().execute("DELETE FROM memberships WHERE site_id=? AND contact_id=?", (site_id, cid)).rowcount > 0
+    db().commit()
     rematch_site(site_id)
-    flash(f"יובאו {added} שורות (איחוד לפי דוא\"ל). שורות שדולגו: {skipped}")
+    flash(f"יובאו {added} שורות (איחוד לפי דוא\"ל). שורות שדולגו: {skipped}"
+          + (f". הוסרו מהאתר: {removed}" if removed else ""))
     return redirect(url_for("site_view", site_id=site_id))
 
 
@@ -7403,13 +7477,13 @@ def meeting_view(meeting_id):
     return page(f"פרוטוקול {date_txt}", """
 <p><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">חזרה למאגר הפרוטוקולים</a></p>
 <p>סוג: {{ m['kind'] }} · תאריך: {{ date_txt }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></p>
+<p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>
+<style>.qstat{margin:0}.qstat select.qsel{min-height:36px;border:1px solid var(--gray-line);border-radius:999px;padding:4px 12px;font-size:15px;font-weight:700;cursor:pointer}</style>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס היום</th></tr>
 {% for r in rows %}<tr><td data-label="#">{{ r['number'] }}</td><td data-label="נושא">{{ r['topic'] or '' }}</td>
 <td data-label="משימה" style="width:100%">{{ r['text'] }}{{ pic_mark(r['task_id']) }}{% for f in pics.get(r['task_id'], []) %} <a href="{{ url_for('protocol_image', site_id=m['site_id'], name=f) }}" target="_blank"><img src="{{ url_for('protocol_image', site_id=m['site_id'], name=f) }}" style="max-width:160px;max-height:110px;display:block;margin-top:4px;border:1px solid #ddd"></a>{% endfor %}</td><td data-label="יעד">{{ r['target'] or '' }}</td>
-<td data-label="סטטוס היום"><span class="pill {{ sclass.get(r['status'], '') }}">{{ r['status'] }}</span>
-<form method="post" action="{{ url_for('task_status', task_id=r['task_id']) }}" data-ajax>
-<select name="status" style="width:100%;min-width:150px">{% for o in options %}<option {% if o == r['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
-<input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form></td></tr>
+<td data-label="סטטוס היום" style="white-space:nowrap"><form method="post" action="{{ url_for('task_status', task_id=r['task_id']) }}" data-ajax class="qstat">
+<select name="status" class="qsel {{ sclass.get(r['status'], '') }}" aria-label="סטטוס" onchange="this.className='qsel';this.form.requestSubmit()">{% for o in options %}<option {% if o == r['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></form></td></tr>
 {% else %}<tr><td colspan="5">אין שורות בפרוטוקול זה</td></tr>{% endfor %}</table>""",
         m=m, rows=rows, date_txt=date_txt, sclass=STATUS_CLASS, options=task_status_names(), pics=pics)
 
