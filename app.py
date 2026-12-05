@@ -4894,16 +4894,17 @@ SIDE_SITE_ITEMS = [
 SITE_HUB = [
     ("מחכה להחלטה", [
         ("ממתינות לסגירה ותיקונים", "site_warnings", "לא הופיעו בפרוטוקול האחרון; סגירה של כמה יחד", "closure"),
-        ("מאגר פרוטוקולים וטיוטות", "site_protocols", "פרסום טיוטות וקבצים שממתינים לבדיקה", "drafts"),
         ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
         ("משימות שנרשמו פעמיים", "site_duplicates", "זוגות דומים לאישור איחוד", "duplicates"),
         ("משימה שחזרה ונרשמה פעמיים", "repeat_duplicates", "אותו נוסח בדיוק, נרשם כתת-משימה", "repeats"),
     ]),
     ("קליטת פרוטוקולים", [
+        ("מאגר פרוטוקולים וטיוטות", "site_protocols", "כל הפרוטוקולים שעלו לצפייה, וטיוטות לבדיקה ופרסום", "drafts"),
+        ("עריכת תאריכים וסוגים", "protocol_dates", "טבלה אחת לתיקון ידני, מול התאריך שבשם הקובץ", None),
         ("העלאת פרוטוקול", "meeting_upload", "קובץ PDF ידני, באותם כללים כמו מייל", None),
         ("כל הסיכומים שהגיעו", "meetings_index", "כולל טיוטות, נמענים וחיפוש לפי תאריך", None),
-        ("ביקורת פרוטוקולים", "site_audit", "פרוטוקול שנקלט פעמיים ופערי תאריכים", None),
+        ("ביקורת ומחיקת פרוטוקולים", "site_audit", "פרוטוקול שנקלט פעמיים, פערי תאריכים, מחיקה", None),
         ("בדיקת Gmail של האתר", "site_gmail_check", "מה הגיע במייל לאתר, בלי לקלוט", None),
     ]),
     ("מעקב ורצף לאורך פרוטוקולים", [
@@ -7570,7 +7571,7 @@ def meeting_view(meeting_id):
     for pr in db().execute("SELECT task_id, file FROM task_images WHERE meeting_id=? ORDER BY id", (meeting_id,)).fetchall():
         pics.setdefault(pr["task_id"], []).append(pr["file"])
     return page(f"פרוטוקול {date_txt}", """
-<p><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">חזרה למאגר הפרוטוקולים</a></p>
+<p class="subnav"><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">מאגר הפרוטוקולים</a><a href="{{ url_for('protocol_dates', site_id=m['site_id']) }}">תיקון תאריך וסוג</a></p>
 <p>סוג: {{ m['kind'] }} · תאריך: {{ date_txt }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></p>
 <p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>
 <style>.qstat{margin:0}.qstat select.qsel{min-height:36px;border:1px solid var(--gray-line);border-radius:999px;padding:4px 12px;font-size:15px;font-weight:700;cursor:pointer}</style>
