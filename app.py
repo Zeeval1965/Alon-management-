@@ -13,6 +13,8 @@ from collections import Counter
 import openpyxl
 from flask import get_flashed_messages, has_request_context, Flask, abort, flash, g, jsonify, redirect, render_template_string, request, send_from_directory, session, url_for
 from markupsafe import Markup, escape
+import html as html_lib
+import bisect
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -779,6 +781,13 @@ def publish_meeting(meeting_id):
         candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
                       if (t["id"], day) not in used and t["id"] in same_kind]
         hits = [t for t in candidates if same_task(t, r)]
+        if len(hits) > 1:
+            # The same wording, word for word, is the same task even when similar tasks exist
+            # ('floor 1' and 'floor 9'); with several such, the latest one carries on.
+            exact = task_hygiene.exact_text(r.get("task"))
+            word_for_word = [t for t in hits if exact and task_hygiene.exact_text(t["text"]) == exact]
+            if word_for_word:
+                hits = [max(word_for_word, key=lambda t: t["id"])]
         if len(hits) > 1:  # a repeated upload of the same protocol date points at the task it already made
             seen = [t for t in hits if protocol_already_has(t["id"], parse_date(day))]
             if len(seen) == 1:
@@ -1137,11 +1146,12 @@ def site_manage(site_id):
         "closure": d.execute("SELECT COUNT(*) FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
                              (site_id,)).fetchone()[0],
         "duplicates": len(duplicate_pairs(site_id)),
+        "repeats": len(repeat_pairs(site_id)),
         "splits": sum(len(g["parts"]) if g["manual"] else 1 for g in split_fragments(site_id)),
     }
     hub = hub_groups(SITE_HUB, me, site_id, counts)
     body = HUB_TPL + """
-<h3>הגדרות אתר</h3>
+{% if can_settings %}<h3>הגדרות אתר</h3>{% endif %}
 {% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
@@ -1151,7 +1161,8 @@ def site_manage(site_id):
 <p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
 """
-    return page("ניהול אתר - " + s["name"], body, s=s, hub=hub, is_admin=bool(me and me["is_admin"]), weekdays=WEEKDAYS,
+    return page("ניהול אתר - " + s["name"], body, s=s, hub=hub, is_admin=bool(me and me["is_admin"]),
+                can_settings=access_decision(me, "site_schedule", {"site_id": site_id}, "POST") is None, weekdays=WEEKDAYS,
                 land_txt=_dmy(s["land_date"]), delivery_txt=_dmy(s["delivery_date"]),
                 months_strip=construction_months_strip(s["land_date"], s["months_total"]),
                 month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
@@ -1251,8 +1262,9 @@ SECTION_NAV = """<p><a href="{{ url_for('site_view', site_id=site_id) }}">חזר
 <a href="{{ url_for('supervision_view', site_id=site_id) }}">דוחות פיקוח</a> |
 <a href="{{ url_for('plans_view', site_id=site_id) }}">תוכניות</a> |
 <a href="{{ url_for('progress_view', site_id=site_id) }}">התקדמות</a></p>"""
-PAGE_CSS = """<meta charset="utf-8"><style>
-body{font-family:Arial;color:#222;background:#fff}h1,h2{color:#C62828}
+PAGE_CSS = """<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{font-family:Arial;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#C62828}
 table{border-collapse:collapse;width:100%}th{background:#F2F2F2;color:#6B6B6B}
 td,th{border:1px solid #ddd;padding:6px;vertical-align:top}
 button{background:#C62828;color:#fff;border:0;padding:6px 12px}
@@ -1638,6 +1650,58 @@ def merge_tasks(head, members, note):
     db().execute("UPDATE tasks SET parent_task_id=NULL WHERE id=? AND parent_task_id IN "
                  f"({','.join('?' * len(members))})", (head, *members))
     log_task_status(head, "נשארה לאחר איחוד", f"{note}: אוחדו אליה משימות {', '.join(str(m) for m in members)}")
+
+
+def repeat_pairs(site_id):
+    """A task that a later protocol repeated word for word but that was recorded as its own sub-task
+    (the earlier matching rule did that when similar tasks existed). Each pair: the earlier task and its copy."""
+    rows = db().execute(
+        "SELECT c.id AS cid, c.public_no AS c_no, c.status AS c_status, c.text, "
+        "p.id AS pid, p.public_no AS p_no, p.status AS p_status, p.text AS p_text, "
+        "EXISTS(SELECT 1 FROM task_closure_pending x WHERE x.task_id = p.id) AS p_pending "
+        "FROM tasks c JOIN tasks p ON p.id = c.parent_task_id "
+        "WHERE c.site_id=? AND COALESCE(c.status,'') != 'בוטלה' AND COALESCE(p.status,'') != 'בוטלה' "
+        "AND c.merged_into IS NULL AND p.merged_into IS NULL ORDER BY p.public_no, c.id", (site_id,)).fetchall()
+    return [r for r in rows if task_hygiene.exact_text(r["text"])
+            and task_hygiene.exact_text(r["text"]) == task_hygiene.exact_text(r["p_text"])]
+
+
+@app.route("/sites/<int:site_id>/repeat-duplicates", methods=["GET", "POST"])
+def repeat_duplicates(site_id):
+    """The supervisor joins each copy with its earlier task: the later one carries on with the whole history,
+    and the earlier one leaves the closure check."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    pairs = repeat_pairs(site_id)
+    if request.method == "POST":
+        valid = {(r["pid"], r["cid"]) for r in pairs}
+        done = 0
+        for value in request.form.getlist("pair"):
+            try:
+                pid, cid = (int(x) for x in value.split("-"))
+            except ValueError:
+                continue
+            if (pid, cid) in valid:
+                merge_tasks(cid, [pid], "אותו נוסח בדיוק בפרוטוקול מאוחר")
+                done += 1
+        db().commit()
+        flash(f"אוחדו {done} זוגות")
+        return redirect(url_for("repeat_duplicates", site_id=site_id))
+    return page("משימה שחזרה ונרשמה פעמיים - " + s["name"], """
+<p class="note">משימה שהופיעה שוב בפרוטוקול באותו נוסח בדיוק, אבל נרשמה כתת-משימה חדשה, והמשימה המקורית נשלחה לבדיקת סגירה.
+באיחוד, המשימה המאוחרת ממשיכה עם כל ההיסטוריה (הערות, קבצים, אחראים), והמקורית יוצאת מבדיקת הסגירה.</p>
+{% if pairs %}<form method="post">
+<p><label><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)"> סימון הכול</label></p>
+<table class="cards"><tr><th></th><th>הנוסח</th><th>המשימה המקורית</th><th>ההעתק</th></tr>
+{% for r in pairs %}<tr><td><input type="checkbox" class="pick" name="pair" value="{{ r['pid'] }}-{{ r['cid'] }}" aria-label="איחוד"></td>
+<td data-label="הנוסח">{{ r['text'] }}</td>
+<td data-label="המקורית">{{ r['p_no']|pubno }} · {{ r['p_status'] }}{% if r['p_pending'] %} · <b>ממתינה לסגירה</b>{% endif %}</td>
+<td data-label="ההעתק">{{ r['c_no']|pubno }} · {{ r['c_status'] }}</td></tr>{% endfor %}</table>
+<p><button>איחוד הזוגות שסומנו</button></p></form>
+{% else %}<p>אין משימות כאלה.</p>{% endif %}
+<p><a href="{{ url_for('site_manage', site_id=s['id']) }}">חזרה לניהול האתר</a></p>
+""", s=s, pairs=pairs)
 
 
 @app.route("/sites/<int:site_id>/duplicates", methods=["GET", "POST"])
@@ -2153,7 +2217,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks",
+    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -2198,6 +2262,26 @@ def roles_on_site(contact, site_id):
     rows = db().execute("SELECT site_role FROM memberships WHERE site_id=? AND contact_id=?",
                         (site_id, contact["id"])).fetchall()
     return {r["site_role"] for r in rows}
+
+
+def _roles_cached(contact, site_id):
+    """roles_on_site, read once per request: a page's links are all checked against the same roles."""
+    cache = g.setdefault("_roles", {})
+    key = (contact["id"], site_id)
+    if key not in cache:
+        cache[key] = roles_on_site(contact, site_id)
+    return cache[key]
+
+
+def _confirmed_cached(contact, task_id):
+    """is_confirmed_assignee for many links on one page: the person's confirmed tasks are read once."""
+    if task_id is None:
+        return False
+    cache = g.setdefault("_confirmed", {})
+    if contact["id"] not in cache:
+        cache[contact["id"]] = {r[0] for r in db().execute(
+            "SELECT task_id FROM task_assignments WHERE contact_id=? AND confirmed=1", (contact["id"],))}
+    return task_id in cache[contact["id"]]
 
 
 EMAIL_ROLES = {"מפקח", "יזם", "נציגות"}
@@ -2425,47 +2509,204 @@ def log_task_status(task_id, status, handled_by=""):
         (task_id, status, handled_by, who, dt.datetime.now().isoformat(timespec="minutes")))
 
 
-@app.before_request
-def require_access():
-    endpoint = request.endpoint
+# Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
+# Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
+MANAGER_PAGES = {"site_warnings", "site_audit", "assignments", "site_send_links", "site_duplicates",
+                 "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
+                 "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view"}
+
+
+def _site_of_args(view_args):
+    """The site a request is about: from its address, or from the task, plan, protocol or review it names."""
+    args = view_args or {}
+    if args.get("site_id") is not None:
+        return args["site_id"]
+    if "task_id" in args and has_request_context():
+        # a page can link to hundreds of tasks: their sites are read once per request
+        if "_task_sites" not in g:
+            g._task_sites = dict(db().execute("SELECT id, site_id FROM tasks").fetchall())
+        return g._task_sites.get(args["task_id"])
+    for key, sql in (("task_id", "SELECT site_id FROM tasks WHERE id=?"), ("plan_id", "SELECT site_id FROM plans WHERE id=?"),
+                     ("meeting_id", "SELECT site_id FROM meetings WHERE id=?"),
+                     ("review_id", "SELECT site_id FROM mail_review WHERE id=?")):
+        if key in args:
+            row = db().execute(sql, (args[key],)).fetchone()
+            return row["site_id"] if row else None
+    return None
+
+
+def access_decision(me, endpoint, view_args, method):
+    """None when this person may use the endpoint, else 'login', 403 or 404. The gate (require_access),
+    the management hub and the link filter all use this one rule."""
     if endpoint in PUBLIC_ENDPOINTS or endpoint is None:
         return None
-    me = current_contact()
     if me is None:
-        return redirect(url_for("login"))
+        return "login"
     if me["is_admin"] or endpoint == "switch_site":  # switch_site checks the person's own sites itself
         return None
     if endpoint in MANAGER_ENDPOINTS:
-        return None if is_manager(me) else abort(403)
-    if endpoint == "task_status" and request.method == "POST" and is_confirmed_assignee(me, (request.view_args or {}).get("task_id")):
+        return None if is_manager(me) else 403
+    task_id = (view_args or {}).get("task_id")
+    if endpoint == "task_status" and method == "POST" and _confirmed_cached(me, task_id):
         return None
-    if endpoint in ("task_attach", "task_attachment_file", "task_attachment_caption") and is_confirmed_assignee(me, (request.view_args or {}).get("task_id")):
+    if endpoint in ("task_attach", "task_attachment_file", "task_attachment_caption") and _confirmed_cached(me, task_id):
         return None  # the handler checks the rule itself
     section = SECTION_OF.get(endpoint)
     if section is None:
-        abort(403)  # administrator-only screen
-    site_id = (request.view_args or {}).get("site_id")
+        return 403  # administrator-only screen
+    site_id = _site_of_args(view_args)
     if site_id is None:
-        # tasks and plan files: find the site from the record
-        if "task_id" in (request.view_args or {}):
-            row = db().execute("SELECT site_id FROM tasks WHERE id=?", (request.view_args["task_id"],)).fetchone()
-            site_id = row["site_id"] if row else None
-        elif "plan_id" in (request.view_args or {}):
-            row = db().execute("SELECT site_id FROM plans WHERE id=?", (request.view_args["plan_id"],)).fetchone()
-            site_id = row["site_id"] if row else None
-        elif "meeting_id" in (request.view_args or {}):
-            row = db().execute("SELECT site_id FROM meetings WHERE id=?", (request.view_args["meeting_id"],)).fetchone()
-            site_id = row["site_id"] if row else None
-        elif "review_id" in (request.view_args or {}):
-            row = db().execute("SELECT site_id FROM mail_review WHERE id=?", (request.view_args["review_id"],)).fetchone()
-            site_id = row["site_id"] if row else None
-    if site_id is None:
-        abort(404)
-    roles = roles_on_site(me, site_id)
-    write = request.method == "POST"
-    if not any(section in role_sections(r, write, site_id) for r in roles):
-        abort(403)
+        return 404
+    write = method == "POST" or endpoint in MANAGER_PAGES
+    if not any(section in role_sections(r, write, site_id) for r in _roles_cached(me, site_id)):
+        return 403
     return None
+
+
+@app.before_request
+def require_access():
+    me = current_contact()
+    if request.endpoint == "sites" and me is not None and not me["is_admin"]:
+        # the list of all sites is the administrator's; anyone else goes home to their own site
+        mine = my_sites(me)
+        last = next((x for x in mine if x["id"] == me["last_site_id"]), mine[0] if mine else None)
+        if last is not None:
+            return redirect(url_for("site_view", site_id=last["id"]))
+    decision = access_decision(me, request.endpoint, request.view_args, request.method)
+    if decision == "login":
+        return redirect(url_for("login"))
+    if decision is not None:
+        abort(decision)
+    return None
+
+
+_LINK = re.compile(r'<a\b[^>]*?\bhref="([^"#][^"]*)"[^>]*>.*?</a>', re.S | re.I)
+_FORM = re.compile(r'<form\b([^>]*)>.*?</form>', re.S | re.I)
+_ACTION = re.compile(r'\baction\s*=\s*["\']([^"\']*)["\']', re.I)
+_METHOD = re.compile(r'\bmethod\s*=\s*["\']?(\w+)', re.I)
+
+
+def _allowed_url(me, url, method, cache):
+    """Whether a link or form on the page leads somewhere this person may go. Outside links: yes."""
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    if not path.startswith("/") or path.startswith("//"):
+        return True
+    key = (path, method)
+    if key not in cache:
+        if "_adapter" not in cache:
+            cache["_adapter"] = app.url_map.bind("localhost")
+        try:
+            endpoint, args = cache["_adapter"].match(path, method=method)
+        except Exception:
+            cache[key] = True  # not a page of this app (or another method): left as it is
+        else:
+            cache[key] = access_decision(me, endpoint, args, method) is None
+    return cache[key]
+
+
+@app.after_request
+def _hide_what_cannot_be_used(resp):
+    """Buttons, links and forms a person cannot use are left out of the page, so nobody is sent to a refusal.
+    The server still checks every request; this only keeps the page honest."""
+    if resp.status_code != 200 or resp.direct_passthrough or not (resp.content_type or "").startswith("text/html"):
+        return resp
+    me = current_contact() if "cid" in session else None
+    if me is None or me["is_admin"]:
+        return resp
+    cache = {}
+    html = resp.get_data(as_text=True)
+
+    def form(m):
+        attrs = m.group(1)
+        action = _ACTION.search(attrs)
+        method = _METHOD.search(attrs)
+        method = "POST" if method and method.group(1).lower() == "post" else "GET"
+        url = action.group(1) if action and action.group(1) else request.path
+        return m.group(0) if _allowed_url(me, url, method, cache) else ""
+    html = _FORM.sub(form, html)
+    html = _LINK.sub(lambda m: m.group(0) if _allowed_url(me, m.group(1), "GET", cache) else "", html)
+    resp.set_data(html)
+    return resp
+
+
+_FIELD = re.compile(r'<(input|select|textarea)\b([^>]*)>', re.I)
+_NAME = re.compile(r'\bname\s*=\s*["\']([^"\']*)["\']', re.I)
+_PLACEHOLDER = re.compile(r'\bplaceholder\s*=\s*(["\'])(.*?)\1', re.I | re.S)
+_TYPE = re.compile(r'\btype\s*=\s*["\']?(\w+)', re.I)
+FIELD_NAMES = {
+    "status": "סטטוס", "by": "מי טיפל", "file": "קובץ", "caption": "כיתוב", "topic": "נושא", "text": "טקסט",
+    "target_text": "יעד", "assignee_text": "לטיפול", "item": "סעיף", "ch": "בחירה", "kind": "סוג",
+    "number": "מספר סעיף", "task": "משימה", "assignee": "לטיפול", "target": "יעד", "address": "כתובת",
+    "site_id": "אתר", "first_name": "שם פרטי", "last_name": "שם משפחה", "org": "ארגון", "role": "תפקיד",
+    "phone": "טלפון", "mobile": "נייד", "email": 'דוא"ל', "site_role": "תפקיד באתר", "sort": "מיון",
+    "meeting_date": "תאריך הפגישה", "main": "משימה ראשית", "name": "שם", "digest_time": "שעת שליחה לסיכומים",
+    "weekly_day": "יום לסיכום שבועי", "on": "תאריך", "ym": "חודש", "q": "חיפוש", "from": "מתאריך",
+    "to": "עד תאריך", "land_date": "תאריך עלייה לקרקע", "delivery_date": "תאריך מסירה",
+    "months_total": "חודשי ביצוע", "contract_ref": "מספר חוזה", "discipline": "תחום", "stage": "שלב",
+    "levels": "קומות", "stages": "שלבים", "comment": "הערה", "date": "תאריך", "password": "סיסמה",
+    "member": "משימה", "contact": "איש קשר", "level": "קומה", "note": "הערה", "keyword": "מילת מפתח",
+}
+
+
+def _label_fields(html):
+    """Every form field gets a name a screen reader can say: its own hint, or the field's meaning.
+    Fields that already have a label (around them, by aria-label or by title) are left as they are."""
+    opens = [x.start() for x in re.finditer(r"<label\b", html, re.I)]
+    closes = [x.start() for x in re.finditer(r"</label", html, re.I)]
+
+    def inside_label(pos):
+        i, j = bisect.bisect_left(opens, pos) - 1, bisect.bisect_left(closes, pos) - 1
+        return i >= 0 and (j < 0 or opens[i] > closes[j])
+
+    def one(m):
+        tag, attrs = m.group(1), m.group(2)
+        low = attrs.lower()
+        if "aria-label" in low or "title=" in low or "aria-labelledby" in low:
+            return m.group(0)
+        kind = _TYPE.search(attrs)
+        if kind and kind.group(1).lower() in ("hidden", "submit", "button", "image", "reset"):
+            return m.group(0)
+        if inside_label(m.start()):
+            return m.group(0)
+        hint = _PLACEHOLDER.search(attrs)
+        name = _NAME.search(attrs)
+        label = hint.group(2).strip() if hint and hint.group(2).strip() else \
+            FIELD_NAMES.get(re.sub(r"(_\d+)+$", "", name.group(1)) if name else "")
+        if not label:
+            return m.group(0)
+        safe = str(escape(html_lib.unescape(label)))  # the hint arrives escaped; escape it once for the new attribute
+        end = "/>" if attrs.rstrip().endswith("/") else ">"
+        body = attrs.rstrip()[:-1] if end == "/>" else attrs
+        return f'<{tag}{body} aria-label="{safe}"{end}'
+    return _FIELD.sub(one, html)
+
+
+@app.after_request
+def _accessible_fields(resp):
+    if resp.status_code != 200 or resp.direct_passthrough or not (resp.content_type or "").startswith("text/html"):
+        return resp
+    resp.set_data(_label_fields(resp.get_data(as_text=True)))
+    return resp
+
+
+def _error_page(code, title, text):
+    if request.headers.get("X-Requested-With") == "fetch":
+        return jsonify(ok=False, message=text), code
+    return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>'
+            f'<body style="font-family:Arial,sans-serif;padding:24px;max-width:640px;margin:auto">'
+            f'<h1 style="color:#C62828">{title}</h1><p style="font-size:18px">{text}</p>'
+            f'<p><a href="javascript:history.back()">חזרה לדף הקודם</a> · <a href="/">לדף הבית</a></p></body></html>'), code
+
+
+@app.errorhandler(403)
+def _forbidden(_):
+    return _error_page(403, "אין הרשאה", "הדף או הפעולה האלה אינם פתוחים לתפקיד שלך באתר.")
+
+
+@app.errorhandler(404)
+def _not_found(_):
+    return _error_page(404, "הדף לא נמצא", "ייתכן שהקישור ישן או שהרשומה נמחקה.")
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -3218,7 +3459,7 @@ def task_status(task_id):
 def _full_names(site_id):
     rows = db().execute(
         """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m
-           JOIN contacts c ON c.id = m.contact_id WHERE m.site_id=?""", (site_id,)).fetchall()
+           JOIN contacts c ON c.id = m.contact_id WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0""", (site_id,)).fetchall()
     return rows
 
 
@@ -4114,10 +4355,11 @@ def site_warnings(site_id):
     """Things to fix: the same person recorded more than once, tasks with no one assigned, and
     names that still wait for the supervisor. The name check is run again first."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    purge_expired_guests()
     rematch_site(site_id)
     people = db().execute(
         """SELECT c.id, c.first_name, c.last_name, c.email, c.org, m.site_role
-           FROM memberships m JOIN contacts c ON c.id = m.contact_id WHERE m.site_id=?
+           FROM memberships m JOIN contacts c ON c.id = m.contact_id WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0
            ORDER BY c.first_name, c.last_name, c.id""", (site_id,)).fetchall()
     groups = {}
     for p in people:
@@ -4139,7 +4381,7 @@ def site_warnings(site_id):
            WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה') AND a.confirmed=0 ORDER BY t.public_no""", (site_id,)).fetchall()
     choices = db().execute(
         """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m JOIN contacts c ON c.id = m.contact_id
-           WHERE m.site_id=? ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
+           WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
     closures = db().execute(
         """SELECT t.id, t.public_no, t.topic, t.text FROM task_closure_pending p
            JOIN tasks t ON t.id = p.task_id WHERE t.site_id=? ORDER BY t.public_no""", (site_id,)).fetchall()
@@ -4244,7 +4486,7 @@ def site_contacts(site_id):
         """SELECT c.id, c.first_name, c.last_name, c.org, c.phone, c.mobile, c.email,
                   GROUP_CONCAT(m.site_role, ', ') AS site_roles
            FROM contacts c JOIN memberships m ON m.contact_id = c.id
-           WHERE m.site_id=? GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
+           WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
     return page("אנשי קשר - " + s["name"], """
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import') }}">ייבוא אנשי קשר מקובץ</a></p>
@@ -4430,6 +4672,7 @@ SITE_HUB = [
     ]),
     ("המשכיות ואיחוד משימות", [
         ("משימות שנרשמו פעמיים", "site_duplicates", "זוגות לאישור איחוד", "duplicates"),
+        ("משימה שחזרה ונרשמה פעמיים", "repeat_duplicates", "אותו נוסח בדיוק, נרשם כתת-משימה", "repeats"),
         ("ממתינות לסגירה ותיקונים", "site_warnings", "משימות שלא הופיעו בפרוטוקול האחרון", "closure"),
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
         ("בדיקת המשכיות", "continuity_view", "קבוצות משימות דומות לאורך הפרוטוקולים", None),
@@ -4479,17 +4722,8 @@ APP_HUB = [
 
 
 def may_open(me, site_id, endpoint):
-    """Whether this person may open the screen (read), by the same rules as require_access."""
-    if me is None:
-        return False
-    if me["is_admin"]:
-        return True
-    if endpoint in MANAGER_ENDPOINTS:
-        return is_manager(me)
-    section = SECTION_OF.get(endpoint)
-    if section is None or site_id is None:
-        return False
-    return any(section in role_sections(r, False, site_id) for r in roles_on_site(me, site_id))
+    """Whether this person may open the screen (read), by the same rule as require_access."""
+    return access_decision(me, endpoint, {"site_id": site_id} if site_id is not None else {}, "GET") is None
 
 
 def hub_groups(hub, me, site_id=None, counts=None):
@@ -6687,6 +6921,7 @@ def site_guest_link(site_id):
     if not current_contact() or not current_contact()["is_admin"]:
         abort(403)
     db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    purge_expired_guests()
     token = secrets.token_urlsafe(24)
     expires = (dt.datetime.now() + dt.timedelta(hours=1)).isoformat(timespec="minutes")
     email = f"guest-{secrets.token_hex(6)}@guest.invalid"
@@ -6702,8 +6937,22 @@ def site_guest_link(site_id):
 <p><a href="{{ url_for('site_manage', site_id=site_id) }}">חזרה לניהול האתר</a></p>""", expires=expires.replace("T", " "), link=link, site_id=site_id)
 
 
+def purge_expired_guests():
+    """A one-hour guest leaves nothing behind: once the hour is over the guest record and its site role go."""
+    now = dt.datetime.now().isoformat(timespec="minutes")
+    gone = [r[0] for r in db().execute(
+        "SELECT id FROM contacts WHERE is_guest=1 AND (expires_at IS NULL OR expires_at < ?)", (now,)).fetchall()]
+    for cid in gone:
+        db().execute("DELETE FROM memberships WHERE contact_id=?", (cid,))
+        db().execute("DELETE FROM contacts WHERE id=?", (cid,))
+    if gone:
+        db().commit()
+    return len(gone)
+
+
 @app.route("/guest/<token>")
 def guest_enter(token):
+    purge_expired_guests()
     h = hashlib.sha256(token.encode()).hexdigest()
     row = db().execute("SELECT * FROM contacts WHERE is_guest=1 AND guest_token_hash=?", (h,)).fetchone()
     if row is None or not row["expires_at"] or row["expires_at"] < dt.datetime.now().isoformat(timespec="minutes"):
