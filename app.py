@@ -6085,22 +6085,26 @@ def site_view(site_id):
                 waiting.append({"n": mine_late, "label": "שלי באיחור", "hint": "עבר תאריך היעד", "tone": "hot",
                                 "url": url_for("site_view", site_id=site_id, f="mine")})
     return page(s["name"], """
+<div class="sitetop"><div class="sitemain">
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
-<section aria-labelledby="wait-h"><h2 id="wait-h">מחכה לטיפולך</h2>
-{% if latest and can_see_protocol %}<p class="lastprot"><a href="{{ url_for('meeting_view', meeting_id=latest['id']) }}"><span>פרוטוקול אחרון</span> <b>{{ latest_date }}</b>{% if latest_tasks %} <small>· {{ latest_tasks|length }} משימות</small>{% endif %}</a></p>{% endif %}
-{% if waiting %}<div class="waiting">{% for w in waiting %}<a href="{{ w.url }}"><b class="{{ w.tone }}">{{ w.n }}</b><span>{{ w.label }}</span><small>{{ w.hint }}</small></a>{% endfor %}</div>
-{% else %}<p class="note">אין כרגע דבר שמחכה לטיפולך.</p>{% endif %}</section>
 {% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים <span class="note">לפי אזכורים בפרוטוקולים</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
 {% macro tcard(c) %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}><span class="tname">{{ c.name }}</span><b>{{ c.mentions }}</b><small>אזכורים · {{ c.open }} פתוחות</small></a>{% endmacro %}
 <div class="topics">{% for c in topic_cards[:topic_more] %}{{ tcard(c) }}{% endfor %}</div>
 {% if topic_cards|length > topic_more %}<details class="more"><summary>כל הנושאים ({{ topic_cards|length }})</summary><div class="topics">{% for c in topic_cards[topic_more:] %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
 </section>{% endif %}
-<div class="panel prog">
-{% if months_strip %}<div class="pcol"><div class="plabel"><b>חודש ביצוע נוכחי: {{ month_txt }}</b></div><div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div></div>{% endif %}
-<a class="pcol" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><div class="plabel"><b>הושלמו <span data-live="closed">{{ kp.closed }}</span></b> <span>מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</span></div><div class="pbar"><span style="width:{{ pct }}%"></span></div></a>
-<a class="pcol pnum" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><b data-live="open">{{ kp.open }}</b><span>משימות פתוחות</span></a>
 </div>
-<p class="subnav"><a href="{{ url_for('task_desk', site_id=s['id']) }}">לוח טיפול במשימות הפתוחות</a><a href="{{ url_for('site_search', site_id=s['id']) }}">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a><span class="note live-strip"><span class="live-dot"></span> עודכן <span id="live-time">{{ now_txt }}</span></span></p>
+<aside class="sitestats" aria-labelledby="wait-h">
+<h2 id="wait-h">מחכה לטיפולך</h2>
+{% if latest and can_see_protocol %}<p class="lastprot"><a href="{{ url_for('meeting_view', meeting_id=latest['id']) }}"><span>פרוטוקול אחרון</span> <b>{{ latest_date }}</b>{% if latest_tasks %} <small>· {{ latest_tasks|length }} משימות</small>{% endif %}</a></p>{% endif %}
+{% if waiting %}<div class="waiting">{% for w in waiting %}<a href="{{ w.url }}" title="{{ w.hint }}"><span>{{ w.label }}</span><b class="{{ w.tone }}">{{ w.n }}</b></a>{% endfor %}</div>
+{% else %}<p class="note">אין כרגע דבר שמחכה לטיפולך.</p>{% endif %}
+<h3 class="sshead">נתונים כלליים</h3>
+<a class="srow" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><span>משימות פתוחות</span><b data-live="open">{{ kp.open }}</b></a>
+<a class="srow sdone" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><span>הושלמו <b data-live="closed">{{ kp.closed }}</b> <small>מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</small></span><span class="pbar"><span style="width:{{ pct }}%"></span></span></a>
+{% if months_strip %}<div class="srow smonth"><span>חודש ביצוע נוכחי: <b>{{ month_txt }}</b></span><span class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</span></div>{% endif %}
+<p class="note live-strip"><span class="live-dot"></span> עודכן <span id="live-time">{{ now_txt }}</span></p>
+</aside></div>
+<p class="subnav"><a href="{{ url_for('task_desk', site_id=s['id']) }}">לוח טיפול במשימות הפתוחות</a><a href="{{ url_for('site_search', site_id=s['id']) }}">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a></p>
 {% if followups %}<h3>למעקב: הגיע תאריך המעקב</h3><table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th>מעקב עד</th><th>סטטוס</th></tr>{% for t in followups %}<tr><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] or '' }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="מעקב עד">{{ t['follow_up_date'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>{% endif %}
 <style>
 .urgent-list{display:grid;gap:10px;margin:10px 0}
@@ -6108,12 +6112,20 @@ def site_view(site_id):
 .uhead{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:15px;color:#4A5568}
 .utext{font-size:17px;font-weight:600;line-height:1.5;margin:6px 0}
 .ucard form{margin:0}
-.prog{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:center}
-.prog .pcol{flex:1 1 260px;color:inherit;text-decoration:none;min-width:0}
-.prog .plabel{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:15px;margin-bottom:6px}.prog .plabel span{color:#5B6470}
-.prog .pbar{height:8px;background:#E8ECF1;border-radius:4px;overflow:hidden}.prog .pbar span{display:block;height:100%;background:#1E7A46}
-.prog .pnum{flex:0 1 auto;display:flex;align-items:baseline;gap:6px}.prog .pnum b{font-size:28px;color:#8A4B00}
-.mstrip{display:flex;flex-wrap:wrap;gap:3px}.mcell{width:12px;height:12px;border-radius:3px;background:#E0E0E0;display:inline-block}.mcell.done{background:#5B6B80}.mcell.cur{background:#C62828}
+.sitetop{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start}
+.sitemain .hero img{height:220px}
+.sitestats{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:14px;position:sticky;top:10px}
+.sitestats h2{font-size:17px;margin:0 0 8px}.sitestats .sshead{font-size:15px;margin:14px 0 4px;color:var(--gray)}
+.sitestats .waiting{display:flex;flex-direction:column;gap:0;margin:0}
+.sitestats .waiting a,.srow{display:flex;flex-direction:row;justify-content:space-between;align-items:center;gap:8px;padding:7px 2px;border:0;border-bottom:1px solid var(--gray-light);border-radius:0;color:var(--ink);text-decoration:none;min-height:36px;background:none}
+.sitestats .waiting a:hover,a.srow:hover{background:var(--gray-light)}
+.sitestats .waiting b{font-size:18px}.srow b{font-size:16px}
+.srow.sdone,.srow.smonth{flex-direction:column;align-items:stretch;gap:4px}.srow small{color:var(--gray)}
+.sitestats .pbar{display:block;height:6px;background:#E8ECF1;border-radius:3px;overflow:hidden}.sitestats .pbar span{display:block;height:100%;background:#1E7A46}
+.sitestats .lastprot{margin:0 0 8px}.sitestats .lastprot a{border-radius:10px;padding:6px 10px;font-size:14px;width:100%}
+.sitestats .live-strip{margin:8px 0 0;font-size:12px}
+@media (max-width:900px){.sitetop{grid-template-columns:1fr}.sitestats{order:-1;position:static}}
+.mstrip{display:flex;flex-wrap:wrap;gap:2px}.mcell{width:8px;height:8px;border-radius:3px;background:#E0E0E0;display:inline-block}.mcell.done{background:#5B6B80}.mcell.cur{background:#C62828}
 </style>
 {% if dash_tasks %}<h3>משימות דחופות (נבחרו מהחיפוש)</h3><div class="urgent-list">
 {% for t in dash_tasks %}<div class="ucard">
