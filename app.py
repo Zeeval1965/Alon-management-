@@ -1920,6 +1920,100 @@ def site_split_repair(site_id):
 """, s=s, merge=[g for g in groups if not g["manual"]], fix=[g for g in groups if g["manual"]])
 
 
+@app.route("/sites/<int:site_id>/protocol-dates", methods=["GET", "POST"])
+def protocol_dates(site_id):
+    """The supervisor's table for correcting protocols by hand: every protocol of the site with the date
+    saved, the date written in its file name, its kind and its rows. Only rows that were changed are saved;
+    each change is logged and the date counts as confirmed."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    meetings = db().execute(
+        """SELECT m.id, m.kind, m.meeting_date, m.source_name, m.status, COALESCE(m.date_confirmed, 0) AS confirmed,
+                  (SELECT COUNT(*) FROM task_occurrences o WHERE o.meeting_id = m.id) AS rows
+           FROM meetings m WHERE m.site_id=? ORDER BY m.meeting_date DESC, m.id DESC""", (site_id,)).fetchall()
+    if request.method == "POST":
+        use_name = set(request.form.getlist("use_name"))
+        changes = []
+        for m in meetings:
+            key = str(m["id"])
+            day = (request.form.get(f"date_{key}") or "").strip()
+            if key in use_name and date_from_filename(m["source_name"]):
+                day = date_from_filename(m["source_name"])
+            kind = norm_kind(request.form.get(f"kind_{key}") or m["kind"])
+            if kind not in PROTOCOL_KINDS:
+                kind = m["kind"]
+            try:
+                day = dt.date.fromisoformat(day).isoformat() if day else m["meeting_date"]
+            except ValueError:
+                day = m["meeting_date"]
+            if day == m["meeting_date"] and kind == m["kind"]:
+                continue
+            db().execute("UPDATE meetings SET meeting_date=?, kind=?, date_confirmed=1 WHERE id=?", (day, kind, m["id"]))
+            what = []
+            if day != m["meeting_date"]:
+                what.append(f"תאריך {_ddmmyy(m['meeting_date'])} ← {_ddmmyy(day)}")
+            if kind != m["kind"]:
+                what.append(f"סוג {m['kind']} ← {kind}")
+            _log_intake(site_id, "תיקון ידני של פרוטוקול", f"#{m['id']} {m['source_name'] or ''}: " + ", ".join(what), m["id"])
+            changes.append(f"#{m['id']}: " + ", ".join(what))
+        db().commit()
+        flash(("נשמרו " + str(len(changes)) + " שינויים: " + " · ".join(changes)) if changes else "לא היו שינויים לשמירה")
+        return redirect(url_for("protocol_dates", site_id=site_id, only=request.form.get("only") or None))
+    per_day = Counter(m["meeting_date"] for m in meetings if m["meeting_date"])
+    items = []
+    for m in meetings:
+        named = date_from_filename(m["source_name"])
+        flags = []
+        if named and named != m["meeting_date"]:
+            flags.append("שונה משם הקובץ")
+        if not m["meeting_date"]:
+            flags.append("אין תאריך")
+        elif per_day[m["meeting_date"]] > 1:
+            flags.append("עוד פרוטוקול באותו תאריך")
+        try:
+            wd = WEEKDAYS[(dt.date.fromisoformat(m["meeting_date"]).weekday() + 1) % 7]
+        except (TypeError, ValueError):
+            wd = ""
+        items.append({"m": m, "named": named, "flags": flags, "wd": wd})
+    only = request.args.get("only") == "1"
+    shown = [i for i in items if i["flags"]] if only else items
+    return page("עריכת תאריכים וסוגי פרוטוקולים", """
+<p class="subnav"><a href="{{ url_for('site_protocols', site_id=s['id']) }}">מאגר הפרוטוקולים</a><a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת ומחיקה</a></p>
+<p class="note">משנים תאריך או סוג בשורה, או מסמנים "לפי שם הקובץ", ולוחצים "שמירת השינויים". רק שורות שהשתנו נשמרות, וכל שינוי נרשם ביומן הקליטה. המשימות והסטטוסים שלהן לא משתנים.</p>
+<nav class="chips" aria-label="סינון"><a href="{{ url_for('protocol_dates', site_id=s['id']) }}"{% if not only %} class="on" aria-current="true"{% endif %}>הכול <b>{{ items|length }}</b></a><a href="{{ url_for('protocol_dates', site_id=s['id'], only=1) }}"{% if only %} class="on" aria-current="true"{% endif %}>רק לבדיקה <b>{{ items|selectattr('flags')|list|length }}</b></a></nav>
+<form method="post" id="pd">{% if only %}<input type="hidden" name="only" value="1">{% endif %}
+<div class="pdbar"><button class="primary">שמירת השינויים</button> <span class="note" id="pd-n"></span></div>
+<table class="cards pdt"><tr><th>#</th><th>שם הקובץ</th><th>תאריך בשם הקובץ</th><th>תאריך הפרוטוקול</th><th>סוג</th><th>שורות</th><th>בדיקה</th></tr>
+{% for i in shown %}{% set m = i.m %}<tr{% if i.flags %} class="pdflag"{% endif %}>
+<td data-label="#"><a href="{{ url_for('meeting_view', meeting_id=m['id']) }}" target="_blank">#{{ m['id'] }}</a>{% if m['status'] != 'published' %}<br><span class="note">טיוטה</span>{% endif %}</td>
+<td data-label="שם הקובץ"><bdi class="fname">{{ m['source_name'] or '' }}</bdi></td>
+<td data-label="תאריך בשם הקובץ">{% if i.named %}<b>{{ i.named|ddmmyy }}</b>{% if i.named != m['meeting_date'] %}<label class="usename"><input type="checkbox" name="use_name" value="{{ m['id'] }}"> לפי שם הקובץ</label>{% endif %}{% else %}<span class="note">אין תאריך בשם</span>{% endif %}</td>
+<td data-label="תאריך הפרוטוקול"><input type="date" name="date_{{ m['id'] }}" value="{{ m['meeting_date'] or '' }}" data-was="{{ m['meeting_date'] or '' }}" aria-label="תאריך פרוטוקול {{ m['id'] }}"> <span class="note">{{ i.wd }}</span>{% if m['confirmed'] %}<br><span class="note">✓ אושר ידנית</span>{% endif %}</td>
+<td data-label="סוג"><select name="kind_{{ m['id'] }}" data-was="{{ m['kind'] }}" aria-label="סוג פרוטוקול {{ m['id'] }}">{% for k in kinds %}<option{% if norm_kind(m['kind']) == k %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></td>
+<td data-label="שורות">{{ m['rows'] }}</td>
+<td data-label="בדיקה">{% for f in i.flags %}<span class="pill s-recheck">{{ f }}</span> {% else %}<span class="note">תקין</span>{% endfor %}</td></tr>
+{% else %}<tr><td colspan="7">אין פרוטוקולים לבדיקה</td></tr>{% endfor %}</table>
+<div class="pdbar"><button class="primary">שמירת השינויים</button></div></form>
+<script>
+(function(){
+  var f=document.getElementById('pd'), n=document.getElementById('pd-n');
+  function count(){
+    var c=0;
+    f.querySelectorAll('[data-was]').forEach(function(el){
+      var changed=el.value!==el.getAttribute('data-was'); el.closest('td').classList.toggle('pdchg',changed); if(changed)c++;});
+    f.querySelectorAll('input[name=use_name]').forEach(function(b){b.closest('td').classList.toggle('pdchg',b.checked); if(b.checked)c++;});
+    n.textContent=c?('שינויים שלא נשמרו: '+c):'';
+  }
+  f.addEventListener('input',count); f.addEventListener('change',count);
+})();
+</script>
+<style>.pdbar{display:flex;gap:12px;align-items:center;margin:10px 0}.pdt tr.pdflag{background:#FFF8E6}
+.pdt td.pdchg{background:#E8F5E9}.usename{display:flex;gap:6px;align-items:center;margin-top:4px;font-size:15px;color:#1A56B8;cursor:pointer}
+.pdt input[type=date]{min-height:40px}</style>
+""", s=s, items=items, shown=shown, only=only, kinds=PROTOCOL_KINDS, norm_kind=norm_kind)
+
+
 @app.route("/sites/<int:site_id>/split-repair/date/<int:meeting_id>", methods=["POST"])
 def split_repair_date(site_id, meeting_id):
     """Set the date of one protocol whose stored date disagrees with its file name, and mark the date as
@@ -2217,7 +2311,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks",
+    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -2513,7 +2607,8 @@ def log_task_status(task_id, status, handled_by=""):
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
 MANAGER_PAGES = {"site_warnings", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
-                 "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view"}
+                 "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
+                 "protocol_dates"}
 
 
 def _site_of_args(view_args):
