@@ -193,3 +193,34 @@ class TaskEditDateTests(AppTestCase):
         c.post(f"/tasks/{tid}/edit", data={"text": "משימה", "status": "פתוחה", "target_text": "מיידי",
                                             "target_day": "2027-03-15"})
         self.assertEqual(self.db_val("SELECT target_text FROM tasks WHERE id=?", (tid,)), "מיידי")
+
+
+class TopicCardTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            m1 = d.execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-08-04')").lastrowid
+            m2 = d.execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-08-11')").lastrowid
+            for no, topic, text, status, meets in [("A", "היתר שינויים", "הגשת היתר", "פתוחה", (m1, m2)),
+                                                   ("B", "היתר שינויים", "תשלום אגרה", "בוצע", (m1,)),
+                                                   ("C", "מפרטים", "מפרט מטבח", "פתוחה", (m2,))]:
+                t = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,?,?,?,?)",
+                              (no, topic, text, status)).lastrowid
+                for m in meets:
+                    d.execute("INSERT INTO task_occurrences(task_id, meeting_id, topic, text) VALUES (?,?,?,?)", (t, m, topic, text))
+            d.commit()
+
+    def test_cards_count_mentions_and_open_tasks(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        cards = html[html.index('id="topic-h"'):html.index('id="open-h"')]
+        self.assertIn('<span class="tname">היתר שינויים</span><b>3</b><small>אזכורים · 1 פתוחות</small>', cards)
+        self.assertIn('<span class="tname">מפרטים</span><b>1</b>', cards)
+        self.assertLess(cards.index("היתר שינויים"), cards.index("מפרטים"))  # most mentioned first
+
+    def test_a_card_filters_the_open_list(self):
+        html = self.login("sup@test").get("/sites/1?topic=מפרטים").get_data(as_text=True)
+        table = html[html.index('<table class="cards"><tr><th>פתיחה'):html.index('class="dash"')]
+        self.assertIn("מפרט מטבח", table)
+        self.assertNotIn("הגשת היתר", table)
+        self.assertIn("הצגת כל הנושאים", html)

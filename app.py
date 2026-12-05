@@ -21,6 +21,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import drive_storage
 import protocol_engine
 import task_hygiene
+import topic_model
 import search_engine
 import threads as thread_engine
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
@@ -443,6 +444,8 @@ def init_db():
                  "ALTER TABLE contacts ADD COLUMN last_site_id INTEGER",
                  "ALTER TABLE mail_review ADD COLUMN date_options TEXT",
                  "ALTER TABLE meetings ADD COLUMN date_confirmed INTEGER",
+                 # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
+                 "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
                  # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
@@ -2311,7 +2314,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols",
+    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -2608,7 +2611,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"site_warnings", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates"}
+                 "protocol_dates", "topic_model_view"}
 
 
 def _site_of_args(view_args):
@@ -4798,6 +4801,11 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 .chips a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--gray-line);border-radius:999px;background:#fff;color:#3D4550;text-decoration:none;font-size:14px}
 .chips a.on{background:var(--ink);border-color:var(--ink);color:#fff}.chips a b{margin-inline-start:6px}
+.topics{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin:0 0 14px}
+.topics a{display:flex;flex-direction:column;gap:2px;padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
+.topics a:hover{border-color:#9AA3AF}.topics a.on{border:2px solid var(--ink)}
+.topics .tname{font-weight:700;font-size:16px;overflow-wrap:anywhere}.topics b{font-size:26px;line-height:1.1;color:#2F3B4C}.topics small{color:var(--gray);font-size:13px}
+.topicon{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .pager{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:12px 0;color:var(--gray);font-size:14px}
 @media (max-width:640px){main{padding:12px 10px 32px}h1{font-size:22px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:15px;padding:6px;white-space:normal}input,select,textarea{max-width:100%}button,input[type=submit],select,input:not([type=checkbox]):not([type=radio]){min-height:44px}td a,li a,.subnav a,.note a{display:inline-block;min-height:44px;line-height:44px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}
 header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x:hidden}
@@ -4909,6 +4917,7 @@ SITE_HUB = [
     ]),
     ("מעקב ורצף לאורך פרוטוקולים", [
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
+        ("זיהוי נושאים", "topic_model_view", "הצעות: פירוק נושאים גדולים, נושא למשימות בלי נושא, משימות חדשות", None),
         ("חוטי נושא", "topic_threads_view", "כל ההיסטוריה של נושא אחד", None),
         ("בדיקת המשכיות", "continuity_view", "קבוצות משימות דומות לאורך הפרוטוקולים", None),
         ("בדיקת כללי משימות ואיחוד", "task_hygiene_view", "איחוד ידני ואוטומטי לפי הכללים", None),
@@ -5908,7 +5917,8 @@ def continuity_tune(site_id):
 """, s=s, rows=rows)
 
 
-SITE_PAGE_SIZE = 25  # open tasks shown at once on the site page
+SITE_PAGE_SIZE = 25
+TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
 WAITING_CARDS = [
     ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_warnings", "hot"),
@@ -6029,11 +6039,24 @@ def site_view(site_id):
     f = request.args.get("f", default_f)
     if f not in {k for k, _, _ in filters}:
         f = "all"
+    # Topics: spelling variants approved as one topic count together. A mention is one appearance of a
+    # task in a published protocol, so a topic that keeps coming back weighs more.
+    topic_of = site_topics(site_id, tasks)
+    seen_n = dict(db().execute(
+        "SELECT o.task_id, COUNT(*) FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+        "WHERE m.site_id=? AND m.status='published' GROUP BY o.task_id", (site_id,)).fetchall())
+    mentions, topic_open = Counter(), Counter(topic_of[t["id"]] for t in open_t)
+    for t in tasks:
+        mentions[topic_of[t["id"]]] += seen_n.get(t["id"], 1)
+    topic = (request.args.get("topic") or "").strip()
+    topic_cards = [{"name": n, "mentions": c, "open": topic_open.get(n, 0), "on": n == topic,
+                    "url": url_for("site_view", site_id=site_id, f=f, topic=n, sort=sort or None) + "#open-h"}
+                   for n, c in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))]
     keep = dict((k, ids) for k, _, ids in filters)[f]
-    shown_t = [t for t in open_t if keep is None or t["id"] in keep]
+    shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)]
     filter_links = [{"key": k, "label": lbl, "on": k == f,
                      "n": len(open_t) if ids is None else sum(1 for t in open_t if t["id"] in ids),
-                     "url": url_for("site_view", site_id=site_id, f=k, sort=sort or None)} for k, lbl, ids in filters]
+                     "url": url_for("site_view", site_id=site_id, f=k, topic=topic or None, sort=sort or None)} for k, lbl, ids in filters]
     per_page = SITE_PAGE_SIZE
     pages = max(1, -(-len(shown_t) // per_page))
     page_no = min(max(request.args.get("page", 1, type=int), 1), pages)
@@ -6060,6 +6083,11 @@ def site_view(site_id):
 <section aria-labelledby="wait-h"><h2 id="wait-h">מחכה לטיפולך</h2>
 {% if waiting %}<div class="waiting">{% for w in waiting %}<a href="{{ w.url }}"><b class="{{ w.tone }}">{{ w.n }}</b><span>{{ w.label }}</span><small>{{ w.hint }}</small></a>{% endfor %}</div>
 {% else %}<p class="note">אין כרגע דבר שמחכה לטיפולך.</p>{% endif %}</section>
+{% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים <span class="note">לפי אזכורים בפרוטוקולים</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
+{% macro tcard(c) %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}><span class="tname">{{ c.name }}</span><b>{{ c.mentions }}</b><small>אזכורים · {{ c.open }} פתוחות</small></a>{% endmacro %}
+<div class="topics">{% for c in topic_cards[:topic_more] %}{{ tcard(c) }}{% endfor %}</div>
+{% if topic_cards|length > topic_more %}<details class="more"><summary>כל הנושאים ({{ topic_cards|length }})</summary><div class="topics">{% for c in topic_cards[topic_more:] %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
+</section>{% endif %}
 <div class="panel prog">
 {% if months_strip %}<div class="pcol"><div class="plabel"><b>חודש ביצוע נוכחי: {{ month_txt }}</b></div><div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div></div>{% endif %}
 <a class="pcol" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><div class="plabel"><b>הושלמו <span data-live="closed">{{ kp.closed }}</span></b> <span>מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</span></div><div class="pbar"><span style="width:{{ pct }}%"></span></div></a>
@@ -6096,6 +6124,7 @@ def site_view(site_id):
 <option value="target" {% if sort == 'target' %}selected{% endif %}>יעד</option>
 <option value="status" {% if sort == 'status' %}selected{% endif %}>סטטוס</option>
 </select> <button>מיין</button></form></div>
+{% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
 <div class="legend"><span><span class="led" style="background:#C62828"></span>באיחור או מיידי</span><span><span class="led" style="background:#F9A825"></span>יעד קרוב</span></div>
 {% if can_manage %}<form id="subitems-form" method="post" action="{{ url_for('task_subitems_link', site_id=s['id']) }}" style="margin:8px 0">
@@ -6199,7 +6228,9 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
         can_manage=can_manage, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
-        page_url=lambda n: url_for("site_view", site_id=site_id, f=f, sort=sort or None, page=n))
+        topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN,
+        clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
+        page_url=lambda n: url_for("site_view", site_id=site_id, f=f, topic=topic or None, sort=sort or None, page=n))
 
 
 PROTOCOL_STEPS = ["העלאת מסמך", "פענוח תוכן", "השוואה להיסטוריה", "בקרת קליטה", "אישור הפיקוח", "עדכון כלל המשתמשים"]
@@ -6703,6 +6734,159 @@ def apply_word_pairs(site_id, records):
     for r in records:
         r["text"] = " ".join(words.get(w, w) for w in (r["text"] or "").split())
     return records
+
+
+def site_topics(site_id, tasks):
+    """task id -> the topic it is counted under: the supervisor's topic if one was set, else the protocol's,
+    read through the approved topic pairs."""
+    reads = [{"id": t["id"], "topic": (t["topic_set"] if "topic_set" in t.keys() and t["topic_set"] else t["topic"]) or "",
+              "text": t["text"] or ""} for t in tasks]
+    apply_topic_pairs(site_id, reads)
+    return {r["id"]: _topic_label(r) for r in reads}
+
+
+TOPIC_MODEL_RECENT = 4  # "keeps coming back" = mentioned in at least 2 of the latest 4 protocols
+
+
+@app.route("/sites/<int:site_id>/topic-model", methods=["GET", "POST"])
+def topic_model_view(site_id):
+    """Topic detection over every protocol of the site: proposals only, each approved by the supervisor.
+    A topic set here is kept beside the protocol's own topic, which still identifies the task in later protocols."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    if not is_task_manager(me, site_id):
+        abort(403)
+    if request.method == "POST":
+        action = request.form.get("action")
+        who = _contact_label(me)
+        if action == "set_topic":
+            topic = (request.form.get("topic") or "").strip()
+            ids = [int(x) for x in request.form.getlist("task") if x.isdigit()]
+            done = 0
+            for tid in ids:
+                done += db().execute("UPDATE tasks SET topic_set=? WHERE id=? AND site_id=?", (topic or None, tid, site_id)).rowcount
+            _log_intake(site_id, "סידור נושאים", f"{done} משימות שויכו לנושא {topic}, על ידי {who}")
+            flash(f"{done} משימות שויכו לנושא \"{topic}\"")
+        elif action == "set_each":
+            done = 0
+            for raw in request.form.getlist("task"):
+                if not raw.isdigit():
+                    continue
+                topic = (request.form.get(f"topic_{raw}") or "").strip()
+                if topic:
+                    done += db().execute("UPDATE tasks SET topic_set=? WHERE id=? AND site_id=?", (topic, int(raw), site_id)).rowcount
+            _log_intake(site_id, "סידור נושאים", f"נושא נקבע ל-{done} משימות ללא נושא, על ידי {who}")
+            flash(f"נקבע נושא ל-{done} משימות")
+        elif action == "pair":
+            variant, canonical = (request.form.get("variant") or "").strip(), (request.form.get("canonical") or "").strip()
+            if not variant or not canonical or variant == canonical:
+                abort(400)
+            now = dt.datetime.now().isoformat(timespec="minutes")
+            db().execute("""INSERT INTO equivalences(site_id, kind, variant, canonical, status, created_at, decided_by, decided_at)
+                            VALUES (?,'topic',?,?,'מאושר',?,?,?)
+                            ON CONFLICT(site_id, kind, variant) DO UPDATE SET canonical=excluded.canonical,
+                            status='מאושר', decided_by=excluded.decided_by, decided_at=excluded.decided_at""",
+                         (site_id, variant, canonical, now, who, now))
+            _log_intake(site_id, "צימוד", f"נוסף ואושר (נושא): {variant} ← {canonical}, על ידי {who}")
+            flash(f"\"{variant}\" ייספר מעכשיו כ-\"{canonical}\"")
+        elif action == "not_pair":
+            variant, canonical = (request.form.get("variant") or "").strip(), (request.form.get("canonical") or "").strip()
+            now = dt.datetime.now().isoformat(timespec="minutes")
+            db().execute("""INSERT INTO equivalences(site_id, kind, variant, canonical, status, created_at, decided_by, decided_at)
+                            VALUES (?,'topic',?,?,'נדחה',?,?,?) ON CONFLICT(site_id, kind, variant) DO NOTHING""",
+                         (site_id, variant, canonical, now, who, now))
+            flash("ההצעה הוסרה")
+        elif action == "new_task":
+            topic, text = (request.form.get("topic") or "").strip(), (request.form.get("text") or "").strip()
+            if not text:
+                abort(400)
+            today = dt.date.today().isoformat()
+            public, n = f"{today}#ה", 2
+            while db().execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (site_id, public)).fetchone():
+                public, n = f"{today}#ה{n}", n + 1
+            tid = db().execute(
+                "INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, follow_up_date) VALUES (?,?,?,?,'פתוחה',?,?)",
+                (site_id, public, topic, text, today, (dt.date.today() + dt.timedelta(days=30)).isoformat())).lastrowid
+            log_task_status(tid, "פתוחה", f"נפתחה מהצעת זיהוי הנושאים, על ידי {who}")
+            _log_intake(site_id, "משימה חדשה מהצעה", f"{topic}: {text[:80]}, על ידי {who}")
+            flash(f"נפתחה משימה חדשה בנושא \"{topic}\"")
+        else:
+            abort(400)
+        db().commit()
+        return redirect(url_for("topic_model_view", site_id=site_id) + "#" + (request.form.get("back") or ""))
+    rows = db().execute("SELECT * FROM tasks WHERE site_id=? AND status != 'בוטלה'", (site_id,)).fetchall()
+    topic_of = site_topics(site_id, rows)
+    open_names = set(task_status_names("open"))
+    tasks = [{"id": t["id"], "topic": "" if topic_of[t["id"]] == topic_model.NO_TOPIC else topic_of[t["id"]],
+              "text": t["text"] or "", "open": t["status"] in open_names} for t in rows]
+    by_id = {t["id"]: t for t in rows}
+    model = topic_model.Model(tasks)
+    known = [(r["variant"], r["canonical"]) for r in db().execute(
+        "SELECT variant, canonical FROM equivalences WHERE site_id IN (?,?) AND kind='topic'", (GENERAL_SITE_ID, site_id))]
+    recent = [r[0] for r in db().execute(
+        "SELECT id FROM meetings WHERE site_id=? AND status='published' ORDER BY meeting_date DESC, id DESC LIMIT ?",
+        (site_id, TOPIC_MODEL_RECENT))]
+    occ = []
+    pairs = topic_pair_map(site_id)
+    for r in db().execute(
+            "SELECT o.meeting_id, o.task_id, o.topic, o.text FROM task_occurrences o WHERE o.meeting_id IN (%s)"
+            % ",".join("?" * len(recent) or "0"), recent).fetchall() if recent else []:
+        name = topic_of.get(r["task_id"]) or pairs.get(task_hygiene.normalize_topic(r["topic"]), r["topic"])
+        occ.append((r["meeting_id"], name, r["text"]))
+    open_by_topic = Counter(topic_of[t["id"]] for t in rows if t["status"] in open_names)
+    splits = model.split_proposals()
+    untopiced = model.untopiced_proposals()
+    spelling = model.spelling_proposals(known)
+    new_tasks = topic_model.new_task_proposals(occ, open_by_topic, recent)
+    all_topics = sorted(model.topic_words)
+    return page("זיהוי נושאים", """
+<p class="note">ההצעות מחושבות מכל הפרוטוקולים של האתר, לפי מילים וצירופים שחוזרים בנוסח המשימות. שום דבר לא משתנה בלי אישור שלך.
+נושא שנקבע כאן נשמר ליד הנושא שבפרוטוקול: הוא קובע את כרטיסי הנושאים והסינון, והנושא המקורי ממשיך לזהות את המשימה בפרוטוקולים הבאים.</p>
+<nav class="waiting tmnav">
+<a href="#split"><b class="warm">{{ splits|length }}</b><span>נושאים גדולים לפירוק</span></a>
+<a href="#none"><b class="warm">{{ untopiced|length }}</b><span>משימות בלי נושא עם הצעה</span></a>
+<a href="#spell"><b class="warm">{{ spelling|length }}</b><span>נושאים שנכתבו אחרת</span></a>
+<a href="#new"><b class="warm">{{ new_tasks|length }}</b><span>הצעות למשימות חדשות</span></a></nav>
+
+<h2 id="split">פירוק נושאים גדולים</h2>
+{% for g in splits %}<div class="panel"><h3 style="margin-top:0">{{ g.topic }} <span class="note">{{ g.size }} משימות</span></h3>
+{% for sub in g.subs %}<details class="more"><summary>{{ sub.label }} · {{ sub.ids|length }} משימות{% if sub.existing %} <span class="pill s-done">נושא קיים</span>{% else %} <span class="note">לפי הצירוף "{{ sub.phrase }}"</span>{% endif %}</summary>
+<form method="post"><input type="hidden" name="action" value="set_topic"><input type="hidden" name="back" value="split">
+{% for tid in sub.ids %}<label class="tmrow"><input type="checkbox" name="task" value="{{ tid }}" checked> <span>{{ by_id[tid]['public_no']|pubno }} · {{ by_id[tid]['text'] }}</span></label>{% endfor %}
+<p class="tmact"><label>שם הנושא <input name="topic" value="{{ sub.label }}" list="tm-topics" required></label> <button class="primary">העברת המסומנות לנושא</button></p></form></details>{% endfor %}
+</div>{% else %}<p class="note">אין נושא גדול שאפשר לפרק.</p>{% endfor %}
+
+<h2 id="none">משימות בלי נושא</h2>
+{% if untopiced %}<form method="post"><input type="hidden" name="action" value="set_each"><input type="hidden" name="back" value="none">
+<table class="cards"><tr><th>אישור</th><th>משימה</th><th>נושא מוצע</th><th>למה</th></tr>
+{% for u in untopiced %}<tr><td data-label="אישור"><input type="checkbox" name="task" value="{{ u.id }}"{% if u.strong %} checked{% endif %} aria-label="אישור"></td>
+<td data-label="משימה">{{ by_id[u.id]['public_no']|pubno }} · {{ by_id[u.id]['text'] }}</td>
+<td data-label="נושא מוצע"><input name="topic_{{ u.id }}" value="{{ u.topic }}" list="tm-topics" aria-label="נושא">{% if u.alt %}<br><span class="note">או: {{ u.alt }}</span>{% endif %}</td>
+<td data-label="למה"><span class="note">{{ u.why|join(', ') }}</span></td></tr>{% endfor %}</table>
+<p><button class="primary">שמירת הנושאים למסומנות</button></p></form>
+{% else %}<p class="note">אין משימות בלי נושא שיש להן הצעה.</p>{% endif %}
+
+<h2 id="spell">אותו נושא בכתיב אחר</h2>
+{% for p in spelling %}<div class="tmpair"><span><b>{{ p.canonical }}</b> ({{ p.n_canonical }} משימות) · <b>{{ p.variant }}</b> ({{ p.n_variant }} משימות)</span>
+<span class="tmbtns"><form method="post"><input type="hidden" name="back" value="spell"><input type="hidden" name="action" value="pair"><input type="hidden" name="variant" value="{{ p.variant }}"><input type="hidden" name="canonical" value="{{ p.canonical }}"><button class="primary">לחבר בשם "{{ p.canonical }}"</button></form>
+<form method="post"><input type="hidden" name="back" value="spell"><input type="hidden" name="action" value="pair"><input type="hidden" name="variant" value="{{ p.canonical }}"><input type="hidden" name="canonical" value="{{ p.variant }}"><button class="secondary">לחבר בשם "{{ p.variant }}"</button></form>
+<form method="post"><input type="hidden" name="back" value="spell"><input type="hidden" name="action" value="not_pair"><input type="hidden" name="variant" value="{{ p.variant }}"><input type="hidden" name="canonical" value="{{ p.canonical }}"><button class="secondary">לא אותו נושא</button></form></span></div>
+{% else %}<p class="note">לא נמצאו נושאים שנכתבו אחרת.</p>{% endfor %}
+<p class="note">החיבור נשמר ב<a href="{{ url_for('site_equivalences', site_id=s['id']) }}">צימודי מילים ונושאים</a>, ושם אפשר להפריד בחזרה.</p>
+
+<h2 id="new">הצעות למשימות חדשות</h2>
+<p class="note">נושאים שהוזכרו בלפחות 2 מ-{{ recent_n }} הפרוטוקולים האחרונים, ואין בהם אף משימה פתוחה.</p>
+{% for p in new_tasks %}<form method="post" class="panel"><input type="hidden" name="action" value="new_task"><input type="hidden" name="back" value="new">
+<p style="margin-top:0"><b>{{ p.topic }}</b> <span class="note">הוזכר ב-{{ p.mentions }} פרוטוקולים אחרונים</span></p>
+<input type="hidden" name="topic" value="{{ p.topic }}"><textarea name="text" rows="2" aria-label="נוסח המשימה">{{ p.text }}</textarea>
+<p class="tmact"><button class="primary">פתיחת משימה</button></p></form>
+{% else %}<p class="note">אין כרגע הצעות למשימות חדשות.</p>{% endfor %}
+<datalist id="tm-topics">{% for t in all_topics %}<option value="{{ t }}">{% endfor %}</datalist>
+<style>.tmnav{margin-top:10px}.tmrow{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--gray-light)}
+.tmact{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.tmact label{display:flex;flex-direction:column;gap:4px}
+.tmpair{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:8px 0}.tmpair form{margin:0}.tmbtns{display:flex;flex-wrap:wrap;gap:6px}</style>
+""", s=s, splits=splits, untopiced=untopiced, spelling=spelling, new_tasks=new_tasks, by_id=by_id,
+        all_topics=all_topics, recent_n=len(recent))
 
 
 @app.route("/sites/<int:site_id>/threads")
