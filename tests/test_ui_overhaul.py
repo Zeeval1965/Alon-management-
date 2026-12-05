@@ -224,3 +224,15 @@ class TopicCardTests(AppTestCase):
         self.assertIn("מפרט מטבח", table)
         self.assertNotIn("הגשת היתר", table)
         self.assertIn("הצגת כל הנושאים", html)
+
+
+class LatestProtocolLinkTests(AppTestCase):
+    def test_link_to_the_latest_protocol_under_waiting(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-11-02')")
+            mid = A.db().execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-11-16')").lastrowid
+            A.db().commit()
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        at = html.index('class="lastprot"')
+        self.assertLess(html.index('id="wait-h"'), at)
+        self.assertIn(f'href="/meetings/{mid}/view"><span>פרוטוקול אחרון</span> <b>16.11.2026</b>', html[at:at + 300])

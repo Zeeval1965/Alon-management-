@@ -4805,6 +4805,8 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 .chips a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--gray-line);border-radius:999px;background:#fff;color:#3D4550;text-decoration:none;font-size:14px}
 .chips a.on{background:var(--ink);border-color:var(--ink);color:#fff}.chips a b{margin-inline-start:6px}
+.lastprot{margin:0 0 12px}.lastprot a{display:inline-flex;align-items:baseline;gap:6px;flex-wrap:wrap;padding:10px 16px;min-height:44px;background:#fff;border:1px solid var(--line);border-radius:999px;color:var(--ink);text-decoration:none;font-size:16px}
+.lastprot a:hover{border-color:#9AA3AF}.lastprot b{color:#1A56B8}.lastprot small{color:var(--gray)}
 .topics{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin:0 0 14px}
 .topics a{display:flex;flex-direction:column;gap:2px;padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
 .topics a:hover{border-color:#9AA3AF}.topics a.on{border:2px solid var(--ink)}
@@ -6085,6 +6087,7 @@ def site_view(site_id):
     return page(s["name"], """
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 <section aria-labelledby="wait-h"><h2 id="wait-h">מחכה לטיפולך</h2>
+{% if latest and can_see_protocol %}<p class="lastprot"><a href="{{ url_for('meeting_view', meeting_id=latest['id']) }}"><span>פרוטוקול אחרון</span> <b>{{ latest_date }}</b>{% if latest_tasks %} <small>· {{ latest_tasks|length }} משימות</small>{% endif %}</a></p>{% endif %}
 {% if waiting %}<div class="waiting">{% for w in waiting %}<a href="{{ w.url }}"><b class="{{ w.tone }}">{{ w.n }}</b><span>{{ w.label }}</span><small>{{ w.hint }}</small></a>{% endfor %}</div>
 {% else %}<p class="note">אין כרגע דבר שמחכה לטיפולך.</p>{% endif %}</section>
 {% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים <span class="note">לפי אזכורים בפרוטוקולים</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
@@ -6232,6 +6235,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
         can_manage=can_manage, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
+        can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         page_url=lambda n: url_for("site_view", site_id=site_id, f=f, topic=topic or None, sort=sort or None, page=n))
