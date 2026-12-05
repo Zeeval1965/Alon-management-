@@ -250,7 +250,7 @@ class AllRecordsOrderingAndMetricsTests(AppTestCase):
         self.assertIn(">3</b>", html)
         self.assertIn("אזכורים של המילה", html)
         self.assertIn(">1</b>", html)
-        self.assertIn("מתוך 3 משימות הושלמו", html)
+        self.assertIn("מתוך 2 משימות הושלמו", html)  # "לידיעה" is not counted, as on the site page
         self.assertIn("משימות פתוחות", html)
         self.assertIn("#2E7D32", html)
         self.assertIn("#F9A825", html)

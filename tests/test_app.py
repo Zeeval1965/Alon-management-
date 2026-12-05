@@ -1329,7 +1329,7 @@ class SideMenuTests(AppTestCase):
 
     def test_menu_shows_only_screens_the_role_may_open(self):
         html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
-        side = html[html.index('<aside class="side">'):html.index("</aside>")]
+        side = html[html.index('class="side"'):html.index("</nav>", html.index('class="side"'))]
         self.assertIn("לוח בקרה", side)
         self.assertNotIn("העלאת פרוטוקול", side)
         self.assertNotIn("ניהול כללי", side)
