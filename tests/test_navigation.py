@@ -104,8 +104,13 @@ class AdminMenuTests(AppTestCase):
         self.assertIn("הלל הזקן 14 · מפקח · ניהול", html)
         self.assertIn("אתר שני · יועצים", html)
         self.assertEqual(c.get(f"/switch-site?to={other}").headers["Location"], f"/sites/{other}")
-        again = self.login("sup@test").post("/login", data={"email": "sup@test", "password": "pw"})
-        self.assertEqual(again.headers["Location"], f"/sites/{other}")
+        # more than one site: sign-in opens the site picker, which marks the site last worked on
+        again = self.login("sup@test")
+        r = again.post("/login", data={"email": "sup@test", "password": "pw"})
+        self.assertEqual(r.headers["Location"], "/choose-site")
+        pick = again.get("/choose-site").get_data(as_text=True)
+        self.assertIn("אתר שני", pick)
+        self.assertIn("האתר האחרון שבו עבדת", pick)
         self.assertEqual(self.login("owner@test").get(f"/switch-site?to={other}").status_code, 403)
         self.assertNotIn("החלפת אתר", self.login("owner@test").get("/sites/1").get_data(as_text=True))
 
