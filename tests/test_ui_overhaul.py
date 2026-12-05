@@ -226,6 +226,18 @@ class TopicCardTests(AppTestCase):
         self.assertIn("הצגת כל הנושאים", html)
 
 
+class SiteSummaryColumnTests(AppTestCase):
+    def test_general_figures_sit_in_the_small_side_column(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        top = html[html.index('class="sitetop"'):]
+        aside = top[top.index('<aside class="sitestats"'):top.index("</aside>")]
+        self.assertIn("מחכה לטיפולך", aside)
+        self.assertIn("נתונים כלליים", aside)
+        self.assertIn('data-live="open"', aside)
+        self.assertIn('data-live="closed"', aside)
+        self.assertNotIn('class="panel prog"', html)
+
+
 class LatestProtocolLinkTests(AppTestCase):
     def test_link_to_the_latest_protocol_under_waiting(self):
         with A.app.app_context():
