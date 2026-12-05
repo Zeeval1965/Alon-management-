@@ -798,8 +798,8 @@ class InformationOnlyTests(AppTestCase):
 
     def test_information_only_task_sits_under_information_heading_not_open(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        open_at = html.index("<h3>משימות פתוחות")  # the open-tasks table
-        info_at = html.index("<h3>לידיעה</h3>")  # the information table, after the open list
+        open_at = html.index('id="open-h">משימות פתוחות')  # the open-tasks list
+        info_at = html.index("<summary>לידיעה (")  # the information list, collapsed after the open list
         text_at = html.index("לידיעה בלבד", info_at)  # first mention after the heading (the all-records list above also shows it)
         self.assertGreater(text_at, info_at)  # shown under the information heading
         self.assertLess(open_at, info_at)  # which sits after the open list, so it is not in it
@@ -1329,7 +1329,7 @@ class SideMenuTests(AppTestCase):
 
     def test_menu_shows_only_screens_the_role_may_open(self):
         html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
-        side = html[html.index('<aside class="side">'):html.index("</aside>")]
+        side = html[html.index('class="side"'):html.index("</nav>", html.index('class="side"'))]
         self.assertIn("לוח בקרה", side)
         self.assertNotIn("העלאת פרוטוקול", side)
         self.assertNotIn("ניהול כללי", side)
