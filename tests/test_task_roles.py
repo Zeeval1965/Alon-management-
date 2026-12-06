@@ -52,6 +52,20 @@ class TaskRoleTests(AppTestCase):
         self.assertIsNone(row[0])
         self.assertEqual(row[1], 1)
 
+    def test_release_from_the_site_page_stays_in_place(self):
+        head = self._task()
+        sub = self._task(parent=head, code="RT3")
+        sup = self.login("sup@test")
+        html = sup.get("/sites/1").get_data(as_text=True)
+        form = html[html.index(f'action="/tasks/{sub}/release"'):][:120]
+        self.assertIn("data-ajax", form)
+        r = sup.post(f"/tasks/{sub}/release", data={"next": "/sites/1"},
+                     headers={"X-Requested-With": "fetch", "Accept": "application/json"})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.get_json()["released"])
+        with A.app.app_context():
+            self.assertIsNone(A.db().execute("SELECT parent_task_id FROM tasks WHERE id=?", (sub,)).fetchone()[0])
+
     def test_roles_without_edit_permission_are_refused_on_every_change(self):
         tid = self._task()
         c = self.login("owner@test")
