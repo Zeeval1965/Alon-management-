@@ -2347,6 +2347,36 @@ def is_manager(contact):
                         (contact["id"],)).fetchone() is not None
 
 
+# A sign-in lasts while it is used: after SESSION_IDLE_HOURS without a request, or SESSION_MAX_HOURS after
+# signing in, the server ends it, even if the browser kept its cookie (a browser that restores its tabs).
+SESSION_IDLE_HOURS = float(os.environ.get("SESSION_IDLE_HOURS", "8"))
+SESSION_MAX_HOURS = float(os.environ.get("SESSION_MAX_HOURS", "24"))
+
+
+def start_session(contact_id):
+    """A fresh sign-in: nothing of the previous one is kept (no last site), so it starts from the site choice."""
+    session.clear()
+    now = dt.datetime.now().timestamp()
+    session["cid"] = contact_id
+    session["since"] = session["seen"] = now
+
+
+def _session_expired():
+    """True when the signed-in session has run out. Marks the session as used (at most once a minute)."""
+    if "cid" not in session:
+        return False
+    now = dt.datetime.now().timestamp()
+    since, seen = session.get("since"), session.get("seen")
+    if since is None:  # signed in before this rule: counted from now
+        session["since"] = session["seen"] = now
+        return False
+    if now - since > SESSION_MAX_HOURS * 3600 or (seen and now - seen > SESSION_IDLE_HOURS * 3600):
+        return True
+    if not seen or now - seen > 60:
+        session["seen"] = now
+    return False
+
+
 def current_contact():
     if "cid" not in session:
         return None
@@ -2667,6 +2697,10 @@ def access_decision(me, endpoint, view_args, method):
 
 @app.before_request
 def require_access():
+    if _session_expired():
+        session.clear()
+        if request.endpoint not in PUBLIC_ENDPOINTS and request.endpoint is not None:
+            return redirect(url_for("login", expired=1))
     me = current_contact()
     if request.endpoint == "sites" and me is not None and not me["is_admin"]:
         # the list of all sites is the administrator's; anyone else goes home to their own site
@@ -2820,7 +2854,7 @@ def login():
         pw = request.form.get("password") or ""
         row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
-            session["cid"] = row["id"]
+            start_session(row["id"])
             mine = my_sites(row)
             # one site: straight in; more than one: the person picks the site to open
             if len(mine) == 1:
@@ -2828,10 +2862,10 @@ def login():
             return redirect(url_for("choose_site"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
-        PAGE_CSS + """<h1>כניסה</h1><p style="color:#C62828">{{ error }}</p>
+        PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}<p style="color:#C62828">{{ error }}</p>
 <form method="post"><input name="email" placeholder="דוא״ל" required>
 <input name="password" type="password" placeholder="סיסמה" required>
-<button>כניסה</button></form>""", error=error)
+<button>כניסה</button></form>""", error=error, expired=request.args.get("expired") == "1")
 
 
 @app.route("/choose-site")
@@ -2871,7 +2905,7 @@ def switch_site():
 
 @app.route("/logout")
 def logout():
-    session.pop("cid", None)
+    session.clear()  # the next sign-in starts from the site choice, with no site of this one
     return redirect(url_for("login"))
 
 
@@ -5059,9 +5093,9 @@ def _side_menu():
         home_url = url_for("site_view", site_id=site_id)
     else:
         # a page of no site (the admin pages): back to the site last opened, not to the first site
-        last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id") or me["last_site_id"],)).fetchone()
-        # no site opened yet: the list of sites (or, for anyone but the admin, their own site), never the first site
-        home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("sites")
+        last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
+        # no site opened since signing in: the site choice, never the first site or the one of an earlier sign-in
+        home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("choose_site")
     groups = []
     for it in side:
         if not groups or groups[-1]["name"] != it["group"]:
@@ -7354,7 +7388,7 @@ def _admin_site_pick(allow_all=True, follow_last=True):
         return sites, int(pick)
     if not follow_last:
         return sites, None
-    last = session.get("last_site_id") or current_contact()["last_site_id"]
+    last = session.get("last_site_id")  # this sign-in only
     return sites, (last if last in known else None)
 
 
@@ -7591,7 +7625,7 @@ def guest_enter(token):
     row = db().execute("SELECT * FROM contacts WHERE is_guest=1 AND guest_token_hash=?", (h,)).fetchone()
     if row is None or not row["expires_at"] or row["expires_at"] < dt.datetime.now().isoformat(timespec="minutes"):
         return page("הקישור פג תוקף", "<p>הקישור אינו פעיל יותר. בקשו מהמנהל קישור חדש.</p>"), 410
-    session["cid"] = row["id"]
+    start_session(row["id"])
     m = db().execute("SELECT site_id FROM memberships WHERE contact_id=? LIMIT 1", (row["id"],)).fetchone()
     return redirect(url_for("site_view", site_id=m["site_id"]) if m else url_for("sites"))
 
