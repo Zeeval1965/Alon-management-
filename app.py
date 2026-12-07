@@ -5050,10 +5050,9 @@ def _side_menu():
         home_url = url_for("site_view", site_id=site_id)
     else:
         # a page of no site (the admin pages): back to the site last opened, not to the first site
-        last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id") or me["last_site_id"],)).fetchone() \
-            or db().execute("SELECT id FROM sites ORDER BY id LIMIT 1").fetchone()
-        if last is not None:
-            home_url = url_for("site_view", site_id=last["id"])
+        last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id") or me["last_site_id"],)).fetchone()
+        # no site opened yet: the list of sites (or, for anyone but the admin, their own site), never the first site
+        home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("sites")
     groups = []
     for it in side:
         if not groups or groups[-1]["name"] != it["group"]:
