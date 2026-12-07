@@ -1256,44 +1256,76 @@ def membership_freq(membership_id):
     return ("", 204)
 
 
-ADMIN_QUEUE_PAGE = """<p>שורות שהמערכת לא זיהתה בוודאות. לא נשמרו כמשימות עד לטיפול.</p>
-{% if items %}<form id="qbulk" method="post" action="{{ url_for('admin_queue_bulk') }}" onsubmit="return confirm('לסגור את השורות שסומנו בלי ליצור מהן משימות?')">
-<input type="hidden" name="site" value="{{ site_id or 'all' }}">
-<div class="qbulkbar"><label><input type="checkbox" onclick="var on=this.checked;document.querySelectorAll('input[name=qid]').forEach(function(b){b.checked=on})"> סימון הכל ({{ items|length }})</label>
-{% if found_count %}<button type="button" class="secondary" onclick="document.querySelectorAll('input[name=qid][data-sure]').forEach(function(b){b.checked=true})">סימון {{ found_count }} השורות שכבר קיימות כמשימה</button>{% endif %}
-<button class="secondary">סגירת המסומנות בלי יצירה</button>
-</div><p class="note">שורות ישנות שכבר נקלטו כמשימות בפרוטוקולים מאוחרים יותר אפשר לסמן ולסגור כך יחד.</p></form>
-<style>.qbulkbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 4px}.qbulkbar label{display:flex;align-items:center;gap:6px;min-height:44px}
-@media (max-width:640px){.qbulkbar button{flex:1 1 100%;min-height:48px}}</style>{% endif %}
-<style>
-.qtable .qsite{font-weight:bold;color:#C62828}
-.qtable .qtext{font-size:16px;line-height:1.5}
-.qtable .qact{display:flex;flex-wrap:wrap;gap:6px}
-@media (max-width:640px){
- .qtable tr.open{position:relative;padding:12px 12px 12px 12px}
- .qtable td.qpick{float:left;margin:0 0 4px 8px}.qtable td.qpick::before{display:none}
- .qtable td.qpick label{display:flex;align-items:center;gap:6px;min-height:44px;color:var(--gray);font-size:14px}
- .qtable td.qpick input{width:26px;height:26px}
- .qtable td.qmeta{color:var(--gray);font-size:14px!important}.qtable td.qmeta::before{display:none}
- .qtable td.qtext{font-size:17px!important;margin:6px 0}.qtable td.qtext::before{display:none}
- .qtable td.qbig{display:none!important}
- .qtable .qact button{flex:1 1 100%;min-height:48px}
-}
-@media (min-width:641px){.qtable .qmeta-m{display:none}}
-</style>
-<table class="cards qtable"><tr><th><span class="note">סימון</span></th><th>אתר</th><th>מזהה</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
-{% for q in items %}<tr class="open"><td class="qpick"><label><input type="checkbox" name="qid" value="{{ q['id'] }}" form="qbulk"{% if q['found'] and q['found']['sure'] %} data-sure="1"{% endif %} aria-label="סימון שורה {{ q['id'] }}"><span class="qmeta-m">סימון</span></label></td>
-<td class="qmeta"><span class="qmeta-m">#{{ q['id'] }} · </span><span class="qsite">{{ q['site'] or 'ללא אתר' }}</span><span class="qmeta-m"> · {{ q['reason'] }}{% if q['num'] %} · סעיף {{ q['num'] }}{% endif %}{% if q['topic'] %} · נושא: {{ q['topic'] }}{% endif %}</span></td>
-<td class="qbig" data-label="מזהה">{{ q['id'] }}</td><td class="qbig" data-label="סיבה">{{ q['reason'] }}</td><td class="qbig" data-label="מספר">{{ q['num'] }}</td>
-<td class="qbig" data-label="נושא">{{ q['topic'] }}</td><td class="qtext" data-label="משימה">{{ q['task'] }}
-{% set f = q['found'] %}{% if f %}<div class="note" style="margin-top:6px;color:{{ '#1D6B33' if f['sure'] else '#8A4B00' }}">{{ 'כבר קיימת כמשימה' if f['sure'] else 'דומה למשימה' }}
-<a href="{{ url_for('site_search', site_id=q['site_id'], kind='משימות', q=f['public_no']) }}">{{ f['public_no']|pubno }}</a> ({{ f['status'] }}{% if f['day'] %} · בפרוטוקול {{ f['day'] }}{% endif %}) · {{ f['share'] }}% מהמילים
-{% if not f['sure'] %}<br>{{ f['text']|truncate(140) }}{% endif %}</div>{% endif %}
-{% if q['words'] and q['site_id'] %}<div class="note"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></div>{% endif %}</td><td data-label="יעד">{{ q['target'] }}</td>
-<td data-label="פעולה"><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}" class="qact">
-<button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop" class="secondary">סגור בלי יצירה</button>
-</form></td></tr>{% else %}<tr><td colspan="9">{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים{% endif %}</td></tr>{% endfor %}
-</table>"""
+QUEUE_CSS = """<style>
+.qwrap{max-width:780px}
+.qgrp{background:#fff;border:1px solid var(--line);border-radius:12px;margin:0 0 14px;overflow:hidden}
+.qgrp>header{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px}
+.qgrp>header b{font-size:26px}
+.qpill{display:inline-block;padding:3px 12px;border-radius:14px;font-size:15px;font-weight:700}
+.qg{background:#DFF5E3;color:#1D6B33}.qo{background:#FFF1D6;color:#8A4B00}.qn{background:#ECEEF1;color:#4A5260}
+.qacts{display:flex;flex-wrap:wrap;gap:8px;padding:0 14px 12px}
+.qacts>*{flex:1 1 220px}.qacts button,.qacts a.qbtn{width:100%;min-height:48px;font-size:16px}
+a.qbtn{display:flex;align-items:center;justify-content:center;border-radius:6px;text-decoration:none;font-weight:600}
+.qbtn.dark{background:var(--btn);color:#fff}.qbtn.light{background:#fff;border:1px solid var(--gray-line);color:var(--ink)}
+button.green{background:#2E7D32;border-color:#2E7D32}button.green:hover{background:#245F27}
+.qrows>summary{padding:10px 14px;border-top:1px solid var(--line);color:#1A56B8;cursor:pointer;min-height:44px}
+details.qrow{border-top:1px solid #EEF0F3}
+details.qrow>summary{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;cursor:pointer;list-style:none;min-height:44px}
+details.qrow>summary::-webkit-details-marker{display:none}
+.qline{flex:1;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.4}
+details.qrow[open] .qline{display:none}
+.qmore{color:#9AA3AF;font-size:20px;line-height:1}details.qrow[open] .qmore{transform:rotate(-90deg)}
+.qbody{padding:0 14px 14px}
+.qmeta{font-size:14px;color:var(--gray)}.qsite{color:#C62828;font-weight:700}
+.qfull{font-size:17px;line-height:1.5;margin:6px 0}
+.qcmp{border-radius:10px;padding:10px;margin:8px 0;font-size:15px}
+.qcmp.qg{background:#F3FAF4;border:1px solid #DDEFE0;color:inherit}.qcmp.qo{background:#FFF9EE;border:1px solid #FBE7BE;color:inherit}
+.qbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.qbtns button{flex:1 1 160px;min-height:46px}
+.qprog{height:8px;background:#E3E6EB;border-radius:4px;overflow:hidden;margin:6px 0}.qprog span{display:block;height:100%;background:#2F3B4C}
+</style>"""
+
+QUEUE_ROW = """{% macro qmatch(q) %}{% set f = q['found'] %}{% if f %}<div class="qcmp {{ 'qg' if f['sure'] else 'qo' }}">
+<span class="qpill {{ 'qg' if f['sure'] else 'qo' }}">{{ 'כבר קיימת' if f['sure'] else 'דומה' }} · {{ f['share'] }}% מהמילים</span><br>
+<a href="{{ url_for('site_search', site_id=q['site_id'], kind='משימות', q=f['public_no']) }}"><b>{{ f['public_no']|pubno }}</b></a> ({{ f['status'] }}){% if f['day'] %} · בפרוטוקול {{ f['day'] }}{% endif %}<br>
+"{{ f['text']|truncate(220) }}"</div>{% endif %}
+{% if q['words'] and q['site_id'] %}<p class="note" style="margin:4px 0"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></p>{% endif %}{% endmacro %}
+{% macro qmeta(q) %}<div class="qmeta">#{{ q['id'] }} · <span class="qsite">{{ q['site'] or 'ללא אתר' }}</span> · {{ q['reason'] }}{% if q['num'] %} · סעיף {{ q['num'] }}{% endif %}{% if q['topic'] %} · נושא: {{ q['topic'] }}{% endif %}{% if q['target'] %} · יעד: {{ q['target'] }}{% endif %}</div>{% endmacro %}
+{% macro qrow(q) %}<details class="qrow"><summary><span class="qline">{{ q['task'] }}</span><span class="qmore" aria-hidden="true">‹</span></summary>
+<div class="qbody">{{ qmeta(q) }}<div class="qfull">{{ q['task'] }}</div>{{ qmatch(q) }}
+<form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}" class="qbtns"><input type="hidden" name="next" value="{{ request.full_path }}">
+<button name="action" value="new">משימה חדשה</button><button name="action" value="drop" class="secondary">סגור בלי יצירה</button></form></div></details>{% endmacro %}"""
+
+ADMIN_QUEUE_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
+<p class="note">שורות שהמערכת לא זיהתה בוודאות. כל שורה הושוותה למשימות ולפרוטוקולים של האתר שלה בלבד. שום דבר לא נסגר בלי אישור.</p>
+{% if not items %}<p>{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים.{% endif %}</p>{% endif %}
+{% if sure %}<section class="qgrp" aria-labelledby="g-sure"><header><span class="qpill qg" id="g-sure">כבר קיימות כמשימה</span><b>{{ sure|length }}</b></header>
+<p class="note" style="padding:0 14px;margin:0 0 8px">לפחות 85% מהמילים נמצאו במשימה או בשורת פרוטוקול של האתר. אפשר לפתוח כמה שורות ולבדוק לפני הסגירה.</p>
+<div class="qacts"><form method="post" action="{{ url_for('admin_queue_bulk') }}" onsubmit="return confirm('לסגור {{ sure|length }} שורות שכבר קיימות כמשימה, בלי ליצור משימות?')">
+<input type="hidden" name="site" value="{{ site_id or 'all' }}">{% for q in sure %}<input type="hidden" name="qid" value="{{ q['id'] }}">{% endfor %}
+<button class="green">סגירת כל {{ sure|length }} בלי יצירה</button></form>
+<a class="qbtn light" href="{{ url_for('admin_queue_review', site=site_id or 'all', group='sure') }}">סקירה אחת-אחת</a></div>
+<details class="qrows"><summary>הצגת {{ sure|length }} השורות</summary>{% for q in sure %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}
+{% for key, label, css, rows in [('similar', 'דומות – לבדיקה', 'qo', similar), ('none', 'לא נמצאו', 'qn', notfound)] %}{% if rows %}
+<section class="qgrp" aria-labelledby="g-{{ key }}"><header><span class="qpill {{ css }}" id="g-{{ key }}">{{ label }}</span><b>{{ rows|length }}</b></header>
+<div class="qacts"><a class="qbtn dark" href="{{ url_for('admin_queue_review', site=site_id or 'all', group=key) }}">סקירה אחת-אחת</a></div>
+<details class="qrows"><summary>הצגת {{ rows|length }} השורות</summary>{% for q in rows %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}{% endfor %}
+</div>"""
+
+QUEUE_REVIEW_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
+<p><a href="{{ url_for('admin_queue', site=site_id or 'all') }}">› חזרה לתור</a></p>
+<p class="qmeta" style="margin:0"><span class="qpill {{ css }}">{{ label }}</span> · נותרו {{ left }}{% if later %} · {{ later }} נדחו לאחר כך{% endif %}</p>
+<div class="qprog" aria-hidden="true"><span style="width:{{ pct }}%"></span></div>
+{% if q %}<div class="qgrp" style="padding:14px">{{ qmeta(q) }}<div class="qfull" style="font-size:18px">{{ q['task'] }}</div>{{ qmatch(q) }}
+<form method="post" action="{{ url_for('admin_queue_review_decide', qid=q['id']) }}">
+<input type="hidden" name="site" value="{{ site_id or 'all' }}"><input type="hidden" name="group" value="{{ group }}"><input type="hidden" name="of" value="{{ of }}">
+{% if q['found'] %}<p style="margin:8px 0 0"><button name="action" value="same" class="green" style="width:100%;min-height:50px;font-size:17px">זו אותה משימה – סגור</button></p>{% endif %}
+<div class="qbtns"><button name="action" value="new">משימה חדשה</button>{% if not q['found'] %}<button name="action" value="drop" class="secondary">סגור בלי יצירה</button>{% endif %}<button name="action" value="later" class="secondary">אחר כך</button></div>
+</form></div>
+{% else %}<div class="qgrp" style="padding:16px"><p style="font-size:18px;margin:0 0 8px">סיימת את הקבוצה הזו.</p>
+{% if later %}<form method="post" action="{{ url_for('admin_queue_review_restart') }}"><input type="hidden" name="site" value="{{ site_id or 'all' }}"><input type="hidden" name="group" value="{{ group }}">
+<button style="width:100%;min-height:48px">חזרה ל-{{ later }} השורות שדחית לאחר כך</button></form>{% endif %}
+<p><a href="{{ url_for('admin_queue', site=site_id or 'all') }}">חזרה לתור</a></p></div>{% endif %}
+</div>"""
 
 
 UPLOAD_DIR = os.environ.get("APP_UPLOAD_DIR") or os.path.join(os.path.dirname(__file__), "uploads")
@@ -3001,9 +3033,8 @@ def progress_view(site_id):
         site_id=site_id)
 
 
-@app.route("/admin/queue")
-def admin_queue():
-    sites, site_id = _admin_site_pick()
+def _queue_items(site_id):
+    """Open queued rows (one site, or all with None), each with the task of its own site that holds its words."""
     where, args = (" AND q.site_id=?", (site_id,)) if site_id else ("", ())
     rows = db().execute(
         """SELECT q.*, s.name AS site_name FROM admin_queue q LEFT JOIN sites s ON s.id = q.site_id
@@ -3018,9 +3049,75 @@ def admin_queue():
                       "num": d.get("number", ""), "topic": d.get("topic", ""), "task": d.get("task", ""),
                       "target": d.get("target", ""), "found": finders[r["site_id"]](d.get("task", "")),
                       "words": " ".join(_search_words(d.get("task", "")))})
-    found = sum(1 for i in items if i["found"] and i["found"]["sure"])
+    return items
+
+
+def _queue_group(item):
+    f = item["found"]
+    return "sure" if f and f["sure"] else ("similar" if f else "none")
+
+
+QUEUE_GROUPS = {"sure": ("כבר קיימות כמשימה", "qg"), "similar": ("דומות – לבדיקה", "qo"), "none": ("לא נמצאו", "qn")}
+
+
+@app.route("/admin/queue")
+def admin_queue():
+    """Administrator only. The rows in three groups: already a task, similar to one, not found (ב)."""
+    sites, site_id = _admin_site_pick()
+    items = _queue_items(site_id)
+    by = {k: [i for i in items if _queue_group(i) == k] for k in QUEUE_GROUPS}
     return page("תור מנהל מערכת", SITE_PICK_FORM + ADMIN_QUEUE_PAGE, items=items, sites=sites, site_id=site_id,
-                found_count=found)
+                sure=by["sure"], similar=by["similar"], notfound=by["none"])
+
+
+@app.route("/admin/queue/review")
+def admin_queue_review():
+    """Administrator only. One row at a time with the task found for it (ג). 'Later' rows wait for the end."""
+    sites, site_id = _admin_site_pick()
+    group = request.args.get("group") if request.args.get("group") in QUEUE_GROUPS else "similar"
+    later = set(session.get("q_later", []))
+    rows = [i for i in _queue_items(site_id) if _queue_group(i) == group]
+    waiting = [i for i in rows if i["id"] not in later]
+    of = request.args.get("of", "")
+    total = max(int(of) if of.isdigit() else 0, len(rows))  # the group's size when the review began
+    label, css = QUEUE_GROUPS[group]
+    done = max(total - len(rows), 0)
+    return page("סקירת התור", QUEUE_REVIEW_PAGE, q=waiting[0] if waiting else None, left=len(waiting),
+                later=len(rows) - len(waiting), pct=round(100 * done / total) if total else 100, of=total,
+                group=group, label=label, css=css, site_id=site_id)
+
+
+@app.route("/admin/queue/<int:qid>/review", methods=["POST"])
+def admin_queue_review_decide(qid):
+    """Administrator only. same: it is already a task, closed. drop: closed. new: the completion form, then back.
+    later: shown again at the end of the group."""
+    q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone() or abort(404)
+    site = request.form.get("site") or "all"
+    site = site if site == "all" or site.isdigit() else "all"
+    group = request.form.get("group") if request.form.get("group") in QUEUE_GROUPS else "similar"
+    of = request.form.get("of", "")
+    back = url_for("admin_queue_review", site=site, group=group, of=of if of.isdigit() else None)
+    action = request.form.get("action")
+    if action == "new":
+        return redirect(url_for("admin_queue_complete", qid=qid, next=back))
+    if action == "later":
+        session["q_later"] = list(dict.fromkeys(session.get("q_later", []) + [qid]))[-500:]
+    elif action in ("same", "drop"):
+        db().execute("UPDATE admin_queue SET status=? WHERE id=?",
+                     ("נסגר: קיימת כמשימה" if action == "same" else "נסגר בלי יצירה", qid))
+        db().commit()
+    else:
+        abort(400)
+    return redirect(back)
+
+
+@app.route("/admin/queue/review/restart", methods=["POST"])
+def admin_queue_review_restart():
+    """Administrator only: the rows put off with 'later' come back into the review."""
+    session.pop("q_later", None)
+    site = request.form.get("site") or "all"
+    group = request.form.get("group") if request.form.get("group") in QUEUE_GROUPS else "similar"
+    return redirect(url_for("admin_queue_review", site=site if site == "all" or site.isdigit() else "all", group=group))
 
 
 QUEUE_SURE_SHARE = 0.85  # the row's words found in one task or protocol row: it is already recorded
@@ -3088,11 +3185,12 @@ def admin_queue_resolve(qid):
     q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone()
     if q is None:
         abort(404)
+    back = _safe_next(request.form.get("next"), url_for("admin_queue"))
     if request.form.get("action") == "new":
-        return redirect(url_for("admin_queue_complete", qid=qid))
+        return redirect(url_for("admin_queue_complete", qid=qid, next=back))
     db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נסגר בלי יצירה", qid))
     db().commit()
-    return redirect(url_for("admin_queue"))
+    return redirect(back)
 
 
 # No status requires a target date before a task can be recorded (decided 3 Dec 2026).
@@ -3170,7 +3268,7 @@ def admin_queue_complete(qid):
                          (new_id, target_text, q["meeting_id"]))
             db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נוצרה משימה", qid))
             db().commit()
-            return redirect(url_for("admin_queue"))
+            return redirect(_safe_next(request.values.get("next"), url_for("admin_queue")))
     values = {
         "topic": request.form.get("topic", row.get("topic") or "") if request.method == "POST" else (row.get("topic") or ""),
         "text": request.form.get("text", row.get("task") or "") if request.method == "POST" else (row.get("task") or ""),
@@ -3183,7 +3281,7 @@ def admin_queue_complete(qid):
 <p>אתר: <b>{{ site['name'] }}</b> · מספר {{ row.number }} · סיבה: {{ q['reason'] }}</p>
 <p class="note">כתוב בפרוטוקול: {{ raw or 'לא צוין' }} · יעד כתוב: {{ row.target or 'לא צוין' }}</p>
 {% if errors %}<div class="flash">{% for e in errors %}<div>{{ e }}</div>{% endfor %}</div>{% endif %}
-<form method="post">
+<form method="post"><input type="hidden" name="next" value="{{ request.values.get('next', '') }}">
 <p>נושא <input name="topic" value="{{ v['topic'] }}" required></p>
 <p>תיאור המשימה<br><textarea name="text" rows="3" style="width:100%" required>{{ v['text'] }}</textarea></p>
 <p>אחראי <select name="contact_id" required><option value="">בחר</option>{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == v['contact_id'] %}selected{% endif %}>{{ c|person }}</option>{% endfor %}</select></p>

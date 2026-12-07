@@ -70,7 +70,7 @@ class AdminScreensFollowTheSiteTests(AppTestCase):
         self.assertEqual(st[ids[0]], "נסגר בלי יצירה")
         self.assertEqual(st[ids[1]], "פתוח")
         html = self.c.get("/admin/queue?site=all").get_data(as_text=True)
-        self.assertIn("סגירת המסומנות בלי יצירה", html)
+        self.assertIn("סקירה אחת-אחת", html)
 
 
 if __name__ == "__main__":

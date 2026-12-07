@@ -22,15 +22,48 @@ class QueueFindsExistingTasksTests(AppTestCase):
                           (mid, json.dumps({"task": text, "number": "1"}, ensure_ascii=False)))
             d.commit()
 
-    def test_rows_already_recorded_are_marked_within_their_site(self):
+    def test_rows_are_grouped_by_what_was_found_within_their_site(self):
         html = self.login("admin@test").get("/admin/queue?site=1").get_data(as_text=True)
-        self.assertEqual(html.count('data-sure="1"'), 1)  # only the row found in this site's protocol
-        self.assertIn("כבר קיימת כמשימה", html)
+        self.assertIn('id="g-sure">כבר קיימות כמשימה</span><b>1</b>', html)  # found in this site's protocol
+        self.assertIn('id="g-none">לא נמצאו</span><b>2</b>', html)  # the other site's task never counts
+        self.assertIn("סגירת כל 1 בלי יצירה", html)
         self.assertIn("בפרוטוקול 2026-09-01", html)
-        self.assertIn("סימון 1 השורות שכבר קיימות כמשימה", html)
         self.assertIn("/sites/1/protocol-search?q=", html)
-        self.assertNotIn("W1", html)  # the other site's task is never offered
+        self.assertNotIn("W1", html)
 
+    def test_review_one_at_a_time(self):
+        c = self.login("admin@test")
+        html = c.get("/admin/queue/review?site=1&group=none").get_data(as_text=True)
+        self.assertIn("נותרו 2", html)
+        first = int(html.split('action="/admin/queue/')[1].split("/review")[0])
+        r = c.post(f"/admin/queue/{first}/review", data={"site": "1", "group": "none", "of": "2", "action": "later"})
+        self.assertIn("/admin/queue/review?site=1&group=none&of=2", r.headers["Location"])
+        html = c.get(r.headers["Location"]).get_data(as_text=True)
+        self.assertIn("נותרו 1 · 1 נדחו לאחר כך", html)
+        second = int(html.split('action="/admin/queue/')[1].split("/review")[0])
+        self.assertNotEqual(first, second)
+        c.post(f"/admin/queue/{second}/review", data={"site": "1", "group": "none", "of": "2", "action": "drop"})
+        html = c.get("/admin/queue/review?site=1&group=none&of=2").get_data(as_text=True)
+        self.assertIn("סיימת את הקבוצה הזו", html)
+        self.assertIn("חזרה ל-1 השורות שדחית לאחר כך", html)
+        c.post("/admin/queue/review/restart", data={"site": "1", "group": "none"})
+        self.assertIn("נותרו 1", c.get("/admin/queue/review?site=1&group=none").get_data(as_text=True))
+        self.assertEqual(self.db_val("SELECT status FROM admin_queue WHERE id=?", (second,)), "נסגר בלי יצירה")
+
+    def test_same_task_closes_and_new_task_comes_back_to_the_review(self):
+        c = self.login("admin@test")
+        html = c.get("/admin/queue/review?site=1&group=sure").get_data(as_text=True)
+        self.assertIn("זו אותה משימה – סגור", html)
+        qid = int(html.split('action="/admin/queue/')[1].split("/review")[0])
+        r = c.post(f"/admin/queue/{qid}/review", data={"site": "1", "group": "sure", "action": "new"})
+        self.assertIn(f"/admin/queue/{qid}/complete?next=", r.headers["Location"])
+        c.post(f"/admin/queue/{qid}/review", data={"site": "1", "group": "sure", "action": "same"})
+        self.assertEqual(self.db_val("SELECT status FROM admin_queue WHERE id=?", (qid,)), "נסגר: קיימת כמשימה")
+
+    def test_review_is_admin_only(self):
+        c = self.login("sup@test")
+        self.assertEqual(c.get("/admin/queue/review?group=none").status_code, 403)
+        self.assertEqual(c.post("/admin/queue/1/review", data={"action": "drop"}).status_code, 403)
 
 if __name__ == "__main__":
     unittest.main()
