@@ -1370,9 +1370,36 @@ def storage_status():
         os.path.join(UPLOAD_DIR, "protocol_images", str(r["site_id"]), r["file"])))
     miss_att = sum(1 for r in atts if not os.path.exists(
         os.path.join(UPLOAD_DIR, "task_files", str(r["site_id"]), str(r["task_id"]), r["stored_name"])))
+    reviews = db().execute("SELECT file_path FROM mail_review WHERE status='ממתין'").fetchall()
+    miss_rev = sum(1 for r in reviews if upload_file(r["file_path"]) is None)
     in_code = os.path.abspath(UPLOAD_DIR).startswith(os.path.dirname(os.path.abspath(__file__)) + os.sep)
     return {"dir": UPLOAD_DIR, "in_code": in_code, "images": len(imgs), "attachments": len(atts),
-            "missing_images": miss_img, "missing_attachments": miss_att}
+            "missing_images": miss_img, "missing_attachments": miss_att, "missing_reviews": miss_rev}
+
+
+UPLOAD_SUBFOLDERS = ("mail_review", "protocol_originals", "intake_queue", "task_files", "protocol_images", "imports")
+
+
+def upload_file(path):
+    """A stored file, found again after the upload folder moved: the same place under UPLOAD_DIR. None if gone."""
+    if not path:
+        return None
+    if os.path.exists(path):
+        return path
+    norm = path.replace("\\", "/")
+    for sub in UPLOAD_SUBFOLDERS:
+        mark = "/" + sub + "/"
+        if mark in norm:
+            alt = os.path.join(UPLOAD_DIR, sub, *norm.split(mark, 1)[1].split("/"))
+            if os.path.exists(alt):
+                return alt
+    return None
+
+
+@app.template_global()
+def review_file_missing(r):
+    """A file kept for review whose PDF is no longer on the server (lost before the files moved to the disk)."""
+    return upload_file(r["file_path"]) is None
 
 
 bring_old_uploads()
@@ -6835,9 +6862,9 @@ def admin_overview():
     # For a table that could not be read: its header cells, so the admin can map each column by hand.
     headers = {}
     for r in pending:
-        if r["reason"].startswith("תבנית טבלה לא מזוהה") and r["file_path"] and os.path.exists(r["file_path"]):
+        if r["reason"].startswith("תבנית טבלה לא מזוהה") and upload_file(r["file_path"]):
             try:
-                _rows, unknown = extract_rows_checked(r["file_path"])
+                _rows, unknown = extract_rows_checked(upload_file(r["file_path"]))
             except Exception:  # an unreadable stored file must not break the whole admin page
                 unknown = []
             if unknown:
@@ -6847,13 +6874,13 @@ def admin_overview():
               "weekly": db().execute("SELECT COUNT(*) FROM meetings WHERE kind='שבועית'").fetchone()[0]}
     hub = hub_groups(APP_HUB, current_contact(), None, counts)
     return page("ניהול כללי", HUB_TPL + """
-{% set bad = store.in_code or store.missing_images or store.missing_attachments %}
+{% set bad = store.in_code or store.missing_images or store.missing_attachments or store.missing_reviews %}
 <div style="border:2px solid {{ '#C62828' if bad else '#2E7D32' }};background:{{ '#FFEBEE' if bad else '#E8F5E9' }};color:{{ '#B71C1C' if bad else '#1B5E20' }};border-radius:10px;padding:10px 14px;margin:8px 0;font-size:15px">
 <b style="font-size:17px">{{ '⚠' if bad else '✓' }} שמירת תמונות וקבצים: {{ 'יש בעיה' if bad else 'תקין' }}</b><br>
 {% if store.in_code %}התמונות נשמרות בתוך תיקיית הקוד ונמחקות בכל עדכון גרסה. יש לחבר דיסק קבוע ב-Render ולשים עליו את מסד הנתונים.
 {% else %}התמונות נשמרות ליד מסד הנתונים.{% endif %}
 תמונות מפרוטוקולים: {{ store.images }}{% if store.missing_images %} (<b>{{ store.missing_images }} חסרות בדיסק</b>){% endif %} ·
-קבצים מצורפים: {{ store.attachments }}{% if store.missing_attachments %} (<b>{{ store.missing_attachments }} חסרים בדיסק</b>){% endif %}
+קבצים מצורפים: {{ store.attachments }}{% if store.missing_attachments %} (<b>{{ store.missing_attachments }} חסרים בדיסק</b>){% endif %}{% if store.missing_reviews %} · <b>{{ store.missing_reviews }} קבצים שממתינים לבדיקה חסרים בדיסק</b> (יש להעלות אותם שוב ולבחור "התעלם"){% endif %}
 {% if store.missing_images or store.missing_attachments %}<br>תמונה חסרה חוזרת רק בהעלאה מחדש של הפרוטוקול שלה.{% endif %}</div>
 <h3>אתרים</h3>
 <p class="note">דף זה משותף לכל האתרים, ולכן מופיעים בו כולם. כל אתר מנוהל בנפרד. "ניהול אתר" פותח את כל המסכים של אותו אתר: קליטה, המשכיות, אנשים ודוחות.</p>
@@ -6881,6 +6908,7 @@ def admin_overview():
 <div style="border:1px solid #ccc;padding:8px;margin:6px 0">
 <div><b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }} · {{ r['sender'] or '' }}</div>
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }} · {{ r['site_name'] or 'אתר לא ידוע' }} · {{ r['kind'] or 'סוג לא ידוע' }}</div>
+{% if review_file_missing(r) %}<p style="color:#B71C1C;font-weight:600;margin:4px 0">הקובץ כבר לא שמור בשרת (נמחק בעדכון גרסה). יש להעלות אותו שוב וללחוץ "התעלם" כאן.</p>{% endif %}
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}">
 {% if r['id'] in headers %}<div class="note">הטבלה בקובץ לא זוהתה. בחר לכל עמודה מה היא מכילה (העמודות לפי הסדר בקובץ):</div>
 {% for h in headers[r['id']] %}<span style="margin-left:8px">עמודה {{ loop.index }} ({{ h[:24] }}): <select name="col_{{ loop.index0 }}"><option value="">להתעלם</option>{% for f, lbl in field_labels %}<option value="{{ f }}">{{ lbl }}</option>{% endfor %}</select></span>
@@ -7090,7 +7118,7 @@ def _finish_intake_job(job_id, status, result, meeting_ids=()):
 def _run_intake_job(job):
     """Reads one queued file with the same rules as a single upload (a date already taken goes to review)."""
     try:
-        with open(job["path"], "rb") as f:
+        with open(upload_file(job["path"]) or job["path"], "rb") as f:
             data = f.read()
     except OSError:
         _finish_intake_job(job["id"], "failed", "הקובץ ששמור בתור לא נמצא. יש להעלות אותו שוב")
@@ -8147,7 +8175,11 @@ def mail_poll_now():
 def mail_review_ingest(review_id):
     """Decision on a kept attachment: take it as a draft for the chosen site and kind.
     Allowed for the platform admin, and for a supervisor of the site it is taken for."""
-    r = db().execute("SELECT * FROM mail_review WHERE id=? AND status='ממתין'", (review_id,)).fetchone() or abort(404)
+    back = _safe_next(request.form.get("next"), url_for("admin_overview"))
+    r = db().execute("SELECT * FROM mail_review WHERE id=?", (review_id,)).fetchone() or abort(404)
+    if r["status"] != "ממתין":
+        flash(f"הקובץ {r['filename']} כבר טופל.")
+        return redirect(back)
     site_id = request.form.get("site_id", type=int) or r["site_id"]
     kind = norm_kind(request.form.get("kind", ""))
     mode = request.form.get("mode", "")
@@ -8155,9 +8187,12 @@ def mail_review_ingest(review_id):
         abort(400)
     if not is_task_manager(current_contact(), site_id):
         abort(403)
-    if not r["file_path"] or not os.path.exists(r["file_path"]):
-        abort(404)
-    with open(r["file_path"], "rb") as fh:
+    path = upload_file(r["file_path"])
+    if path is None:
+        flash(f"הקובץ {r['filename']} כבר לא שמור בשרת (נמחק בעדכון גרסה, לפני שהקבצים עברו לדיסק הקבוע). "
+              f"יש להעלות אותו שוב, וללחוץ \"התעלם\" על הפריט הישן.")
+        return redirect(back)
+    with open(path, "rb") as fh:
         data = fh.read()
     meta = {"message_id": r["message_id"], "received": r["received"], "sender": r["sender"], "subject": r["subject"]}
     typed = (request.form.get("date_other") or "").strip() or (request.form.get("date") or "").strip()
@@ -8180,7 +8215,7 @@ def mail_review_ingest(review_id):
                 f"{r['filename']} ({kind}, {mode}): נוצרו {len(ids)} טיוטות" if ids
                 else f"{r['filename']} ({kind}, {mode}): לא נוצרה טיוטה")
     db().commit()
-    return redirect(url_for("admin_overview"))
+    return redirect(back)
 
 
 @app.route("/admin/mail-review/<int:review_id>/dismiss", methods=["POST"])
@@ -8193,7 +8228,7 @@ def mail_review_dismiss(review_id):
         abort(403)
     db().execute("UPDATE mail_review SET status='נדחה' WHERE id=? AND status='ממתין'", (review_id,))
     db().commit()
-    return redirect(url_for("admin_overview"))
+    return redirect(_safe_next(request.form.get("next"), url_for("admin_overview")))
 
 
 @app.route("/admin/mail", methods=["POST"])
@@ -8422,13 +8457,14 @@ def site_protocols(site_id):
 {% for r in site_pending %}<div style="border:1px solid #ccc;padding:8px;margin:6px 0">
 <div><b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }}</div>
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }}</div>
-<form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}">
+{% if review_file_missing(r) %}<p style="color:#B71C1C;font-weight:600;margin:4px 0">הקובץ כבר לא שמור בשרת (נמחק בעדכון גרסה). יש להעלות אותו שוב וללחוץ "התעלם" כאן.</p>{% endif %}
+<form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}">
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
 </form>
-<form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" style="margin-top:4px"><button>התעלם</button></form>
+<form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" style="margin-top:4px"><input type="hidden" name="next" value="{{ request.full_path }}"><button>התעלם</button></form>
 </div>{% endfor %}{% endif %}
 <h3>הועלו ולא פורסמו (טיוטות)</h3>
 <form method="post" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">

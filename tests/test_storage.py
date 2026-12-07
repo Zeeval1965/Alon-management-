@@ -68,3 +68,52 @@ class UploadPlaceTests(AppTestCase):
     def test_admin_page_says_all_is_well(self):
         html = self.login("admin@test").get("/admin").get_data(as_text=True)
         self.assertIn("✓ שמירת תמונות וקבצים: תקין", html)
+
+
+class LostReviewFileTests(AppTestCase):
+    """A file kept for review whose PDF was lost (before the files moved to the disk) gets a clear message,
+    not "page not found", and can still be dismissed from the protocols page."""
+
+    def _review(self, path):
+        with A.app.app_context():
+            rid = A.db().execute("INSERT INTO mail_review(site_id, kind, reason, filename, file_path, status) "
+                                 "VALUES (1, 'ביצוע', 'לא נמצא תאריך', 'תיאום 14.9.25.pdf', ?, 'ממתין')",
+                                 (path,)).lastrowid
+            A.db().commit()
+            return rid
+
+    def test_missing_file_says_so_and_can_be_dismissed(self):
+        A.app.config["WTF_CSRF_ENABLED"] = False
+        rid = self._review("/opt/render/project/src/uploads/mail_review/gone.pdf")
+        c = self.login("admin@test")
+        html = c.get("/sites/1/protocols").get_data(as_text=True)
+        self.assertIn("הקובץ כבר לא שמור בשרת", html)
+        r = c.post(f"/admin/mail-review/{rid}/ingest",
+                   data={"kind": "ביצוע", "mode": "keep_both", "next": "/sites/1/protocols"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"], "/sites/1/protocols")
+        page = c.get("/sites/1/protocols").get_data(as_text=True)
+        self.assertIn("כבר לא שמור בשרת", page)
+        self.assertIn("1 קבצים שממתינים לבדיקה חסרים בדיסק", c.get("/admin").get_data(as_text=True))
+        r = c.post(f"/admin/mail-review/{rid}/dismiss", data={"next": "/sites/1/protocols"})
+        self.assertEqual(r.headers["Location"], "/sites/1/protocols")
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT status FROM mail_review WHERE id=?", (rid,)).fetchone()[0], "נדחה")
+        # once handled, a second click explains instead of failing
+        r = c.post(f"/admin/mail-review/{rid}/ingest",
+                   data={"kind": "ביצוע", "mode": "keep_both", "next": "/sites/1/protocols"})
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("כבר טופל", c.get("/sites/1/protocols").get_data(as_text=True))
+
+    def test_file_is_found_after_the_folder_moved(self):
+        folder = os.path.join(A.UPLOAD_DIR, "mail_review")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "here.pdf"), "wb") as f:
+            f.write(b"%PDF")
+        self.assertEqual(A.upload_file("/old/place/uploads/mail_review/here.pdf"), os.path.join(folder, "here.pdf"))
+        self.assertIsNone(A.upload_file("/old/place/uploads/mail_review/none.pdf"))
+        self.assertIsNone(A.upload_file(None))
+        rid = self._review("/old/place/uploads/mail_review/here.pdf")
+        html = self.login("admin@test").get("/sites/1/protocols").get_data(as_text=True)
+        self.assertNotIn("הקובץ כבר לא שמור בשרת", html)
+        self.assertTrue(rid)
