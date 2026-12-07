@@ -7331,17 +7331,33 @@ def intake_log_view():
     """Admin: what the intake did, one line per mail and per publish, newest first."""
     if not current_contact()["is_admin"]:
         abort(403)
+    # The log covers every site; it opens on the site the admin last worked in, with "all sites" one click away.
+    sites = db().execute("SELECT id, name FROM sites ORDER BY name").fetchall()
+    known = {s["id"] for s in sites}
+    pick = request.args.get("site")
+    if pick == "all":
+        site_id = None
+    elif pick and pick.isdigit() and int(pick) in known:
+        site_id = int(pick)
+    else:
+        last = session.get("last_site_id") or current_contact()["last_site_id"]
+        site_id = last if last in known else None
+    where, args = ("WHERE l.site_id=? ", (site_id,)) if site_id else ("", ())
     entries = db().execute(
         "SELECT l.*, s.name AS site_name FROM intake_log l LEFT JOIN sites s ON s.id=l.site_id "
-        "ORDER BY l.id DESC LIMIT 200").fetchall()
+        + where + "ORDER BY l.id DESC LIMIT 200", args).fetchall()
     return page("יומן קליטה וסיכומים", """
 <p class="note">כל קליטת מייל ופרסום פרוטוקול נרשמים כאן, עם סיכום של מה קרה. 200 הרשומות האחרונות.</p>
+<form method="get" class="filters"><label>אתר <select name="site" onchange="this.form.submit()">
+<option value="all" {% if not site_id %}selected{% endif %}>כל האתרים</option>
+{% for s in sites %}<option value="{{ s['id'] }}" {% if s['id'] == site_id %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}
+</select></label> <noscript><button>הצג</button></noscript></form>
 <table><tr><th>זמן</th><th>אתר</th><th>אירוע</th><th>סיכום</th></tr>
 {% for e in entries %}<tr><td>{{ e['created_at'] }}</td><td>{{ e['site_name'] or '' }}</td>
 <td>{{ e['event'] }}</td><td>{{ e['summary'] }}</td></tr>
-{% else %}<tr><td colspan="4">אין רשומות עדיין</td></tr>{% endfor %}</table>
+{% else %}<tr><td colspan="4">{% if site_id %}אין עדיין רשומות לאתר הזה.{% else %}אין רשומות עדיין{% endif %}</td></tr>{% endfor %}</table>
 <p><a href="{{ url_for('admin_overview') }}">חזרה לניהול</a></p>
-""", entries=entries)
+""", entries=entries, sites=sites, site_id=site_id)
 
 
 @app.route("/admin/mail/poll-now", methods=["POST"])
