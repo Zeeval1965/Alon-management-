@@ -133,10 +133,11 @@ class SitePageTests(AppTestCase):
         self.assertIn("משימה מספר 1", table)
         self.assertNotIn("משימה מספר 0<", table)
 
-    def test_each_row_keeps_its_update_form_behind_a_button(self):
+    def test_each_row_has_quick_status_buttons_and_a_popup(self):
         self._open(1)
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertIn('<details class="upd"><summary>עדכון</summary>', html)
+        self.assertIn('class="seg"', html)  # פתוחה · בוצע · לידיעה in the row, the rest in the popup
+        self.assertIn('id="fast-dlg"', html)
 
 
 class BulkClosureTests(AppTestCase):
