@@ -4692,7 +4692,7 @@ def site_contacts(site_id):
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import', site_id=s['id']) }}">ייבוא או עדכון רשימת אנשי הקשר של האתר מקובץ</a></p>
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
-{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'למחוק את האנשים שסומנו? הפעולה אינה הפיכה.')">{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'להסיר את האנשים שסומנו מהאתר {{ s['name'] }} בלבד? הם יישארו באתרים האחרים.')">{% endif %}
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
 <th>שם</th><th>ארגון</th><th>תפקיד באתר</th>{% if show_phone %}<th>טלפון</th><th>נייד</th>{% endif %}{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
@@ -4700,7 +4700,7 @@ def site_contacts(site_id):
 <td>{{ r['site_roles'] }}</td>{% if show_phone %}<td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% endif %}{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
 {% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}
 {% if is_admin %}<button type="submit" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>{% else %}<form method="post" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" style="display:inline"><button>הסר מהאתר</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
-{% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>מחיקת הנבחרים</button> <span class="note">המחיקה מוחקת את האדם מכל האתרים. מנהל המערכת לא נמחק.</span></p>{% endif %}
+{% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>הסרת הנבחרים מהאתר</button> <span class="note">ההסרה חלה על האתר {{ s['name'] }} בלבד; האנשים נשארים באתרים האחרים שלהם. מנהל המערכת לא מוסר.</span></p>{% endif %}
 {% if is_admin %}</form>{% endif %}
 """, rows=rows, s=s, url_for=url_for, can_edit=is_task_manager(current_contact(), site_id),
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
@@ -4710,15 +4710,24 @@ def site_contacts(site_id):
 
 @app.route("/contacts/bulk-delete", methods=["POST"])
 def contacts_bulk_delete():
-    """Administrator only (not listed in SECTION_OF, so require_access blocks everyone else)."""
+    """Administrator only (not listed in SECTION_OF, so require_access blocks everyone else).
+    From a site's list (site_id given) the people are removed from that site only: they stay on their other
+    sites, and only their assignments on this site's tasks go. Without a site they are deleted everywhere."""
     me = current_contact()
     site_id = request.form.get("site_id", type=int)
+    if site_id is not None and not db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone():
+        abort(404)
     ids = [int(x) for x in request.form.getlist("ids") if x.isdigit()]
     for cid in ids:
         if cid == me["id"]:
             continue
         row = db().execute("SELECT is_admin FROM contacts WHERE id=?", (cid,)).fetchone()
         if row is None or row["is_admin"]:
+            continue
+        if site_id:
+            db().execute("DELETE FROM task_assignments WHERE contact_id=? AND task_id IN (SELECT id FROM tasks WHERE site_id=?)",
+                         (cid, site_id))
+            db().execute("DELETE FROM memberships WHERE contact_id=? AND site_id=?", (cid, site_id))
             continue
         db().execute("DELETE FROM task_assignments WHERE contact_id=?", (cid,))
         db().execute("DELETE FROM memberships WHERE contact_id=?", (cid,))
@@ -5205,7 +5214,9 @@ def _role_plan(rows, site_id):
 
 @app.route("/roles/sync", methods=["GET"])
 def roles_sync():
-    all_sites, chosen = _admin_site_pick(allow_all=False)
+    # people are always filed under a site chosen on purpose: the site's own link, or a choice here,
+    # never the site visited last
+    all_sites, chosen = _admin_site_pick(allow_all=False, follow_last=False)
     return page("סנכרון תפקידים לפי קובץ (למנהל המערכת)", """
 <p class="note">לכל איש קשר שמופיע בקובץ, התפקידים באתר יהיו בדיוק אלה שבקובץ. אנשים שלא בקובץ לא ישתנו. לפני האישור תראה מה יתווסף ומה יוסר.</p>
 <form method="post" action="{{ url_for('roles_sync_preview') }}" enctype="multipart/form-data">
@@ -5238,7 +5249,7 @@ def roles_sync_preview():
     plan = _role_plan(rows, site_id)
     site = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     return page("בדיקת סנכרון תפקידים", """
-<p>אתר: <b>{{ site_name }}</b>. זו תצוגה מקדימה בלבד: עדיין לא נשמר דבר.</p>
+<p class="flash">הסנכרון יחול על האתר: <b>{{ site_name }}</b> בלבד. זו תצוגה מקדימה: עדיין לא נשמר דבר.</p>
 <table><tr><th>דוא"ל</th><th>שם</th><th>תפקידים היום</th><th>בקובץ</th><th>יתווסף</th><th>יוסר</th><th>סטטוס</th></tr>
 {% for p in plan %}<tr><td dir="ltr">{{ p['email'] }}</td><td>{{ p['name'] }}</td>
 <td>{{ (p['current'] or [])|join(', ') }}</td><td>{{ (p['desired'] or [])|join(', ') }}</td>
@@ -5390,7 +5401,9 @@ def contact_delete(contact_id):
 
 @app.route("/contacts/import", methods=["GET"])
 def contacts_import():
-    all_sites, chosen = _admin_site_pick(allow_all=False)
+    # people are always filed under a site chosen on purpose: the site's own link, or a choice here,
+    # never the site visited last
+    all_sites, chosen = _admin_site_pick(allow_all=False, follow_last=False)
     return page("ייבוא אנשי קשר", """
 <form method="post" action="{{ url_for('contacts_import_preview') }}" enctype="multipart/form-data">
 <p><label>אתר: <select name="site_id" required>
@@ -5448,7 +5461,8 @@ def contacts_import_preview():
     replace = request.form.get("replace") == "1"
     leaving = _site_members_not_in(site_id, {(r.get("email") or "").strip().lower() for r in rows}) if replace else []
     return page("בדיקה לפני ייבוא", """
-<p>אתר: <b>{{ site_name }}</b> | שורות בקובץ: {{ rows|length }}. סמן או בטל את הסימון "ייובא" לכל שורה, ערוך כל שדה לפי הצורך, ואז לחץ על אישור.</p>
+<p class="flash">הייבוא יחול על האתר: <b>{{ site_name }}</b> בלבד.</p>
+<p>שורות בקובץ: {{ rows|length }}. סמן או בטל את הסימון "ייובא" לכל שורה, ערוך כל שדה לפי הצורך, ואז לחץ על אישור.</p>
 <form method="post" action="{{ url_for('contacts_import_confirm') }}">
 <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="site_id" value="{{ site_id }}">
 {% if replace %}<h2>יוסרו מהאתר {{ site_name }} ({{ leaving|length }})</h2>
@@ -7328,7 +7342,7 @@ def unify_kinds_view():
 """, rows=rows)
 
 
-def _admin_site_pick(allow_all=True):
+def _admin_site_pick(allow_all=True, follow_last=True):
     """A general-admin screen that shows one site's things: the site chosen in ?site=, else the site the
     admin last worked in (never silently the first site). 'all' (where allowed) shows every site: None."""
     sites = db().execute("SELECT id, name FROM sites ORDER BY name").fetchall()
@@ -7338,6 +7352,8 @@ def _admin_site_pick(allow_all=True):
         return sites, None
     if pick and pick.isdigit() and int(pick) in known:
         return sites, int(pick)
+    if not follow_last:
+        return sites, None
     last = session.get("last_site_id") or current_contact()["last_site_id"]
     return sites, (last if last in known else None)
 
