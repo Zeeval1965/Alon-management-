@@ -1259,19 +1259,39 @@ def membership_freq(membership_id):
 ADMIN_QUEUE_PAGE = """<p>שורות שהמערכת לא זיהתה בוודאות. לא נשמרו כמשימות עד לטיפול.</p>
 {% if items %}<form id="qbulk" method="post" action="{{ url_for('admin_queue_bulk') }}" onsubmit="return confirm('לסגור את השורות שסומנו בלי ליצור מהן משימות?')">
 <input type="hidden" name="site" value="{{ site_id or 'all' }}">
-<p><label><input type="checkbox" onclick="var on=this.checked;document.querySelectorAll('input[name=qid]').forEach(function(b){b.checked=on})"> סימון הכל ({{ items|length }})</label>
+<div class="qbulkbar"><label><input type="checkbox" onclick="var on=this.checked;document.querySelectorAll('input[name=qid]').forEach(function(b){b.checked=on})"> סימון הכל ({{ items|length }})</label>
 {% if found_count %}<button type="button" class="secondary" onclick="document.querySelectorAll('input[name=qid][data-sure]').forEach(function(b){b.checked=true})">סימון {{ found_count }} השורות שכבר קיימות כמשימה</button>{% endif %}
 <button class="secondary">סגירת המסומנות בלי יצירה</button>
-<span class="note">שורות ישנות שכבר נקלטו כמשימות בפרוטוקולים מאוחרים יותר אפשר לסגור כך יחד.</span></p></form>{% endif %}
-<table><tr><th><span class="note">סימון</span></th><th>מזהה</th><th>אתר</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
-{% for q in items %}<tr class="open"><td><input type="checkbox" name="qid" value="{{ q['id'] }}" form="qbulk"{% if q['found'] and q['found']['sure'] %} data-sure="1"{% endif %} aria-label="סימון שורה {{ q['id'] }}"></td><td>{{ q['id'] }}</td><td style="font-weight:bold;color:#C62828;font-size:16px">{{ q['site'] or 'ללא אתר' }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
-<td>{{ q['topic'] }}</td><td>{{ q['task'] }}
+</div><p class="note">שורות ישנות שכבר נקלטו כמשימות בפרוטוקולים מאוחרים יותר אפשר לסמן ולסגור כך יחד.</p></form>
+<style>.qbulkbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 4px}.qbulkbar label{display:flex;align-items:center;gap:6px;min-height:44px}
+@media (max-width:640px){.qbulkbar button{flex:1 1 100%;min-height:48px}}</style>{% endif %}
+<style>
+.qtable .qsite{font-weight:bold;color:#C62828}
+.qtable .qtext{font-size:16px;line-height:1.5}
+.qtable .qact{display:flex;flex-wrap:wrap;gap:6px}
+@media (max-width:640px){
+ .qtable tr.open{position:relative;padding:12px 12px 12px 12px}
+ .qtable td.qpick{float:left;margin:0 0 4px 8px}.qtable td.qpick::before{display:none}
+ .qtable td.qpick label{display:flex;align-items:center;gap:6px;min-height:44px;color:var(--gray);font-size:14px}
+ .qtable td.qpick input{width:26px;height:26px}
+ .qtable td.qmeta{color:var(--gray);font-size:14px!important}.qtable td.qmeta::before{display:none}
+ .qtable td.qtext{font-size:17px!important;margin:6px 0}.qtable td.qtext::before{display:none}
+ .qtable td.qbig{display:none!important}
+ .qtable .qact button{flex:1 1 100%;min-height:48px}
+}
+@media (min-width:641px){.qtable .qmeta-m{display:none}}
+</style>
+<table class="cards qtable"><tr><th><span class="note">סימון</span></th><th>אתר</th><th>מזהה</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
+{% for q in items %}<tr class="open"><td class="qpick"><label><input type="checkbox" name="qid" value="{{ q['id'] }}" form="qbulk"{% if q['found'] and q['found']['sure'] %} data-sure="1"{% endif %} aria-label="סימון שורה {{ q['id'] }}"><span class="qmeta-m">סימון</span></label></td>
+<td class="qmeta"><span class="qmeta-m">#{{ q['id'] }} · </span><span class="qsite">{{ q['site'] or 'ללא אתר' }}</span><span class="qmeta-m"> · {{ q['reason'] }}{% if q['num'] %} · סעיף {{ q['num'] }}{% endif %}{% if q['topic'] %} · נושא: {{ q['topic'] }}{% endif %}</span></td>
+<td class="qbig" data-label="מזהה">{{ q['id'] }}</td><td class="qbig" data-label="סיבה">{{ q['reason'] }}</td><td class="qbig" data-label="מספר">{{ q['num'] }}</td>
+<td class="qbig" data-label="נושא">{{ q['topic'] }}</td><td class="qtext" data-label="משימה">{{ q['task'] }}
 {% set f = q['found'] %}{% if f %}<div class="note" style="margin-top:6px;color:{{ '#1D6B33' if f['sure'] else '#8A4B00' }}">{{ 'כבר קיימת כמשימה' if f['sure'] else 'דומה למשימה' }}
 <a href="{{ url_for('site_search', site_id=q['site_id'], kind='משימות', q=f['public_no']) }}">{{ f['public_no']|pubno }}</a> ({{ f['status'] }}{% if f['day'] %} · בפרוטוקול {{ f['day'] }}{% endif %}) · {{ f['share'] }}% מהמילים
 {% if not f['sure'] %}<br>{{ f['text']|truncate(140) }}{% endif %}</div>{% endif %}
-{% if q['words'] and q['site_id'] %}<div class="note"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></div>{% endif %}</td><td>{{ q['target'] }}</td>
-<td><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}">
-<button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop">סגור בלי יצירה</button>
+{% if q['words'] and q['site_id'] %}<div class="note"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></div>{% endif %}</td><td data-label="יעד">{{ q['target'] }}</td>
+<td data-label="פעולה"><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}" class="qact">
+<button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop" class="secondary">סגור בלי יצירה</button>
 </form></td></tr>{% else %}<tr><td colspan="9">{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים{% endif %}</td></tr>{% endfor %}
 </table>"""
 
