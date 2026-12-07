@@ -6847,8 +6847,9 @@ def admin_overview():
               "weekly": db().execute("SELECT COUNT(*) FROM meetings WHERE kind='שבועית'").fetchone()[0]}
     hub = hub_groups(APP_HUB, current_contact(), None, counts)
     return page("ניהול כללי", HUB_TPL + """
-<div class="note" style="border:1px solid {{ '#C62828' if store.in_code or store.missing_images or store.missing_attachments else '#2E7D32' }};border-radius:8px;padding:8px 12px;margin:8px 0">
-<b>שמירת תמונות וקבצים:</b>
+{% set bad = store.in_code or store.missing_images or store.missing_attachments %}
+<div style="border:2px solid {{ '#C62828' if bad else '#2E7D32' }};background:{{ '#FFEBEE' if bad else '#E8F5E9' }};color:{{ '#B71C1C' if bad else '#1B5E20' }};border-radius:10px;padding:10px 14px;margin:8px 0;font-size:15px">
+<b style="font-size:17px">{{ '⚠' if bad else '✓' }} שמירת תמונות וקבצים: {{ 'יש בעיה' if bad else 'תקין' }}</b><br>
 {% if store.in_code %}התמונות נשמרות בתוך תיקיית הקוד ונמחקות בכל עדכון גרסה. יש לחבר דיסק קבוע ב-Render ולשים עליו את מסד הנתונים.
 {% else %}התמונות נשמרות ליד מסד הנתונים.{% endif %}
 תמונות מפרוטוקולים: {{ store.images }}{% if store.missing_images %} (<b>{{ store.missing_images }} חסרות בדיסק</b>){% endif %} ·

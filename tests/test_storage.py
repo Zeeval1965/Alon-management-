@@ -60,7 +60,11 @@ class UploadPlaceTests(AppTestCase):
         with open(os.path.join(folder, "aaaaaaaaaaaaaaaa.png"), "wb") as f:
             f.write(b"png")
         html = self.login("admin@test").get("/admin").get_data(as_text=True)
-        self.assertIn("שמירת תמונות וקבצים", html)
+        self.assertIn("שמירת תמונות וקבצים: יש בעיה", html)
         self.assertIn("תמונות מפרוטוקולים: 2", html)
         self.assertIn("1 חסרות בדיסק", html)
         self.assertIn("ליד מסד הנתונים", html)  # the tests keep files in a temporary folder, not in the code
+
+    def test_admin_page_says_all_is_well(self):
+        html = self.login("admin@test").get("/admin").get_data(as_text=True)
+        self.assertIn("✓ שמירת תמונות וקבצים: תקין", html)
