@@ -4822,7 +4822,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
 </style></head><body>
 <header class="top"><div class="bar">
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
-{% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% for o in switch_sites %}<option value="{{ o.id }}" {% if o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
+{% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
 {% else %}<b class="site-name">{{ brand }}</b>{% endif %}
 {% if side or app_admin_url or home_url %}<nav class="side" aria-label="תפריט האתר">{% if not side and home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}</a>{% endfor %}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
@@ -5059,7 +5059,9 @@ def _side_menu():
         groups[-1]["items"].append(it)
     return {"side": side, "side_groups": groups, "side_title": title, "home_url": home_url,
             "app_admin_url": url_for("admin_overview") if me["is_admin"] else "",
-            "switch_sites": my_sites(me), "current_site_id": site_id or session.get("last_site_id")}
+            "switch_sites": my_sites(me), "current_site_id": site_id or session.get("last_site_id"),
+            # a page of no site (general administration, choosing a site) names no site as the current one
+            "on_site": bool(title)}
 
 
 def _pic_mark_maker(sid):
@@ -6317,7 +6319,7 @@ def admin_overview():
     hub = hub_groups(APP_HUB, current_contact(), None, counts)
     return page("ניהול כללי", HUB_TPL + """
 <h3>אתרים</h3>
-<p class="note">כל אתר מנוהל בנפרד. "ניהול אתר" פותח את כל המסכים של אותו אתר: קליטה, המשכיות, אנשים ודוחות.</p>
+<p class="note">דף זה משותף לכל האתרים, ולכן מופיעים בו כולם. כל אתר מנוהל בנפרד. "ניהול אתר" פותח את כל המסכים של אותו אתר: קליטה, המשכיות, אנשים ודוחות.</p>
 <table class="cards"><tr><th>אתר</th><th>פתוחות</th><th>נסגרו</th><th>אחוז סגירה</th><th>פרוטוקולים שפורסמו</th><th>מחיקה</th></tr>
 {% for r in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=r['s']['id']) }}">{{ r['s']['name'] }}</a> · <a href="{{ url_for('site_manage', site_id=r['s']['id']) }}">ניהול אתר</a> <form method="post" action="{{ url_for('admin_site_rename', site_id=r['s']['id']) }}" style="margin-top:4px"><input name="name" value="{{ r['s']['name'] }}" maxlength="60" required style="width:70%"><button>שנה שם</button></form></td>
 <td data-label="פתוחות">{{ r['kp']['open'] }}</td><td data-label="נסגרו">{{ r['kp']['closed'] }}</td><td data-label="אחוז סגירה">{{ r['pct'] }}%</td><td data-label="פרוטוקולים">{{ r['meetings'] }}</td>
