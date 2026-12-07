@@ -2380,7 +2380,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
+    "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
@@ -3324,8 +3324,40 @@ def assign_task(task_id):
     if not db().execute("SELECT 1 FROM task_assignments WHERE task_id=? AND is_responsible=1", (task_id,)).fetchone():
         db().execute("UPDATE task_assignments SET is_responsible=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
     db().commit()
+    if request.form.get("stay") == "1":
+        # from the site page: the task stays in its list and its "לטיפול" cell shows the new name
+        who = ", ".join(p["name"] for p in _linked_people(t["site_id"]).get(task_id, []))
+        return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message="המשימה שויכה.", who=who)
     return _task_reply(task_id, url_for("site_warnings", site_id=t["site_id"]), hide=True,
                        message="המשימה שויכה.")
+
+
+FAST_STATUSES = ("פתוחה", "בוצע", "לידיעה")  # the site page's quick buttons; every other status is in the popup
+
+
+@app.route("/tasks/<int:task_id>/target", methods=["POST"])
+def task_target(task_id):
+    """Supervisor sets a task's target from the site page: in N days, a date, or words such as למעקב."""
+    t = _guard_task(task_id)
+    days = request.form.get("in_days", type=int)
+    day = (request.form.get("target_day") or "").strip()
+    words = (request.form.get("target_text") or "").strip()
+    if days is not None:
+        if not 0 <= days <= 366:
+            abort(400)
+        target = (dt.date.today() + dt.timedelta(days=days)).strftime("%d.%m.%y")
+    elif day:
+        try:
+            target = dt.date.fromisoformat(day).strftime("%d.%m.%y")  # stored the way protocols write it
+        except ValueError:
+            abort(400)
+    elif words:
+        target = words[:60]
+    else:
+        abort(400)
+    db().execute("UPDATE tasks SET target_text=?, target_date=? WHERE id=?", (target, current_target_date(target), task_id))
+    db().commit()
+    return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message="היעד עודכן.", target=target)
 
 
 def _guard_task(task_id):
@@ -3651,14 +3683,14 @@ def _wants_json():
     return request.headers.get("X-Requested-With") == "fetch"
 
 
-def _task_reply(task_id, redirect_to, message="", hide=False):
+def _task_reply(task_id, redirect_to, message="", hide=False, **extra):
     """Browser forms keep the usual redirect. Script forms get the new state so the row updates in place."""
     if not _wants_json():
         return redirect(redirect_to)
     row = db().execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
     st = row["status"] if row else None
     hide = hide or st is None or st in CLOSED_STATUSES + INFO_STATUSES
-    return jsonify(ok=True, status=st, css=STATUS_CLASS.get(st, ""), hide=hide, message=message)
+    return jsonify(ok=True, status=st, css=STATUS_CLASS.get(st, ""), hide=hide, message=message, **extra)
 
 
 @app.route("/tasks/<int:task_id>/triage", methods=["POST"])
@@ -6289,8 +6321,12 @@ def site_view(site_id):
         (site_id, me["id"])).fetchall()} if me else set()
     late_ids = {t["id"] for t in open_t if priority_of(t, today) <= 1}  # overdue, or written "מיידי"
     latest_ids = {t["id"] for t in latest_tasks}
+    linked_map = _linked_people(site_id)
+    noone_ids = {t["id"] for t in open_t if not linked_map.get(t["id"]) and not (t["assignee_text"] or "").strip()}
+    notarget_ids = {t["id"] for t in open_t if not (t["target_text"] or "").strip()}
     filters = [("all", "כל הפתוחות", None), ("late", "באיחור ומיידי", late_ids),
-               ("mine", "שלי", mine_ids), ("latest", "מהפרוטוקול האחרון", latest_ids)]
+               ("mine", "שלי", mine_ids), ("latest", "מהפרוטוקול האחרון", latest_ids),
+               ("noone", "בלי אחראי", noone_ids), ("notarget", "בלי יעד", notarget_ids)]
     # someone who only carries out tasks starts on their own tasks
     default_f = "mine" if (not can_manage and mine_ids & {t["id"] for t in open_t}) else "all"
     f = request.args.get("f", default_f)
@@ -6402,17 +6438,152 @@ def site_view(site_id):
 סמן משימות בעמודה # ובחר משימה ראשית: <select name="main">{% for h in open_t %}<option value="{{ h['id'] }}">{{ h['public_no']|pubno }} · {{ (h['text'] or '')[:40] }}</option>{% endfor %}</select>
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
-{% for t in page_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="7" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}"><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" form="subitems-form" name="member" value="{{ t['id'] }}">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
-<details class="upd"><summary>עדכון</summary><form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
-<select name="status" style="width:100%;min-width:150px">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select>
-<input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;margin-top:4px"><button style="margin-top:4px">עדכון</button></form>{% if t['id'] in open_attachable %}<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}" style="margin-top:6px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200" style="max-width:100%;margin-bottom:4px"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt" style="max-width:100%"><button style="margin-top:4px">צרף קובץ או תמונה</button></form>{% endif %}</details></td>
+{% for t in page_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="7" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+{% if can_manage or t['id'] in mine_ids %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in open_attachable %}<button type="button" class="more-btn" data-more="{{ t['id'] }}">צירוף קובץ…</button>{% endif %}</td>
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
 <input type="hidden" name="next" value="{{ request.full_path }}">
 <input type="checkbox" {% if t['print_flag'] %}checked{% endif %} onchange="this.form.submit()" title="סמן להדפסה" aria-label="סימון להדפסה"></form></td></tr>{% endfor %}</table>
 {% else %}<p class="note">אין משימות פתוחות בסינון הזה.</p>{% endif %}
 {% if pages > 1 %}<nav class="pager" aria-label="עמודים">{% if page_no > 1 %}<a href="{{ page_url(page_no - 1) }}">הקודם</a>{% endif %}<span>עמוד {{ page_no }} מתוך {{ pages }}</span>{% if page_no < pages %}<a href="{{ page_url(page_no + 1) }}">הבא</a>{% endif %}</nav>{% endif %}
 </section>
+{% if page_t %}{% set a0 = page_t[0]['id'] %}{% if can_manage %}<div id="bulk-bar" class="bulk-bar" hidden><b>נבחרו <span id="bulk-n">0</span></b>
+<form class="seg" method="post" action="{{ url_for('task_status', task_id=a0) }}" data-fast data-bulk aria-label="עדכון לכל הנבחרות">{% for o in fast_main %}<button name="status" value="{{ o }}">{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="bulk">עוד…</button></form>
+<button type="button" class="secondary" id="bulk-clear">ניקוי בחירה</button></div>{% endif %}
+<dialog id="fast-dlg" class="fast-dlg" aria-labelledby="fd-title"><p style="margin:0 0 8px"><b id="fd-title"></b></p>
+<form method="post" action="{{ url_for('task_status', task_id=a0) }}" data-fast class="fd-sec" id="fd-status"><label>סטטוס <select name="status">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select></label>
+<input name="by" placeholder="מי טיפל (לא חובה)"><button>עדכון סטטוס</button></form>
+{% if can_manage %}<form method="post" action="{{ url_for('assign_task', task_id=a0) }}" data-fast class="fd-sec" id="fd-assign"><input type="hidden" name="stay" value="1"><label>הוספת אחראי לטיפול <select name="contact_id" required><option value="">בחירה מאנשי האתר…</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select></label><button>הוספה</button></form>
+<form method="post" action="{{ url_for('task_target', task_id=a0) }}" data-fast class="fd-sec" id="fd-target"><span class="fd-lbl">יעד</span><div class="quick"><button name="in_days" value="7">שבוע</button><button name="in_days" value="14">שבועיים</button><button name="in_days" value="30">חודש</button><button name="target_text" value="למעקב">למעקב</button></div>
+<div class="quick"><input type="date" name="target_day" aria-label="תאריך יעד"><button>קביעת תאריך</button></div></form>{% endif %}
+<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=a0) }}" class="fd-sec" id="fd-attach"><input type="hidden" name="next" value="{{ request.full_path }}"><span class="fd-lbl">צירוף קובץ או תמונה</span><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt"><button>צירוף</button></form>
+<p style="margin:10px 0 0;display:flex;gap:12px;align-items:center">{% if can_manage %}<a id="fd-edit" data-href="{{ url_for('task_edit', task_id=a0, next=request.full_path) }}" href="#">עריכה מלאה</a>{% endif %}<button type="button" class="secondary" onclick="this.closest('dialog').close()">סגירה</button></p></dialog>
+<div id="fast-toast" class="fast-toast" role="status" hidden><span></span> <button type="button">ביטול</button></div>
+<style>
+.seg{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 0}
+.seg button{padding:5px 10px;border:1px solid #C9CED6;background:#fff;color:#1F2937;border-radius:6px;font-size:14px;cursor:pointer}
+.seg button.on{background:#1A56B8;border-color:#1A56B8;color:#fff}
+.seg button[value="בוצע"]:not(.on):hover{border-color:#2E7D32;color:#2E7D32}
+.seg .more-btn,.more-btn{border-style:dashed}
+.bulk-bar{position:sticky;bottom:0;z-index:50;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;background:#1F2937;color:#fff;padding:10px 14px;border-radius:10px;margin:10px 0}
+.bulk-bar .seg{margin:0}.bulk-bar[hidden]{display:none}
+.fast-dlg{max-width:460px;width:calc(100% - 24px);text-align:right}
+.fd-sec{display:flex;flex-direction:column;gap:6px;border-top:1px solid #E5E7EB;padding:10px 0;margin:0}
+.fd-sec label{display:flex;flex-direction:column;gap:4px;font-weight:600}.fd-lbl{font-weight:600}
+.fd-sec .quick{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fast-dlg.bulk #fd-attach,.fast-dlg.bulk #fd-edit,.fast-dlg:not(.can-attach) #fd-attach{display:none}
+.fast-toast{position:fixed;bottom:96px;left:16px;right:16px;max-width:380px;margin:auto;padding:10px 14px;border-radius:8px;background:#2E7D32;color:#fff;z-index:9999;display:flex;gap:10px;align-items:center;justify-content:space-between;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+.fast-toast[hidden]{display:none}.fast-toast.bad{background:#C62828}
+.fast-toast button{background:transparent;color:#fff;border:1px solid #fff;border-radius:6px;padding:4px 10px}
+@media (max-width:640px){.fast-toast{bottom:auto;top:12px}.seg button{flex:1 1 0;min-height:44px;font-size:15px}.bulk-bar{position:fixed;left:8px;right:8px;bottom:8px;margin:0}.bulk-bar .seg{width:100%}
+.fast-dlg[open]{position:fixed;inset:auto 0 0 0;margin:0;max-width:none;width:100%;border-radius:14px 14px 0 0;max-height:85vh;overflow:auto}}
+</style>
+<script>
+(function(){
+  var dlg = document.getElementById('fast-dlg');
+  if (!dlg) return;
+  var bar = document.getElementById('bulk-bar');
+  function rowOf(id){ return document.querySelector('tr[data-task="' + id + '"]'); }
+  function picked(){ return Array.prototype.map.call(document.querySelectorAll('input.pick:checked'), function(c){ return c.value; })
+      .filter(function(id){ var r = rowOf(id); return r && r.style.display !== 'none'; }); }
+  function syncBar(){ if (!bar) return; var n = picked().length; bar.hidden = !n; document.getElementById('bulk-n').textContent = n; }
+  document.addEventListener('change', function(e){ if (e.target.classList && e.target.classList.contains('pick')) syncBar(); });
+  var clr = document.getElementById('bulk-clear');
+  if (clr) clr.addEventListener('click', function(){ document.querySelectorAll('input.pick:checked').forEach(function(c){ c.checked = false; }); syncBar(); });
+  var toastEl = document.getElementById('fast-toast'), toastTimer;
+  function toast(text, bad, undo){
+    toastEl.querySelector('span').textContent = text;
+    toastEl.classList.toggle('bad', !!bad);
+    var b = toastEl.querySelector('button'); b.hidden = !undo; b.onclick = function(){ toastEl.hidden = true; undo(); };
+    toastEl.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(function(){ toastEl.hidden = true; }, undo ? 7000 : 3500);
+  }
+  function post(tpl, id, fd){
+    return fetch(tpl.replace(/[/][0-9]+[/]/, '/' + id + '/'), {method: 'POST', body: fd, credentials: 'same-origin',
+        headers: {'X-Requested-With': 'fetch', 'Accept': 'application/json'}})
+      .then(function(r){ if (!r.ok) throw new Error('bad'); return r.json(); });
+  }
+  function show(id, d){
+    var row = rowOf(id); if (!row) return;
+    if (d.status){
+      row.dataset.status = d.status;
+      var pill = row.querySelector('td.st .pill'); if (pill){ pill.textContent = d.status; pill.className = 'pill ' + (d.css || ''); }
+      row.querySelectorAll('td.st .seg button[name=status]').forEach(function(b){ var on = b.value === d.status; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    }
+    if (d.who !== undefined){ var w = row.querySelector('td.who'); if (w) w.textContent = d.who; }
+    if (d.target !== undefined){ var g = row.querySelector('td.tgt'); if (g) g.textContent = d.target; }
+    if (d.hide){ row.style.display = 'none'; var c = row.querySelector('input.pick'); if (c) c.checked = false; }
+    else { row.style.display = ''; }
+  }
+  // one form, sent for one task or for each picked task; a status change can be undone from the message
+  function run(form, ids, extra){
+    var tpl = form.getAttribute('action');
+    var before = {};
+    ids.forEach(function(id){ var r = rowOf(id); before[id] = r ? r.dataset.status : ''; });
+    var buttons = form.querySelectorAll('button'); buttons.forEach(function(b){ b.disabled = true; });
+    var done = [], failed = 0, msg = '';
+    var chain = Promise.resolve();
+    ids.forEach(function(id){
+      chain = chain.then(function(){
+        var fd = new FormData(form); if (extra) fd.append(extra.name, extra.value);
+        return post(tpl, id, fd).then(function(d){ show(id, d); done.push({id: id, d: d}); msg = d.message || msg; })
+          .catch(function(){ failed++; });
+      });
+    });
+    chain.then(function(){
+      buttons.forEach(function(b){ b.disabled = false; });
+      if (dlg.open) dlg.close();
+      syncBar();
+      var changed = done.filter(function(x){ return x.d.status && before[x.id] && x.d.status !== before[x.id]; });
+      var text = failed ? ('לא נשמר ב-' + failed + ' משימות') : (ids.length > 1 ? ('עודכנו ' + done.length + ' משימות') : (msg || 'נשמר'));
+      var undo = (!failed && changed.length) ? function(){
+        changed.forEach(function(x){
+          var fd = new FormData(); fd.append('status', before[x.id]);
+          var tok = document.querySelector('#fd-status input[name=csrf_token]'); if (tok) fd.append('csrf_token', tok.value);
+          post(document.getElementById('fd-status').getAttribute('action'), x.id, fd).then(function(d){ show(x.id, d); })
+            .catch(function(){ toast('הביטול לא נשמר', true); });
+        });
+      } : null;
+      toast(text, !!failed, undo);
+    });
+  }
+  document.addEventListener('submit', function(e){
+    var f = e.target;
+    if (!f.matches || !f.matches('form[data-fast]')) return;
+    e.preventDefault();
+    var ids = f.hasAttribute('data-bulk') ? picked() : (f.dataset.ids ? [f.dataset.ids] : (dlg._ids || []));
+    if (!ids.length) return;
+    var extra = (e.submitter && e.submitter.name) ? {name: e.submitter.name, value: e.submitter.value} : null;
+    if (extra && f.id === 'fd-target') {
+      // a quick button sets the target by itself; the date field is only for its own button
+      var fd0 = f.querySelector('[name=target_day]'); var keep = fd0.value; fd0.value = '';
+      run(f, ids, extra); fd0.value = keep; return;
+    }
+    run(f, ids, extra);
+  });
+  document.addEventListener('click', function(e){
+    var b = e.target.closest && e.target.closest('[data-more]');
+    if (!b) return;
+    var key = b.getAttribute('data-more');
+    var ids = key === 'bulk' ? picked() : [key];
+    if (!ids.length) return;
+    dlg._ids = ids;
+    var row = rowOf(ids[0]);
+    var bulk = ids.length > 1 || key === 'bulk';
+    dlg.classList.toggle('bulk', bulk);
+    dlg.classList.toggle('can-attach', !bulk && !!(row && row.dataset.attach));
+    var mine = row && row.querySelector('td.st .seg');
+    var st = document.getElementById('fd-status'); if (st) st.hidden = !mine && !bulk;
+    var title = bulk ? ('עדכון ' + ids.length + ' משימות נבחרות') : ((row ? row.dataset.no + ' · ' : '') + (row ? row.querySelector('td[data-label="משימה"]').firstChild.textContent.trim().slice(0, 80) : ''));
+    document.getElementById('fd-title').textContent = title;
+    if (row && st) { st.querySelector('select').value = row.dataset.status; }
+    var att = document.getElementById('fd-attach');
+    att.setAttribute('action', att.getAttribute('action').replace(/[/][0-9]+[/]/, '/' + ids[0] + '/'));
+    var ed = document.getElementById('fd-edit');
+    if (ed) ed.href = ed.dataset.href.replace(/[/][0-9]+[/]/, '/' + ids[0] + '/');
+    dlg.showModal();
+  });
+})();
+</script>{% endif %}
 <div class="dash">
 <details class="more"><summary>משימות מהפרוטוקול האחרון{% if latest_date %} · {{ latest_date }}{% endif %} ({{ latest_tasks|length }})</summary><div class="dash-latest">
 {% if latest_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס</th></tr>
@@ -6487,7 +6658,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
 </style>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
         s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
-        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=_linked_people(site_id), rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=linked_map, mine_ids=mine_ids, people=site_people(site_id) if can_manage else [], fast_main=FAST_STATUSES, rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
