@@ -1257,12 +1257,17 @@ def membership_freq(membership_id):
 
 
 ADMIN_QUEUE_PAGE = """<p>שורות שהמערכת לא זיהתה בוודאות. לא נשמרו כמשימות עד לטיפול.</p>
-<table><tr><th>מזהה</th><th>אתר</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
-{% for q in items %}<tr class="open"><td>{{ q['id'] }}</td><td style="font-weight:bold;color:#C62828;font-size:16px">{{ q['site'] or 'ללא אתר' }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
+{% if items %}<form id="qbulk" method="post" action="{{ url_for('admin_queue_bulk') }}" onsubmit="return confirm('לסגור את השורות שסומנו בלי ליצור מהן משימות?')">
+<input type="hidden" name="site" value="{{ site_id or 'all' }}">
+<p><label><input type="checkbox" onclick="var on=this.checked;document.querySelectorAll('input[name=qid]').forEach(function(b){b.checked=on})"> סימון הכל ({{ items|length }})</label>
+<button class="secondary">סגירת המסומנות בלי יצירה</button>
+<span class="note">שורות ישנות שכבר נקלטו כמשימות בפרוטוקולים מאוחרים יותר אפשר לסגור כך יחד.</span></p></form>{% endif %}
+<table><tr><th><span class="note">סימון</span></th><th>מזהה</th><th>אתר</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
+{% for q in items %}<tr class="open"><td><input type="checkbox" name="qid" value="{{ q['id'] }}" form="qbulk" aria-label="סימון שורה {{ q['id'] }}"></td><td>{{ q['id'] }}</td><td style="font-weight:bold;color:#C62828;font-size:16px">{{ q['site'] or 'ללא אתר' }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
 <td>{{ q['topic'] }}</td><td>{{ q['task'] }}</td><td>{{ q['target'] }}</td>
 <td><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}">
 <button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop">סגור בלי יצירה</button>
-</form></td></tr>{% else %}<tr><td colspan="8">{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים{% endif %}</td></tr>{% endfor %}
+</form></td></tr>{% else %}<tr><td colspan="9">{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים{% endif %}</td></tr>{% endfor %}
 </table>"""
 
 
@@ -2367,9 +2372,8 @@ def _session_expired():
         return False
     now = dt.datetime.now().timestamp()
     since, seen = session.get("since"), session.get("seen")
-    if since is None:  # signed in before this rule: counted from now
-        session["since"] = session["seen"] = now
-        return False
+    if since is None:  # signed in before this rule: it carries the earlier sign-in's site, so it ends once
+        return True
     if now - since > SESSION_MAX_HOURS * 3600 or (seen and now - seen > SESSION_IDLE_HOURS * 3600):
         return True
     if not seen or now - seen > 60:
@@ -2985,6 +2989,20 @@ def admin_queue():
         items.append({"id": r["id"], "site": r["site_name"] or "", "reason": r["reason"], "num": d.get("number", ""),
                       "topic": d.get("topic", ""), "task": d.get("task", ""), "target": d.get("target", "")})
     return page("תור מנהל מערכת", SITE_PICK_FORM + ADMIN_QUEUE_PAGE, items=items, sites=sites, site_id=site_id)
+
+
+@app.route("/admin/queue/bulk-close", methods=["POST"])
+def admin_queue_bulk():
+    """Administrator only (not in SECTION_OF): close many queued rows at once without creating tasks."""
+    ids = [int(x) for x in request.form.getlist("qid") if x.isdigit()]
+    done = 0
+    for qid in ids:
+        done += db().execute("UPDATE admin_queue SET status=? WHERE id=? AND status='פתוח'",
+                             ("נסגר בלי יצירה", qid)).rowcount
+    db().commit()
+    flash(f"{done} שורות נסגרו בלי יצירת משימות.")
+    site = request.form.get("site") or "all"
+    return redirect(url_for("admin_queue", site=site if site == "all" or site.isdigit() else "all"))
 
 
 @app.route("/admin/queue/<int:qid>/resolve", methods=["POST"])

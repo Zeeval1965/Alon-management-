@@ -48,6 +48,17 @@ class SessionEndTests(AppTestCase):
             s["seen"] = dt.datetime.now().timestamp() - 3600
         self.assertEqual(c.get("/sites/1").status_code, 200)
 
+    def test_a_sign_in_from_before_the_rule_ends_once(self):
+        """A session without the sign-in time still holds the site of an earlier sign-in: it ends."""
+        c = self.login("admin@test")
+        with c.session_transaction() as s:
+            s.pop("since", None)
+            s["last_site_id"] = 1
+        self.assertIn("/login?expired=1", c.get("/admin").headers.get("Location", ""))
+        r = c.post("/login", data={"email": "admin@test", "password": "pw"})
+        self.assertTrue(r.headers["Location"].endswith("/choose-site"))
+        self.assertIn('href="/choose-site" aria-label="דף הבית"', c.get("/admin").get_data(as_text=True))
+
 
 if __name__ == "__main__":
     unittest.main()

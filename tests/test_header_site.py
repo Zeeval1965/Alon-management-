@@ -59,6 +59,19 @@ class AdminScreensFollowTheSiteTests(AppTestCase):
         html = self.c.get("/contacts/import?site_id=1").get_data(as_text=True)
         self.assertIn('<option value="1" selected>', html)
 
+    def test_queue_rows_close_together_admin_only(self):
+        with A.app.app_context():
+            ids = [r[0] for r in A.db().execute("SELECT id FROM admin_queue ORDER BY id").fetchall()]
+        self.assertEqual(self.login("sup@test").post("/admin/queue/bulk-close", data={"qid": ids}).status_code, 403)
+        r = self.c.post("/admin/queue/bulk-close", data={"qid": [str(ids[0])], "site": "all"})
+        self.assertIn("/admin/queue?site=all", r.headers["Location"])
+        with A.app.app_context():
+            st = dict(A.db().execute("SELECT id, status FROM admin_queue").fetchall())
+        self.assertEqual(st[ids[0]], "נסגר בלי יצירה")
+        self.assertEqual(st[ids[1]], "פתוח")
+        html = self.c.get("/admin/queue?site=all").get_data(as_text=True)
+        self.assertIn("סגירת המסומנות בלי יצירה", html)
+
 
 if __name__ == "__main__":
     unittest.main()
