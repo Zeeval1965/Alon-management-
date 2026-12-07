@@ -1260,11 +1260,16 @@ ADMIN_QUEUE_PAGE = """<p>שורות שהמערכת לא זיהתה בוודאו�
 {% if items %}<form id="qbulk" method="post" action="{{ url_for('admin_queue_bulk') }}" onsubmit="return confirm('לסגור את השורות שסומנו בלי ליצור מהן משימות?')">
 <input type="hidden" name="site" value="{{ site_id or 'all' }}">
 <p><label><input type="checkbox" onclick="var on=this.checked;document.querySelectorAll('input[name=qid]').forEach(function(b){b.checked=on})"> סימון הכל ({{ items|length }})</label>
+{% if found_count %}<button type="button" class="secondary" onclick="document.querySelectorAll('input[name=qid][data-sure]').forEach(function(b){b.checked=true})">סימון {{ found_count }} השורות שכבר קיימות כמשימה</button>{% endif %}
 <button class="secondary">סגירת המסומנות בלי יצירה</button>
 <span class="note">שורות ישנות שכבר נקלטו כמשימות בפרוטוקולים מאוחרים יותר אפשר לסגור כך יחד.</span></p></form>{% endif %}
 <table><tr><th><span class="note">סימון</span></th><th>מזהה</th><th>אתר</th><th>סיבה</th><th>מספר</th><th>נושא</th><th>משימה</th><th>יעד</th><th>פעולה</th></tr>
-{% for q in items %}<tr class="open"><td><input type="checkbox" name="qid" value="{{ q['id'] }}" form="qbulk" aria-label="סימון שורה {{ q['id'] }}"></td><td>{{ q['id'] }}</td><td style="font-weight:bold;color:#C62828;font-size:16px">{{ q['site'] or 'ללא אתר' }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
-<td>{{ q['topic'] }}</td><td>{{ q['task'] }}</td><td>{{ q['target'] }}</td>
+{% for q in items %}<tr class="open"><td><input type="checkbox" name="qid" value="{{ q['id'] }}" form="qbulk"{% if q['found'] and q['found']['sure'] %} data-sure="1"{% endif %} aria-label="סימון שורה {{ q['id'] }}"></td><td>{{ q['id'] }}</td><td style="font-weight:bold;color:#C62828;font-size:16px">{{ q['site'] or 'ללא אתר' }}</td><td>{{ q['reason'] }}</td><td>{{ q['num'] }}</td>
+<td>{{ q['topic'] }}</td><td>{{ q['task'] }}
+{% set f = q['found'] %}{% if f %}<div class="note" style="margin-top:6px;color:{{ '#1D6B33' if f['sure'] else '#8A4B00' }}">{{ 'כבר קיימת כמשימה' if f['sure'] else 'דומה למשימה' }}
+<a href="{{ url_for('site_search', site_id=q['site_id'], kind='משימות', q=f['public_no']) }}">{{ f['public_no']|pubno }}</a> ({{ f['status'] }}{% if f['day'] %} · בפרוטוקול {{ f['day'] }}{% endif %}) · {{ f['share'] }}% מהמילים
+{% if not f['sure'] %}<br>{{ f['text']|truncate(140) }}{% endif %}</div>{% endif %}
+{% if q['words'] and q['site_id'] %}<div class="note"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></div>{% endif %}</td><td>{{ q['target'] }}</td>
 <td><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}">
 <button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop">סגור בלי יצירה</button>
 </form></td></tr>{% else %}<tr><td colspan="9">{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים{% endif %}</td></tr>{% endfor %}
@@ -2984,11 +2989,62 @@ def admin_queue():
         """SELECT q.*, s.name AS site_name FROM admin_queue q LEFT JOIN sites s ON s.id = q.site_id
            WHERE q.status='פתוח'""" + where + " ORDER BY q.id", args).fetchall()
     items = []
+    finders = {}
     for r in rows:
         d = json.loads(r["item_json"])
-        items.append({"id": r["id"], "site": r["site_name"] or "", "reason": r["reason"], "num": d.get("number", ""),
-                      "topic": d.get("topic", ""), "task": d.get("task", ""), "target": d.get("target", "")})
-    return page("תור מנהל מערכת", SITE_PICK_FORM + ADMIN_QUEUE_PAGE, items=items, sites=sites, site_id=site_id)
+        if r["site_id"] not in finders:
+            finders[r["site_id"]] = _existing_finder(r["site_id"])
+        items.append({"id": r["id"], "site": r["site_name"] or "", "site_id": r["site_id"], "reason": r["reason"],
+                      "num": d.get("number", ""), "topic": d.get("topic", ""), "task": d.get("task", ""),
+                      "target": d.get("target", ""), "found": finders[r["site_id"]](d.get("task", "")),
+                      "words": " ".join(_search_words(d.get("task", "")))})
+    found = sum(1 for i in items if i["found"] and i["found"]["sure"])
+    return page("תור מנהל מערכת", SITE_PICK_FORM + ADMIN_QUEUE_PAGE, items=items, sites=sites, site_id=site_id,
+                found_count=found)
+
+
+QUEUE_SURE_SHARE = 0.85  # the row's words found in one task or protocol row: it is already recorded
+QUEUE_SIMILAR_SHARE = 0.5
+
+
+def _search_words(text, n=4):
+    """The row's longest words, for a protocol search link (every word must appear)."""
+    words = sorted(dict.fromkeys(task_hygiene.normalize_text(text)), key=lambda w: (-len(w), w))
+    return [w for w in words if not w.isdigit()][:n]
+
+
+def _existing_finder(site_id):
+    """Returns find(text): the task of this site whose wording, or one of whose protocol rows, holds the text.
+    Compares words only within this site. None when nothing shares at least half of the row's words."""
+    cands = []
+    for t in db().execute("SELECT id, public_no, text, status FROM tasks WHERE site_id=? AND status != 'בוטלה'",
+                          (site_id,)).fetchall():
+        cands.append((task_hygiene.normalize_text(t["text"]), t, ""))
+    for o in db().execute("""SELECT o.text, m.meeting_date, t.id, t.public_no, t.text AS ttext, t.status
+                             FROM task_occurrences o JOIN tasks t ON t.id = o.task_id
+                             LEFT JOIN meetings m ON m.id = o.meeting_id
+                             WHERE t.site_id=? AND t.status != 'בוטלה'""", (site_id,)).fetchall():
+        cands.append((task_hygiene.normalize_text(o["text"]),
+                      {"id": o["id"], "public_no": o["public_no"], "text": o["ttext"], "status": o["status"]},
+                      o["meeting_date"] or ""))
+
+    def find(text):
+        words = task_hygiene.normalize_text(text)
+        if len(words) < 3:
+            return None
+        best = None
+        for cw, t, day in cands:
+            if not cw:
+                continue
+            share = len(words & cw) / len(words)
+            if best is None or share > best[0]:
+                best = (share, t, day)
+        if best is None or best[0] < QUEUE_SIMILAR_SHARE:
+            return None
+        share, t, day = best
+        return {"share": round(100 * share), "sure": share >= QUEUE_SURE_SHARE, "task_id": t["id"],
+                "public_no": t["public_no"], "text": t["text"], "status": t["status"], "day": day}
+    return find
 
 
 @app.route("/admin/queue/bulk-close", methods=["POST"])
