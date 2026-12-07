@@ -1334,7 +1334,48 @@ QUEUE_REVIEW_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 </div>"""
 
 
-UPLOAD_DIR = os.environ.get("APP_UPLOAD_DIR") or os.path.join(os.path.dirname(__file__), "uploads")
+# Pictures and attached files. Without APP_UPLOAD_DIR they are kept next to the database: on Render the code
+# folder is replaced at every deploy, while the database sits on the lasting disk.
+CODE_UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
+UPLOAD_DIR = os.environ.get("APP_UPLOAD_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "uploads")
+
+
+def bring_old_uploads(old=CODE_UPLOAD_DIR, new=None):
+    """Copies files left in the old folder (inside the code) to the lasting one, keeping what is already there.
+    Returns how many were copied. Never stops the start of the application."""
+    import shutil
+    new = new or UPLOAD_DIR
+    copied = 0
+    try:
+        if os.path.abspath(old) == os.path.abspath(new) or not os.path.isdir(old):
+            return 0
+        for root, _, files in os.walk(old):
+            for name in files:
+                src = os.path.join(root, name)
+                dst = os.path.join(new, os.path.relpath(src, old))
+                if not os.path.exists(dst):
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(src, dst)
+                    copied += 1
+    except OSError:
+        pass
+    return copied
+
+
+def storage_status():
+    """Where pictures and files are kept, and how many the database lists that are missing on disk."""
+    imgs = db().execute("SELECT site_id, file FROM task_images").fetchall()
+    atts = db().execute("SELECT site_id, task_id, stored_name FROM task_attachments").fetchall()
+    miss_img = sum(1 for r in imgs if not os.path.exists(
+        os.path.join(UPLOAD_DIR, "protocol_images", str(r["site_id"]), r["file"])))
+    miss_att = sum(1 for r in atts if not os.path.exists(
+        os.path.join(UPLOAD_DIR, "task_files", str(r["site_id"]), str(r["task_id"]), r["stored_name"])))
+    in_code = os.path.abspath(UPLOAD_DIR).startswith(os.path.dirname(os.path.abspath(__file__)) + os.sep)
+    return {"dir": UPLOAD_DIR, "in_code": in_code, "images": len(imgs), "attachments": len(atts),
+            "missing_images": miss_img, "missing_attachments": miss_att}
+
+
+bring_old_uploads()
 SECTION_NAV = """<p class="subnav"><a href="{{ url_for('decisions_view', site_id=site_id) }}">החלטות</a> |
 <a href="{{ url_for('supervision_view', site_id=site_id) }}">דוחות פיקוח</a> |
 <a href="{{ url_for('plans_view', site_id=site_id) }}">תוכניות</a> |
@@ -6735,6 +6776,13 @@ def admin_overview():
               "weekly": db().execute("SELECT COUNT(*) FROM meetings WHERE kind='שבועית'").fetchone()[0]}
     hub = hub_groups(APP_HUB, current_contact(), None, counts)
     return page("ניהול כללי", HUB_TPL + """
+<div class="note" style="border:1px solid {{ '#C62828' if store.in_code or store.missing_images or store.missing_attachments else '#2E7D32' }};border-radius:8px;padding:8px 12px;margin:8px 0">
+<b>שמירת תמונות וקבצים:</b>
+{% if store.in_code %}התמונות נשמרות בתוך תיקיית הקוד ונמחקות בכל עדכון גרסה. יש לחבר דיסק קבוע ב-Render ולשים עליו את מסד הנתונים.
+{% else %}התמונות נשמרות ליד מסד הנתונים.{% endif %}
+תמונות מפרוטוקולים: {{ store.images }}{% if store.missing_images %} (<b>{{ store.missing_images }} חסרות בדיסק</b>){% endif %} ·
+קבצים מצורפים: {{ store.attachments }}{% if store.missing_attachments %} (<b>{{ store.missing_attachments }} חסרים בדיסק</b>){% endif %}
+{% if store.missing_images or store.missing_attachments %}<br>תמונה חסרה חוזרת רק בהעלאה מחדש של הפרוטוקול שלה.{% endif %}</div>
 <h3>אתרים</h3>
 <p class="note">דף זה משותף לכל האתרים, ולכן מופיעים בו כולם. כל אתר מנוהל בנפרד. "ניהול אתר" פותח את כל המסכים של אותו אתר: קליטה, המשכיות, אנשים ודוחות.</p>
 <table class="cards"><tr><th>אתר</th><th>פתוחות</th><th>נסגרו</th><th>אחוז סגירה</th><th>פרוטוקולים שפורסמו</th><th>מחיקה</th></tr>
@@ -6776,7 +6824,7 @@ def admin_overview():
 {% else %}<p class="note">אין פריטים הממתינים לבדיקה.</p>{% endfor %}
 <h4>מיילים אחרונים</h4>
 <table class="cards"><tr><th>התקבל</th><th>שולח</th><th>נושא</th><th>סטטוס</th></tr>{% for m in mail_inbox %}<tr><td data-label="התקבל">{{ m['received'] }}</td><td data-label="שולח">{{ m['sender'] }}</td><td data-label="נושא">{{ m['subject'] }}</td><td data-label="סטטוס">{{ m['status'] }}</td></tr>{% else %}<tr><td colspan="4">אין עדיין</td></tr>{% endfor %}</table>
-""", rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
+""", store=storage_status(), rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
         headers=headers, field_labels=field_labels, url_for=url_for, hub=hub)
 
 
