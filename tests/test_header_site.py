@@ -48,11 +48,16 @@ class AdminScreensFollowTheSiteTests(AppTestCase):
         html = self.c.get("/admin/queue?site=all").get_data(as_text=True)
         self.assertIn("שורת הלל", html)
 
-    def test_roles_sync_and_contacts_import_preselect_the_current_site(self):
+    def test_people_screens_never_take_the_site_visited_last(self):
+        """Contacts import and roles sync apply to a site chosen on purpose, not to the site visited last."""
         for url in ("/roles/sync", "/contacts/import"):
             html = self.c.get(url).get_data(as_text=True)
-            self.assertIn(f'<option value="{self.other}" selected>', html, url)
+            self.assertNotIn(f'<option value="{self.other}" selected>', html, url)
             self.assertNotIn('<option value="1" selected>', html, url)
+            self.assertIn('<option value="" disabled selected>בחר אתר</option>', html, url)
+        # the site's own link names its site
+        html = self.c.get("/contacts/import?site_id=1").get_data(as_text=True)
+        self.assertIn('<option value="1" selected>', html)
 
 
 if __name__ == "__main__":

@@ -744,10 +744,21 @@ class BulkDeleteTests(AppTestCase):
         admin = self.db_val("SELECT id FROM contacts WHERE email='admin@test'")
         cons = self.db_val("SELECT id FROM contacts WHERE email='cons@test'")
         c = self.login("admin@test")
-        c.post("/contacts/bulk-delete", data={"site_id": "1", "ids": [str(owner), str(admin), str(cons)]})
+        c.post("/contacts/bulk-delete", data={"ids": [str(owner), str(admin), str(cons)]})
         self.assertIsNone(self.db_val("SELECT id FROM contacts WHERE id=?", (owner,)))
         self.assertIsNone(self.db_val("SELECT id FROM contacts WHERE id=?", (cons,)))
         self.assertIsNotNone(self.db_val("SELECT id FROM contacts WHERE id=?", (admin,)))
+
+    def test_from_a_site_list_people_leave_that_site_only(self):
+        cons = self.db_val("SELECT id FROM contacts WHERE email='cons@test'")
+        with A.app.app_context():
+            other = A.db().execute("INSERT INTO sites(name) VALUES ('ורשה')").lastrowid
+            A.db().execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?,'יועצים')", (other, cons))
+            A.db().commit()
+        self.login("admin@test").post("/contacts/bulk-delete", data={"site_id": "1", "ids": [str(cons)]})
+        self.assertIsNotNone(self.db_val("SELECT id FROM contacts WHERE id=?", (cons,)))
+        self.assertIsNone(self.db_val("SELECT 1 FROM memberships WHERE contact_id=? AND site_id=1", (cons,)))
+        self.assertIsNotNone(self.db_val("SELECT 1 FROM memberships WHERE contact_id=? AND site_id=?", (cons, other)))
 
     def test_others_cannot_bulk_delete(self):
         cons = self.db_val("SELECT id FROM contacts WHERE email='cons@test'")
@@ -758,8 +769,8 @@ class BulkDeleteTests(AppTestCase):
     def test_admin_sees_selection_controls_others_do_not(self):
         html_admin = self.login("admin@test").get("/sites/1/contacts").get_data(as_text=True)
         html_sup = self.login("sup@test").get("/sites/1/contacts").get_data(as_text=True)
-        self.assertIn("מחיקת הנבחרים", html_admin)
-        self.assertNotIn("מחיקת הנבחרים", html_sup)
+        self.assertIn("הסרת הנבחרים מהאתר", html_admin)
+        self.assertNotIn("הסרת הנבחרים מהאתר", html_sup)
 
 
 class AmbiguousFirstNameTests(AutoAssignTests):

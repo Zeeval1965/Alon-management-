@@ -2347,6 +2347,36 @@ def is_manager(contact):
                         (contact["id"],)).fetchone() is not None
 
 
+# A sign-in lasts while it is used: after SESSION_IDLE_HOURS without a request, or SESSION_MAX_HOURS after
+# signing in, the server ends it, even if the browser kept its cookie (a browser that restores its tabs).
+SESSION_IDLE_HOURS = float(os.environ.get("SESSION_IDLE_HOURS", "8"))
+SESSION_MAX_HOURS = float(os.environ.get("SESSION_MAX_HOURS", "24"))
+
+
+def start_session(contact_id):
+    """A fresh sign-in: nothing of the previous one is kept (no last site), so it starts from the site choice."""
+    session.clear()
+    now = dt.datetime.now().timestamp()
+    session["cid"] = contact_id
+    session["since"] = session["seen"] = now
+
+
+def _session_expired():
+    """True when the signed-in session has run out. Marks the session as used (at most once a minute)."""
+    if "cid" not in session:
+        return False
+    now = dt.datetime.now().timestamp()
+    since, seen = session.get("since"), session.get("seen")
+    if since is None:  # signed in before this rule: counted from now
+        session["since"] = session["seen"] = now
+        return False
+    if now - since > SESSION_MAX_HOURS * 3600 or (seen and now - seen > SESSION_IDLE_HOURS * 3600):
+        return True
+    if not seen or now - seen > 60:
+        session["seen"] = now
+    return False
+
+
 def current_contact():
     if "cid" not in session:
         return None
@@ -2667,6 +2697,10 @@ def access_decision(me, endpoint, view_args, method):
 
 @app.before_request
 def require_access():
+    if _session_expired():
+        session.clear()
+        if request.endpoint not in PUBLIC_ENDPOINTS and request.endpoint is not None:
+            return redirect(url_for("login", expired=1))
     me = current_contact()
     if request.endpoint == "sites" and me is not None and not me["is_admin"]:
         # the list of all sites is the administrator's; anyone else goes home to their own site
@@ -2820,7 +2854,7 @@ def login():
         pw = request.form.get("password") or ""
         row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
-            session["cid"] = row["id"]
+            start_session(row["id"])
             mine = my_sites(row)
             # one site: straight in; more than one: the person picks the site to open
             if len(mine) == 1:
@@ -2828,10 +2862,10 @@ def login():
             return redirect(url_for("choose_site"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
-        PAGE_CSS + """<h1>כניסה</h1><p style="color:#C62828">{{ error }}</p>
+        PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}<p style="color:#C62828">{{ error }}</p>
 <form method="post"><input name="email" placeholder="דוא״ל" required>
 <input name="password" type="password" placeholder="סיסמה" required>
-<button>כניסה</button></form>""", error=error)
+<button>כניסה</button></form>""", error=error, expired=request.args.get("expired") == "1")
 
 
 @app.route("/choose-site")
@@ -2871,7 +2905,7 @@ def switch_site():
 
 @app.route("/logout")
 def logout():
-    session.pop("cid", None)
+    session.clear()  # the next sign-in starts from the site choice, with no site of this one
     return redirect(url_for("login"))
 
 
@@ -4692,7 +4726,7 @@ def site_contacts(site_id):
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import', site_id=s['id']) }}">ייבוא או עדכון רשימת אנשי הקשר של האתר מקובץ</a></p>
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
-{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'למחוק את האנשים שסומנו? הפעולה אינה הפיכה.')">{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'להסיר את האנשים שסומנו מהאתר {{ s['name'] }} בלבד? הם יישארו באתרים האחרים.')">{% endif %}
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
 <th>שם</th><th>ארגון</th><th>תפקיד באתר</th>{% if show_phone %}<th>טלפון</th><th>נייד</th>{% endif %}{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
@@ -4700,7 +4734,7 @@ def site_contacts(site_id):
 <td>{{ r['site_roles'] }}</td>{% if show_phone %}<td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% endif %}{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
 {% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}
 {% if is_admin %}<button type="submit" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>{% else %}<form method="post" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" style="display:inline"><button>הסר מהאתר</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
-{% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>מחיקת הנבחרים</button> <span class="note">המחיקה מוחקת את האדם מכל האתרים. מנהל המערכת לא נמחק.</span></p>{% endif %}
+{% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>הסרת הנבחרים מהאתר</button> <span class="note">ההסרה חלה על האתר {{ s['name'] }} בלבד; האנשים נשארים באתרים האחרים שלהם. מנהל המערכת לא מוסר.</span></p>{% endif %}
 {% if is_admin %}</form>{% endif %}
 """, rows=rows, s=s, url_for=url_for, can_edit=is_task_manager(current_contact(), site_id),
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
@@ -4710,15 +4744,24 @@ def site_contacts(site_id):
 
 @app.route("/contacts/bulk-delete", methods=["POST"])
 def contacts_bulk_delete():
-    """Administrator only (not listed in SECTION_OF, so require_access blocks everyone else)."""
+    """Administrator only (not listed in SECTION_OF, so require_access blocks everyone else).
+    From a site's list (site_id given) the people are removed from that site only: they stay on their other
+    sites, and only their assignments on this site's tasks go. Without a site they are deleted everywhere."""
     me = current_contact()
     site_id = request.form.get("site_id", type=int)
+    if site_id is not None and not db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone():
+        abort(404)
     ids = [int(x) for x in request.form.getlist("ids") if x.isdigit()]
     for cid in ids:
         if cid == me["id"]:
             continue
         row = db().execute("SELECT is_admin FROM contacts WHERE id=?", (cid,)).fetchone()
         if row is None or row["is_admin"]:
+            continue
+        if site_id:
+            db().execute("DELETE FROM task_assignments WHERE contact_id=? AND task_id IN (SELECT id FROM tasks WHERE site_id=?)",
+                         (cid, site_id))
+            db().execute("DELETE FROM memberships WHERE contact_id=? AND site_id=?", (cid, site_id))
             continue
         db().execute("DELETE FROM task_assignments WHERE contact_id=?", (cid,))
         db().execute("DELETE FROM memberships WHERE contact_id=?", (cid,))
@@ -5050,10 +5093,9 @@ def _side_menu():
         home_url = url_for("site_view", site_id=site_id)
     else:
         # a page of no site (the admin pages): back to the site last opened, not to the first site
-        last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id") or me["last_site_id"],)).fetchone() \
-            or db().execute("SELECT id FROM sites ORDER BY id LIMIT 1").fetchone()
-        if last is not None:
-            home_url = url_for("site_view", site_id=last["id"])
+        last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
+        # no site opened since signing in: the site choice, never the first site or the one of an earlier sign-in
+        home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("choose_site")
     groups = []
     for it in side:
         if not groups or groups[-1]["name"] != it["group"]:
@@ -5206,7 +5248,9 @@ def _role_plan(rows, site_id):
 
 @app.route("/roles/sync", methods=["GET"])
 def roles_sync():
-    all_sites, chosen = _admin_site_pick(allow_all=False)
+    # people are always filed under a site chosen on purpose: the site's own link, or a choice here,
+    # never the site visited last
+    all_sites, chosen = _admin_site_pick(allow_all=False, follow_last=False)
     return page("סנכרון תפקידים לפי קובץ (למנהל המערכת)", """
 <p class="note">לכל איש קשר שמופיע בקובץ, התפקידים באתר יהיו בדיוק אלה שבקובץ. אנשים שלא בקובץ לא ישתנו. לפני האישור תראה מה יתווסף ומה יוסר.</p>
 <form method="post" action="{{ url_for('roles_sync_preview') }}" enctype="multipart/form-data">
@@ -5239,7 +5283,7 @@ def roles_sync_preview():
     plan = _role_plan(rows, site_id)
     site = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     return page("בדיקת סנכרון תפקידים", """
-<p>אתר: <b>{{ site_name }}</b>. זו תצוגה מקדימה בלבד: עדיין לא נשמר דבר.</p>
+<p class="flash">הסנכרון יחול על האתר: <b>{{ site_name }}</b> בלבד. זו תצוגה מקדימה: עדיין לא נשמר דבר.</p>
 <table><tr><th>דוא"ל</th><th>שם</th><th>תפקידים היום</th><th>בקובץ</th><th>יתווסף</th><th>יוסר</th><th>סטטוס</th></tr>
 {% for p in plan %}<tr><td dir="ltr">{{ p['email'] }}</td><td>{{ p['name'] }}</td>
 <td>{{ (p['current'] or [])|join(', ') }}</td><td>{{ (p['desired'] or [])|join(', ') }}</td>
@@ -5391,7 +5435,9 @@ def contact_delete(contact_id):
 
 @app.route("/contacts/import", methods=["GET"])
 def contacts_import():
-    all_sites, chosen = _admin_site_pick(allow_all=False)
+    # people are always filed under a site chosen on purpose: the site's own link, or a choice here,
+    # never the site visited last
+    all_sites, chosen = _admin_site_pick(allow_all=False, follow_last=False)
     return page("ייבוא אנשי קשר", """
 <form method="post" action="{{ url_for('contacts_import_preview') }}" enctype="multipart/form-data">
 <p><label>אתר: <select name="site_id" required>
@@ -5449,7 +5495,8 @@ def contacts_import_preview():
     replace = request.form.get("replace") == "1"
     leaving = _site_members_not_in(site_id, {(r.get("email") or "").strip().lower() for r in rows}) if replace else []
     return page("בדיקה לפני ייבוא", """
-<p>אתר: <b>{{ site_name }}</b> | שורות בקובץ: {{ rows|length }}. סמן או בטל את הסימון "ייובא" לכל שורה, ערוך כל שדה לפי הצורך, ואז לחץ על אישור.</p>
+<p class="flash">הייבוא יחול על האתר: <b>{{ site_name }}</b> בלבד.</p>
+<p>שורות בקובץ: {{ rows|length }}. סמן או בטל את הסימון "ייובא" לכל שורה, ערוך כל שדה לפי הצורך, ואז לחץ על אישור.</p>
 <form method="post" action="{{ url_for('contacts_import_confirm') }}">
 <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="site_id" value="{{ site_id }}">
 {% if replace %}<h2>יוסרו מהאתר {{ site_name }} ({{ leaving|length }})</h2>
@@ -7329,7 +7376,7 @@ def unify_kinds_view():
 """, rows=rows)
 
 
-def _admin_site_pick(allow_all=True):
+def _admin_site_pick(allow_all=True, follow_last=True):
     """A general-admin screen that shows one site's things: the site chosen in ?site=, else the site the
     admin last worked in (never silently the first site). 'all' (where allowed) shows every site: None."""
     sites = db().execute("SELECT id, name FROM sites ORDER BY name").fetchall()
@@ -7339,7 +7386,9 @@ def _admin_site_pick(allow_all=True):
         return sites, None
     if pick and pick.isdigit() and int(pick) in known:
         return sites, int(pick)
-    last = session.get("last_site_id") or current_contact()["last_site_id"]
+    if not follow_last:
+        return sites, None
+    last = session.get("last_site_id")  # this sign-in only
     return sites, (last if last in known else None)
 
 
@@ -7576,7 +7625,7 @@ def guest_enter(token):
     row = db().execute("SELECT * FROM contacts WHERE is_guest=1 AND guest_token_hash=?", (h,)).fetchone()
     if row is None or not row["expires_at"] or row["expires_at"] < dt.datetime.now().isoformat(timespec="minutes"):
         return page("הקישור פג תוקף", "<p>הקישור אינו פעיל יותר. בקשו מהמנהל קישור חדש.</p>"), 410
-    session["cid"] = row["id"]
+    start_session(row["id"])
     m = db().execute("SELECT site_id FROM memberships WHERE contact_id=? LIMIT 1", (row["id"],)).fetchone()
     return redirect(url_for("site_view", site_id=m["site_id"]) if m else url_for("sites"))
 
