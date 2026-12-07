@@ -1262,7 +1262,7 @@ ADMIN_QUEUE_PAGE = """<p>שורות שהמערכת לא זיהתה בוודאו�
 <td>{{ q['topic'] }}</td><td>{{ q['task'] }}</td><td>{{ q['target'] }}</td>
 <td><form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}">
 <button name="action" value="new">הוסף כמשימה חדשה</button> <button name="action" value="drop">סגור בלי יצירה</button>
-</form></td></tr>{% else %}<tr><td colspan="8">אין פריטים פתוחים</td></tr>{% endfor %}
+</form></td></tr>{% else %}<tr><td colspan="8">{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים{% endif %}</td></tr>{% endfor %}
 </table>"""
 
 
@@ -2940,15 +2940,17 @@ def progress_view(site_id):
 
 @app.route("/admin/queue")
 def admin_queue():
+    sites, site_id = _admin_site_pick()
+    where, args = (" AND q.site_id=?", (site_id,)) if site_id else ("", ())
     rows = db().execute(
         """SELECT q.*, s.name AS site_name FROM admin_queue q LEFT JOIN sites s ON s.id = q.site_id
-           WHERE q.status='פתוח' ORDER BY q.id""").fetchall()
+           WHERE q.status='פתוח'""" + where + " ORDER BY q.id", args).fetchall()
     items = []
     for r in rows:
         d = json.loads(r["item_json"])
         items.append({"id": r["id"], "site": r["site_name"] or "", "reason": r["reason"], "num": d.get("number", ""),
                       "topic": d.get("topic", ""), "task": d.get("task", ""), "target": d.get("target", "")})
-    return page("תור מנהל מערכת", ADMIN_QUEUE_PAGE, items=items)
+    return page("תור מנהל מערכת", SITE_PICK_FORM + ADMIN_QUEUE_PAGE, items=items, sites=sites, site_id=site_id)
 
 
 @app.route("/admin/queue/<int:qid>/resolve", methods=["POST"])
@@ -5204,14 +5206,14 @@ def _role_plan(rows, site_id):
 
 @app.route("/roles/sync", methods=["GET"])
 def roles_sync():
-    all_sites = db().execute("SELECT id, name FROM sites ORDER BY id").fetchall()
+    all_sites, chosen = _admin_site_pick(allow_all=False)
     return page("סנכרון תפקידים לפי קובץ (למנהל המערכת)", """
 <p class="note">לכל איש קשר שמופיע בקובץ, התפקידים באתר יהיו בדיוק אלה שבקובץ. אנשים שלא בקובץ לא ישתנו. לפני האישור תראה מה יתווסף ומה יוסר.</p>
 <form method="post" action="{{ url_for('roles_sync_preview') }}" enctype="multipart/form-data">
-<p>אתר <select name="site_id">{% for s in all_sites %}<option value="{{ s['id'] }}">{{ s['name'] }}</option>{% endfor %}</select></p>
+<p>אתר <select name="site_id" required><option value="" disabled {% if not chosen %}selected{% endif %}>בחר אתר</option>{% for s in all_sites %}<option value="{{ s['id'] }}" {% if s['id'] == chosen %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select></p>
 <p>קובץ xlsx <input type="file" name="file" accept=".xlsx" required></p>
 <button>בדיקה</button></form>
-""", all_sites=all_sites, url_for=url_for)
+""", all_sites=all_sites, chosen=chosen, url_for=url_for)
 
 
 @app.route("/roles/sync/preview", methods=["POST"])
@@ -5389,8 +5391,7 @@ def contact_delete(contact_id):
 
 @app.route("/contacts/import", methods=["GET"])
 def contacts_import():
-    all_sites = db().execute("SELECT id, name FROM sites ORDER BY id").fetchall()
-    chosen = request.args.get("site_id", type=int)
+    all_sites, chosen = _admin_site_pick(allow_all=False)
     return page("ייבוא אנשי קשר", """
 <form method="post" action="{{ url_for('contacts_import_preview') }}" enctype="multipart/form-data">
 <p><label>אתר: <select name="site_id" required>
@@ -7328,33 +7329,41 @@ def unify_kinds_view():
 """, rows=rows)
 
 
+def _admin_site_pick(allow_all=True):
+    """A general-admin screen that shows one site's things: the site chosen in ?site=, else the site the
+    admin last worked in (never silently the first site). 'all' (where allowed) shows every site: None."""
+    sites = db().execute("SELECT id, name FROM sites ORDER BY name").fetchall()
+    known = {s["id"] for s in sites}
+    pick = request.args.get("site") or request.args.get("site_id")
+    if pick == "all" and allow_all:
+        return sites, None
+    if pick and pick.isdigit() and int(pick) in known:
+        return sites, int(pick)
+    last = session.get("last_site_id") or current_contact()["last_site_id"]
+    return sites, (last if last in known else None)
+
+
+SITE_PICK_FORM = """<form method="get" class="filters"><label>אתר <select name="site" onchange="this.form.submit()">
+<option value="all" {% if not site_id %}selected{% endif %}>כל האתרים</option>
+{% for s in sites %}<option value="{{ s['id'] }}" {% if s['id'] == site_id %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}
+</select></label> <noscript><button>הצג</button></noscript></form>
+"""
+
+
 @app.route("/admin/intake-log")
 def intake_log_view():
     """Admin: what the intake did, one line per mail and per publish, newest first."""
     if not current_contact()["is_admin"]:
         abort(403)
     # The log covers every site; it opens on the site the admin last worked in, with "all sites" one click away.
-    sites = db().execute("SELECT id, name FROM sites ORDER BY name").fetchall()
-    known = {s["id"] for s in sites}
-    pick = request.args.get("site")
-    if pick == "all":
-        site_id = None
-    elif pick and pick.isdigit() and int(pick) in known:
-        site_id = int(pick)
-    else:
-        last = session.get("last_site_id") or current_contact()["last_site_id"]
-        site_id = last if last in known else None
+    sites, site_id = _admin_site_pick()
     where, args = ("WHERE l.site_id=? ", (site_id,)) if site_id else ("", ())
     entries = db().execute(
         "SELECT l.*, s.name AS site_name FROM intake_log l LEFT JOIN sites s ON s.id=l.site_id "
         + where + "ORDER BY l.id DESC LIMIT 200", args).fetchall()
     return page("יומן קליטה וסיכומים", """
 <p class="note">כל קליטת מייל ופרסום פרוטוקול נרשמים כאן, עם סיכום של מה קרה. 200 הרשומות האחרונות.</p>
-<form method="get" class="filters"><label>אתר <select name="site" onchange="this.form.submit()">
-<option value="all" {% if not site_id %}selected{% endif %}>כל האתרים</option>
-{% for s in sites %}<option value="{{ s['id'] }}" {% if s['id'] == site_id %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}
-</select></label> <noscript><button>הצג</button></noscript></form>
-<table><tr><th>זמן</th><th>אתר</th><th>אירוע</th><th>סיכום</th></tr>
+""" + SITE_PICK_FORM + """<table><tr><th>זמן</th><th>אתר</th><th>אירוע</th><th>סיכום</th></tr>
 {% for e in entries %}<tr><td>{{ e['created_at'] }}</td><td>{{ e['site_name'] or '' }}</td>
 <td>{{ e['event'] }}</td><td>{{ e['summary'] }}</td></tr>
 {% else %}<tr><td colspan="4">{% if site_id %}אין עדיין רשומות לאתר הזה.{% else %}אין רשומות עדיין{% endif %}</td></tr>{% endfor %}</table>

@@ -28,5 +28,32 @@ class HeaderSiteTests(AppTestCase):
         self.assertIn(f'<option value="{self.other}" selected>', picker)
 
 
+class AdminScreensFollowTheSiteTests(AppTestCase):
+    """General admin screens that show one site's things open on the site last worked in, not the first site."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.other = d.execute("INSERT INTO sites(name) VALUES ('ורשה')").lastrowid
+            d.execute("INSERT INTO admin_queue(site_id, reason, item_json, status) VALUES (1, 'סיבה', '{\"task\": \"שורת הלל\"}', 'פתוח')")
+            d.execute("INSERT INTO admin_queue(site_id, reason, item_json, status) VALUES (?, 'סיבה', '{\"task\": \"שורת ורשה\"}', 'פתוח')", (self.other,))
+            d.commit()
+        self.c = self.login("admin@test")
+        self.c.get(f"/sites/{self.other}")
+
+    def test_queue_shows_the_current_site_and_all_on_request(self):
+        html = self.c.get("/admin/queue").get_data(as_text=True)
+        self.assertIn("שורת ורשה", html)
+        self.assertNotIn("שורת הלל", html)
+        html = self.c.get("/admin/queue?site=all").get_data(as_text=True)
+        self.assertIn("שורת הלל", html)
+
+    def test_roles_sync_and_contacts_import_preselect_the_current_site(self):
+        for url in ("/roles/sync", "/contacts/import"):
+            html = self.c.get(url).get_data(as_text=True)
+            self.assertIn(f'<option value="{self.other}" selected>', html, url)
+            self.assertNotIn('<option value="1" selected>', html, url)
+
+
 if __name__ == "__main__":
     unittest.main()
