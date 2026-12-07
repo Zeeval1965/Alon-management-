@@ -2781,7 +2781,61 @@ def require_access():
         return redirect(url_for("login"))
     if decision is not None:
         abort(decision)
-    return None
+    return _active_site_lock(me)
+
+
+# The active site: the one this sign-in works on (session["last_site_id"]). Opening a page of another site asks
+# first, and a change sent from an old tab of another site is not saved, so nothing goes to the wrong site.
+SITE_LOCK_FREE = {"switch_site", "choose_site", "logout", "login", "static"}
+
+
+def _app_page_site(url):
+    """(True, its site or None) when url is a page of this application, else (False, None)."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url or "")
+    except ValueError:
+        return False, None
+    if not url or (u.netloc and u.netloc != request.host):
+        return False, None
+    try:
+        endpoint, args = app.url_map.bind(request.host).match(u.path, method="GET")
+    except Exception:
+        return False, None
+    if endpoint in PUBLIC_ENDPOINTS:
+        return False, None
+    return True, _site_of_args(args)
+
+
+def _active_site_lock(me):
+    if me is None or request.endpoint is None or request.endpoint in PUBLIC_ENDPOINTS | SITE_LOCK_FREE:
+        return None
+    active = session.get("last_site_id")
+    if active is None:
+        return None  # no site opened yet in this sign-in: the first one becomes the active site
+    site = _site_of_args(request.view_args)
+    if site is None or site == active:
+        return None
+    from_app, ref_site = _app_page_site(request.referrer)
+    if request.method in ("GET", "HEAD"):
+        # only a page the browser opens is stopped; pictures, files and the page's own updates load as usual
+        if request.headers.get("Sec-Fetch-Dest") != "document":
+            return None
+        if from_app and ref_site is None:
+            return None  # chosen from a page of no site (general administration, the site choice)
+        return redirect(url_for("switch_site", to=site, next=request.full_path.rstrip("?"), ask=1))
+    # a change: refused only when it was sent from a page of a site that is no longer the active one (an old tab)
+    if not from_app or ref_site is None or ref_site == active:
+        return None
+    names = dict(db().execute("SELECT id, name FROM sites WHERE id IN (?,?)", (site, active)).fetchall())
+    msg = (f"השינוי לא נשמר: הדף שייך לאתר {names.get(site, '')}, אבל האתר הפעיל הוא {names.get(active, '')}. "
+           f"רענן את הדף או עבור אתר.")
+    if _wants_json():
+        return jsonify(ok=False, message=msg, blocked=True), 409
+    from urllib.parse import urlsplit
+    u = urlsplit(request.referrer)
+    back = u.path + ("?" + u.query if u.query else "")
+    return redirect(url_for("switch_site", to=site, next=back, ask=1, blocked=1), 303)
 
 
 _LINK = re.compile(r'<a\b[^>]*?\bhref="([^"#][^"]*)"[^>]*>.*?</a>', re.S | re.I)
@@ -2959,15 +3013,32 @@ def choose_site():
 """, cards=cards)
 
 
-@app.route("/switch-site")
+@app.route("/switch-site", methods=["GET", "POST"])
 def switch_site():
-    """Move to another site this person works on. The choice is remembered for the next sign-in."""
+    """Move to another site this person works on. The choice is remembered for the next sign-in.
+    With ask=1 it first asks (a page of another site was opened, or a change came from an old tab)."""
     me = current_contact()
-    to = request.args.get("to", type=int)
-    if to is None or to not in {s["id"] for s in my_sites(me)}:
+    to = request.values.get("to", type=int)
+    mine = {s["id"]: s for s in my_sites(me)}
+    if to is None or to not in mine:
         abort(403)
+    nxt = request.values.get("next") or ""
+    if not _safe_next(nxt, "") or _app_page_site(nxt)[1] != to:
+        nxt = url_for("site_view", site_id=to)  # back only to a page of the site moved to
+    if request.method == "GET" and request.args.get("ask") == "1":
+        cur = db().execute("SELECT id, name FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
+        return page("מעבר לאתר אחר", """
+<div class="switchask">
+{% if blocked %}<p class="flash" style="background:#FFEBEE;border-color:#C62828;color:#B71C1C"><b>השינוי לא נשמר.</b> הוא נשלח מדף של האתר {{ target['name'] }}, אבל האתר הפעיל שלך עכשיו הוא {{ cur['name'] if cur else '' }}. כך לא נשמר דבר לאתר הלא נכון.</p>{% endif %}
+<p style="font-size:18px">{% if cur %}אתה עובד כרגע באתר <b>{{ cur['name'] }}</b>.{% endif %} {% if blocked %}כדי לשמור את השינוי, עבור לאתר <b>{{ target['name'] }}</b> ושלח אותו שוב.{% else %}הדף שביקשת שייך לאתר <b>{{ target['name'] }}</b>.{% endif %}</p>
+<form method="post" action="{{ url_for('switch_site') }}" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+<input type="hidden" name="to" value="{{ target['id'] }}"><input type="hidden" name="next" value="{{ nxt }}">
+<button class="primary">מעבר לאתר {{ target['name'] }}</button>
+{% if cur %}<a href="{{ url_for('site_view', site_id=cur['id']) }}">הישארות באתר {{ cur['name'] }}</a>{% endif %}</form>
+<p class="note">בכל רגע עובדים באתר אחד. כך שינוי לא נשמר בטעות לאתר אחר מלשונית ישנה.</p></div>
+""", target=mine[to], cur=cur, nxt=nxt, blocked=request.args.get("blocked") == "1")
     remember_site(me, to)
-    return redirect(url_for("site_view", site_id=to))
+    return redirect(nxt)
 
 
 @app.route("/logout")
@@ -5168,7 +5239,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
     buttons.forEach(function(b){ b.disabled = true; });
     fetch(f.action || window.location.href, {method: 'POST', body: fd, credentials: 'same-origin',
         headers: {'X-Requested-With': 'fetch', 'Accept': 'application/json'}})
-      .then(function(r){ if (!r.ok) throw new Error('העדכון לא נשמר, נסו שוב'); return r.json(); })
+      .then(function(r){ if (!r.ok) { return r.json().catch(function(){ return {}; }).then(function(d){ throw new Error(d.message || 'העדכון לא נשמר, נסו שוב'); }); } return r.json(); })
       .then(function(d){ applyResult(f, d); toast(d.message || 'העדכון נשמר', false); })
       .catch(function(err){ toast(err.message || 'העדכון לא נשמר', true); })
       .finally(function(){ buttons.forEach(function(b){ b.disabled = false; }); });
@@ -6506,7 +6577,7 @@ def site_view(site_id):
   function post(tpl, id, fd){
     return fetch(tpl.replace(/[/][0-9]+[/]/, '/' + id + '/'), {method: 'POST', body: fd, credentials: 'same-origin',
         headers: {'X-Requested-With': 'fetch', 'Accept': 'application/json'}})
-      .then(function(r){ if (!r.ok) throw new Error('bad'); return r.json(); });
+      .then(function(r){ if (!r.ok) { return r.json().catch(function(){ return {}; }).then(function(d){ throw new Error(d.message || ''); }); } return r.json(); });
   }
   function show(id, d){
     var row = rowOf(id); if (!row) return;
@@ -6532,7 +6603,7 @@ def site_view(site_id):
       chain = chain.then(function(){
         var fd = new FormData(form); if (extra) fd.append(extra.name, extra.value);
         return post(tpl, id, fd).then(function(d){ show(id, d); done.push({id: id, d: d}); msg = d.message || msg; })
-          .catch(function(){ failed++; });
+          .catch(function(err){ failed++; if (err && err.message) msg = err.message; });
       });
     });
     chain.then(function(){
@@ -6540,7 +6611,7 @@ def site_view(site_id):
       if (dlg.open) dlg.close();
       syncBar();
       var changed = done.filter(function(x){ return x.d.status && before[x.id] && x.d.status !== before[x.id]; });
-      var text = failed ? ('לא נשמר ב-' + failed + ' משימות') : (ids.length > 1 ? ('עודכנו ' + done.length + ' משימות') : (msg || 'נשמר'));
+      var text = failed ? ((failed === ids.length && msg && done.length === 0) ? msg : ('לא נשמר ב-' + failed + ' משימות')) : (ids.length > 1 ? ('עודכנו ' + done.length + ' משימות') : (msg || 'נשמר'));
       var undo = (!failed && changed.length) ? function(){
         changed.forEach(function(x){
           var fd = new FormData(); fd.append('status', before[x.id]);
