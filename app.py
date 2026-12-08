@@ -449,6 +449,7 @@ def init_db():
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "ALTER TABLE contacts ADD COLUMN last_site_id INTEGER",
                  "ALTER TABLE mail_review ADD COLUMN date_options TEXT",
+                 "ALTER TABLE mail_review ADD COLUMN table_headers TEXT",
                  "ALTER TABLE meetings ADD COLUMN date_confirmed INTEGER",
                  # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
                  "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
@@ -2710,6 +2711,18 @@ def aged_over_30(task):
         return False
 
 
+def site_open_closed(site_id):
+    """Only how many tasks are open and closed: one count query, for pages that list every site."""
+    open_names, closed_names = set(task_status_names("open")), set(task_status_names("closed"))
+    out = {"open": 0, "closed": 0}
+    for status, n in db().execute("SELECT status, COUNT(*) FROM tasks WHERE site_id=? GROUP BY status", (site_id,)):
+        if status in open_names:
+            out["open"] += n
+        elif status in closed_names:
+            out["closed"] += n
+    return out
+
+
 def site_kpis(site_id):
     open_names = task_status_names("open")
     closed_names = task_status_names("closed")
@@ -3067,7 +3080,7 @@ def choose_site():
         return redirect(url_for("site_view", site_id=mine[0]["id"]))
     cards = []
     for x in mine:
-        kp = site_kpis(x["id"])
+        kp = site_open_closed(x["id"])
         cards.append({**x, "open": kp["open"], "closed": kp["closed"], "last": x["id"] == me["last_site_id"]})
     return page("בחירת אתר", """
 {% if cards %}<p class="note">יש לך גישה ליותר מאתר אחד. בחר את האתר שברצונך לראות. אפשר לעבור אתר בכל רגע מהפס העליון.</p>
@@ -6848,7 +6861,7 @@ def admin_overview():
         abort(403)
     rows = []
     for s_row in db().execute("SELECT * FROM sites ORDER BY id").fetchall():
-        kp = site_kpis(s_row["id"])
+        kp = site_open_closed(s_row["id"])
         total = kp["open"] + kp["closed"]
         meetings = db().execute("SELECT COUNT(*) FROM meetings WHERE site_id=? AND status='published'",
                                 (s_row["id"],)).fetchone()[0]
@@ -6862,13 +6875,9 @@ def admin_overview():
     # For a table that could not be read: its header cells, so the admin can map each column by hand.
     headers = {}
     for r in pending:
-        if r["reason"].startswith("תבנית טבלה לא מזוהה") and upload_file(r["file_path"]):
-            try:
-                _rows, unknown = extract_rows_checked(upload_file(r["file_path"]))
-            except Exception:  # an unreadable stored file must not break the whole admin page
-                unknown = []
-            if unknown:
-                headers[r["id"]] = [fix_visual(c or "") for c in unknown[0]]
+        cells = review_table_headers(r)
+        if cells:
+            headers[r["id"]] = cells
     field_labels = [(f, COLUMN_FIELD_LABELS[f]) for f in ("target", "update", "assignee", "task", "topic", "number")]
     counts = {"queue": db().execute("SELECT COUNT(*) FROM admin_queue WHERE COALESCE(status,'') IN ('', 'פתוח')").fetchone()[0],
               "weekly": db().execute("SELECT COUNT(*) FROM meetings WHERE kind='שבועית'").fetchone()[0]}
@@ -6947,6 +6956,26 @@ def _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients=""
         fh.write(pdf_bytes or b"")
     db().execute("UPDATE mail_review SET file_path=? WHERE id=?", (path, rid))
     return rid
+
+
+def review_table_headers(r):
+    """The header cells of a kept file whose table could not be read, for mapping its columns by hand.
+    Reading a PDF is slow, so it is read once and the result is kept with the item."""
+    if not (r["reason"] or "").startswith("תבנית טבלה לא מזוהה"):
+        return []
+    if r["table_headers"] is not None:
+        return json.loads(r["table_headers"])
+    path = upload_file(r["file_path"])
+    if path is None:
+        return []  # the file is gone; the page says so, and nothing is kept so it is checked again if it returns
+    try:
+        _rows, unknown = extract_rows_checked(path)
+    except Exception:  # an unreadable stored file must not break the whole admin page
+        unknown = []
+    cells = [fix_visual(c or "") for c in unknown[0]] if unknown else []
+    db().execute("UPDATE mail_review SET table_headers=? WHERE id=?", (json.dumps(cells, ensure_ascii=False), r["id"]))
+    db().commit()
+    return cells
 
 
 def review_date_field(r):
