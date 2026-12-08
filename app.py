@@ -450,6 +450,7 @@ def init_db():
                  "ALTER TABLE contacts ADD COLUMN last_site_id INTEGER",
                  "ALTER TABLE mail_review ADD COLUMN date_options TEXT",
                  "ALTER TABLE mail_review ADD COLUMN table_headers TEXT",
+                 "ALTER TABLE tasks ADD COLUMN info_for TEXT",
                  "ALTER TABLE meetings ADD COLUMN date_confirmed INTEGER",
                  # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
                  "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
@@ -3901,8 +3902,9 @@ def task_triage(task_id):
     if not is_task_manager(current_contact(), t["site_id"]):
         abort(403)
     action = request.form.get("action")
+    who = " ".join((request.form.get("info_for") or "").split())[:60]
     if action == "info":
-        db().execute("UPDATE tasks SET status='לידיעה' WHERE id=?", (task_id,))
+        db().execute("UPDATE tasks SET status='לידיעה', info_for=? WHERE id=?", (who or None, task_id))
         log_task_status(task_id, "לידיעה")
     elif action == "delete":
         # Nothing is removed: the task is cancelled and hidden from open lists; search by status shows it.
@@ -3914,7 +3916,8 @@ def task_triage(task_id):
     db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
     db().commit()
     return _task_reply(task_id, url_for("site_warnings", site_id=t["site_id"]), hide=True,
-                       message="המשימה בוטלה." if action == "delete" else "המשימה סומנה לידיעה.")
+                       message="המשימה בוטלה." if action == "delete" else
+                       (f"המשימה סומנה לידיעת {who}." if who else "המשימה סומנה לידיעה."))
 
 
 ATTACH_EXTS = {"pdf", "png", "jpg", "jpeg", "webp", "heic", "doc", "docx", "xls", "xlsx", "dwg", "dxf", "txt"}
@@ -4907,7 +4910,7 @@ def task_link_view(token):
     return page("עדכון משימה", """
 <h2>עדכון משימה {{ t['public_no']|pubno }}</h2>
 <p><b>{{ t['topic'] or '' }}</b></p><p>{{ t['text'] }}</p>
-<p class="note">סטטוס נוכחי: <span id="status-now">{{ t['status'] }}</span></p>
+<p class="note">סטטוס נוכחי: <span id="status-now">{{ t['status'] }}</span>{% if t['status'] == 'לידיעה' and t['info_for'] %} · לידיעת {{ t['info_for'] }}{% endif %}</p>
 {% if message %}<p class="flash">{{ message }}</p>{% endif %}
 <form method="post" data-ajax>
 <label>סטטוס חדש <select name="status">{% for o in allowed %}<option>{{ o }}</option>{% endfor %}<option>בוצע</option></select></label>
@@ -5026,7 +5029,22 @@ def site_warnings(site_id):
     closures = db().execute(
         """SELECT t.id, t.public_no, t.topic, t.text FROM task_closure_pending p
            JOIN tasks t ON t.id = p.task_id WHERE t.site_id=? ORDER BY t.public_no""", (site_id,)).fetchall()
+    info_names = list(dict.fromkeys(["הקבלן", "האדריכל"] + [r[0] for r in db().execute(
+        """SELECT info_for FROM tasks WHERE site_id=? AND info_for IS NOT NULL AND info_for != ''
+           GROUP BY info_for ORDER BY COUNT(*) DESC LIMIT 8""", (site_id,)).fetchall()]))
     return page("התרעות - " + s["name"], """
+{% macro info_buttons(tid) %}<form method="post" data-ajax action="{{ url_for('task_triage', task_id=tid) }}" class="infofor"><input type="hidden" name="action" value="info">
+{% for w in info_names %}<button class="secondary" name="info_for" value="{{ w }}">לידיעת {{ w }}</button>{% endfor %}
+<details><summary>לידיעת… (הוסף)</summary><input name="info_for" maxlength="60" placeholder="למשל: היזם" aria-label="לידיעת מי" disabled> <button class="secondary">שמור</button></details></form>{% endmacro %}
+<style>.infofor{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0}.infofor summary{cursor:pointer;color:#1A56B8;padding:7px 8px}
+.infofor details[open]{display:flex;flex-wrap:wrap;gap:6px;align-items:center}</style>
+<script>
+// The typed name counts only while its box is open; a preset button sends its own name.
+document.addEventListener('toggle', function(e){
+  var d = e.target; if (!d.closest || !d.closest('.infofor')) return;
+  var i = d.querySelector('input'); i.disabled = !d.open; i.required = d.open; if (d.open) { i.focus(); }
+}, true);
+</script>
 <p><input id="warn-q" type="search" placeholder="חיפוש בכל הדף: שם, משימה, מייל, מספר..." style="width:100%;max-width:460px;padding:8px"> <span id="warn-n" class="note"></span></p>
 <h3>אנשי קשר כפולים (אותו שם, יותר מרשומה אחת) - מומלץ למחוק את הכפילות</h3>
 <table><tr><th>שם</th><th>רשומות</th></tr>
@@ -5043,7 +5061,7 @@ def site_warnings(site_id):
 <tr class="warn-act"><td colspan="3" style="background:#fafafa;padding:4px"><div style="display:flex;gap:6px;flex-wrap:wrap">
 <form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='approve') }}" style="margin:0"><button class="secondary">סגור כבוצע</button></form>
 <form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='keep') }}" style="margin:0"><button class="secondary">השאר פתוחה</button></form>
-<form method="post" data-ajax action="{{ url_for('task_triage', task_id=c['id']) }}" style="margin:0"><button class="secondary" name="action" value="info">לידיעה</button></form>
+{{ info_buttons(c['id']) }}
 </div></td></tr>
 {% else %}<tr><td colspan="3">אין סגירות ממתינות</td></tr>{% endfor %}</table>
 <script>
@@ -5075,9 +5093,9 @@ def site_warnings(site_id):
 <form method="post" data-ajax action="{{ url_for('assign_task', task_id=t['id']) }}" style="margin-top:4px">
 <select name="contact_id">{% for c in choices %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select>
 <button>שייך</button></form>
+{{ info_buttons(t['id']) }}
 <form method="post" data-ajax action="{{ url_for('task_triage', task_id=t['id']) }}" style="margin-top:4px">
-<button name="action" value="info">1 - לידיעה</button>
-<button name="action" value="delete">2 - בטל</button></form></td></tr>
+<button name="action" value="delete" class="secondary">בטל משימה</button></form></td></tr>
 {% else %}<tr><td colspan="4">כל המשימות הפתוחות משויכות</td></tr>{% endfor %}</table>
 <script>
 (function(){
@@ -5097,7 +5115,7 @@ def site_warnings(site_id):
   });
 })();
 </script>
-""", duplicates=duplicates, unassigned=unassigned, pending=pending, choices=choices, closures=closures,
+""", duplicates=duplicates, unassigned=unassigned, pending=pending, choices=choices, closures=closures, info_names=info_names,
         show_email=can_see_emails(site_id), s=s, url_for=url_for)
 
 
@@ -5361,7 +5379,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
     if (e.submitter && e.submitter.name) { fd.append(e.submitter.name, e.submitter.value); }
     var buttons = f.querySelectorAll('button');
     buttons.forEach(function(b){ b.disabled = true; });
-    fetch(f.action || window.location.href, {method: 'POST', body: fd, credentials: 'same-origin',
+    fetch(f.getAttribute('action') || window.location.href, {method: 'POST', body: fd, credentials: 'same-origin',
         headers: {'X-Requested-With': 'fetch', 'Accept': 'application/json'}})
       .then(function(r){ if (!r.ok) { return r.json().catch(function(){ return {}; }).then(function(d){ throw new Error(d.message || 'העדכון לא נשמר, נסו שוב'); }); } return r.json(); })
       .then(function(d){ applyResult(f, d); toast(d.message || 'העדכון נשמר', false); })
@@ -6808,7 +6826,7 @@ def site_view(site_id):
 </details>
 <details class="more"><summary>לידיעה ({{ info_t|length }})</summary>
 <table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
-{% for t in info_t %}<tr><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% else %}<tr><td colspan="4">אין משימות לידיעה</td></tr>{% endfor %}</table>
+{% for t in info_t %}<tr><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['info_for'] %}<div class="note">לידיעת {{ t['info_for'] }}</div>{% endif %}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% else %}<tr><td colspan="4">אין משימות לידיעה</td></tr>{% endfor %}</table>
 </details>
 <details class="more"><summary>משימות שבוצעו ({{ done_t|length }})</summary>
 <table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
