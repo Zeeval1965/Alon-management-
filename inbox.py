@@ -89,7 +89,7 @@ def _all_rows(db, site_id, queue_items, heading_tasks):
         gone_ids.add(t["id"])
         tags = ["נעלמה"] + ([] if t["id"] in confirmed else ["בלי אחראי"])
         gone.append(task_row(t, "gone", {"action": "done", "label": "בוצע", "value": None},
-                             "לא הופיעה בפרוטוקול המלא האחרון", tags, r["meeting_id"]))
+                             "", tags, r["meeting_id"]))  # the group's header already says why
     for t in sorted(tasks.values(), key=lambda t: t["public_no"]):
         if t["id"] in confirmed or t["id"] in heads or t["id"] in gone_ids:
             continue

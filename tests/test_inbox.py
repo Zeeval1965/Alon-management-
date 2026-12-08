@@ -168,3 +168,42 @@ class InboxAcceptAllTests(InboxSeed):
             d.commit()
         self.login("admin@test").post("/sites/1/inbox/accept", data={"group": "gone", "meeting": "all", "row": [f"gone:{t2}"]})
         self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (t2,)), "פתוחה")
+
+
+class InboxPageTests(InboxSeed):
+    def test_page_shows_three_groups_with_counts(self):
+        html = self.login("sup@test").get("/sites/1/inbox").get_data(as_text=True)
+        self.assertIn('שורות חדשות שלא זוהו</span> <b class="icnt">4</b>', html)
+        self.assertIn('נעלמו מהפרוטוקול</span> <b class="icnt">1</b>', html)
+        self.assertIn('בלי אחראי</span> <b class="icnt">1</b>', html)
+        self.assertIn("✓ ספיר לוי", html)
+        self.assertIn("קבל את כל ההצעות", html)
+
+    def test_default_is_latest_protocol_and_all_is_offered(self):
+        html = self.login("sup@test").get("/sites/1/inbox").get_data(as_text=True)
+        self.assertIn('class="on" href="/sites/1/inbox?meeting=%d">מהפרוטוקול 24.05.26' % self.m, html)
+        self.assertIn('href="/sites/1/inbox?meeting=all">הכול', html)
+
+    def test_nothing_open_shows_all_without_error(self):
+        with A.app.app_context():
+            for t in ("admin_queue", "task_closure_pending", "task_assignments", "tasks"):
+                A.db().execute("DELETE FROM " + t)
+            A.db().commit()
+        r = self.login("sup@test").get("/sites/1/inbox")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("אין החלטות שמחכות", r.get_data(as_text=True))
+
+    def test_nav_has_the_inbox_with_count(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn('href="/sites/1/inbox">תיבת החלטות <span class="navcnt">6</span>', html)
+        self.assertNotIn("/sites/1/inbox", self.login("cons@test").get("/sites/1").get_data(as_text=True))
+
+    def test_supervisor_sees_new_rows_group(self):
+        html = self.login("sup@test").get("/sites/1/inbox?meeting=all").get_data(as_text=True)
+        self.assertIn("הקבלן טרם העביר לוח זמנים", html)
+        self.assertIn(f'/sites/1/inbox/queue/{self.q["same"]}/same', html)
+
+    def test_old_screens_link_to_inbox(self):
+        c = self.login("admin@test")
+        self.assertIn('href="/sites/1/inbox"', c.get("/sites/1/warnings").get_data(as_text=True))
+        self.assertIn("תיבת החלטות", c.get("/admin/queue?site=1").get_data(as_text=True))
