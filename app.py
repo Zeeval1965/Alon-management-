@@ -2833,7 +2833,7 @@ def log_task_status(task_id, status, handled_by=""):
 
 # Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
-MANAGER_PAGES = {"site_warnings", "site_audit", "assignments", "site_send_links", "site_duplicates",
+MANAGER_PAGES = {"site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view"}
