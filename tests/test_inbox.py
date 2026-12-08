@@ -128,3 +128,43 @@ class InboxQueueActionsTests(InboxSeed):
         r = self.login("cons@test").post(f"/sites/1/inbox/queue/{self.q['same']}/same")
         self.assertIn(r.status_code, (302, 403))
         self.assertEqual(self.status(self.q["same"]), "פתוח")
+
+
+class InboxAcceptAllTests(InboxSeed):
+    def rows(self, group, meeting="latest"):
+        box = self.build(meeting)
+        return [f"{r['kind']}:{r['id']}" for r in box[group]]
+
+    def test_accept_all_applies_only_rows_with_a_suggestion(self):
+        with A.app.app_context():
+            d = A.db()
+            other = d.execute("INSERT INTO tasks(site_id, public_no, text, status, assignee_text, last_meeting_id) "
+                              "VALUES (1,'2026-05-24#9','משימה של מישהו לא ידוע','פתוחה','פלוני',?)", (self.m,)).lastrowid
+            d.commit()
+        rows = self.rows("who")
+        self.login("sup@test").post("/sites/1/inbox/accept", data={"group": "who", "meeting": str(self.m), "row": rows})
+        self.assertEqual(self.db_val("SELECT contact_id FROM task_assignments WHERE task_id=? AND confirmed=1", (self.who,)), self.sapir)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_assignments WHERE task_id=?", (other,)), 0)
+
+    def test_accept_all_gone_closes_as_done(self):
+        self.login("sup@test").post("/sites/1/inbox/accept", data={"group": "gone", "meeting": "all", "row": self.rows("gone", None)})
+        self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.gone,)), "בוצע")
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_closure_pending"), 0)
+        self.assertEqual(self.db_val("SELECT handled_by FROM task_status_log WHERE task_id=?", (self.gone,)), "נסגרה לאחר היעלמה מפרוטוקול מלא")
+
+    def test_accept_all_new_group(self):
+        self.login("sup@test").post("/sites/1/inbox/accept", data={"group": "new", "meeting": str(self.m), "row": self.rows("new")})
+        self.assertEqual(self.db_val("SELECT status FROM admin_queue WHERE id=?", (self.q["same"],)), "נסגר: קיימת כמשימה")
+        self.assertEqual(self.db_val("SELECT status FROM admin_queue WHERE id=?", (self.q["head"],)), "נסגר: לא משימה")
+        self.assertEqual(self.db_val("SELECT status FROM admin_queue WHERE id=?", (self.q["new"],)), "פתוח")  # needs the form
+        self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.heading,)), "בוטלה")
+
+    def test_accept_all_ignores_rows_of_another_site(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO sites(name) VALUES ('ורשה')")
+            t2 = d.execute("INSERT INTO tasks(site_id, public_no, text, status) VALUES (2,'x','משימה באתר אחר','פתוחה')").lastrowid
+            d.execute("INSERT INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,1,'2026-05-24')", (t2,))
+            d.commit()
+        self.login("admin@test").post("/sites/1/inbox/accept", data={"group": "gone", "meeting": "all", "row": [f"gone:{t2}"]})
+        self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (t2,)), "פתוחה")

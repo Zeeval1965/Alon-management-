@@ -21,6 +21,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import drive_storage
 import protocol_engine
+import inbox
 import task_hygiene
 import topic_model
 import search_engine
@@ -3451,6 +3452,44 @@ def site_inbox(site_id):
     return page("תיבת החלטות", "")
 
 
+@app.route("/sites/<int:site_id>/inbox/accept", methods=["POST"])
+def inbox_accept(site_id):
+    """'Accept all suggestions' of one group: each row that was shown (form 'row' = kind:id) and still has a
+    suggestion gets it. A new task needs its form, so those rows are left for one by one."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    group = request.form.get("group")
+    if group not in ("new", "gone", "who"):
+        abort(400)
+    shown = set(request.form.getlist("row"))
+    box = inbox.build_inbox(db(), site_id, None, _queue_items, heading_tasks)
+    today = dt.date.today().isoformat()
+    done = 0
+    for r in box[group]:
+        s = r["suggest"]
+        if f"{r['kind']}:{r['id']}" not in shown or not s:
+            continue
+        if s["action"] in INBOX_QUEUE_STATUS and r["kind"] == "queue":
+            db().execute("UPDATE admin_queue SET status=? WHERE id=?", (INBOX_QUEUE_STATUS[s["action"]], r["id"]))
+        elif s["action"] == "heading":
+            db().execute("UPDATE tasks SET status='בוטלה' WHERE id=?", (r["task_id"],))
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
+            log_task_status(r["task_id"], "בוטלה", "כותרת בפרוטוקול, לא משימה")
+        elif s["action"] == "done":
+            db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, r["task_id"]))
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
+            log_task_status(r["task_id"], "בוצע", "נסגרה לאחר היעלמה מפרוטוקול מלא")
+        elif s["action"] == "assign":
+            _confirm_assignment(r["task_id"], s["value"])
+        else:
+            continue
+        done += 1
+    db().commit()
+    flash(f"בוצעו {done} החלטות.")
+    meeting = request.form.get("meeting") or "all"
+    return redirect(url_for("site_inbox", site_id=site_id, meeting=meeting if meeting == "all" or meeting.isdigit() else "all"))
+
+
 def _queue_complete(qid, site_id=None):
     """The completion form of a queued row. With site_id the row must belong to that site."""
     q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone()
@@ -3555,6 +3594,17 @@ def _queue_complete(qid, site_id=None):
         errors=errors, v=values, status_rows=status_rows)
 
 
+def _confirm_assignment(task_id, cid):
+    """The supervisor's choice: the contact is linked and confirmed, and replaces the other pending suggestions."""
+    db().execute(
+        "INSERT OR IGNORE INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?,?,?,1)",
+        (task_id, cid, ""))
+    db().execute("UPDATE task_assignments SET confirmed=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
+    db().execute("DELETE FROM task_assignments WHERE task_id=? AND confirmed=0 AND contact_id<>?", (task_id, cid))
+    if not db().execute("SELECT 1 FROM task_assignments WHERE task_id=? AND is_responsible=1", (task_id,)).fetchone():
+        db().execute("UPDATE task_assignments SET is_responsible=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
+
+
 @app.route("/tasks/<int:task_id>/assign", methods=["POST"])
 def assign_task(task_id):
     """Assign the task to a contact chosen from the site's list (the supervisor's decision)."""
@@ -3566,14 +3616,7 @@ def assign_task(task_id):
                           (t["site_id"], cid)).fetchone() if cid else None
     if not member:
         abort(400)
-    db().execute(
-        "INSERT OR IGNORE INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?,?,?,1)",
-        (task_id, cid, ""))
-    db().execute("UPDATE task_assignments SET confirmed=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
-    # the supervisor's choice replaces the other pending suggestions for this task
-    db().execute("DELETE FROM task_assignments WHERE task_id=? AND confirmed=0 AND contact_id<>?", (task_id, cid))
-    if not db().execute("SELECT 1 FROM task_assignments WHERE task_id=? AND is_responsible=1", (task_id,)).fetchone():
-        db().execute("UPDATE task_assignments SET is_responsible=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
+    _confirm_assignment(task_id, cid)
     db().commit()
     if request.form.get("stay") == "1":
         # from the site page: the task stays in its list and its "לטיפול" cell shows the new name
