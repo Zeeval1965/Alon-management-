@@ -31,6 +31,23 @@ class QueueFindsExistingTasksTests(AppTestCase):
         self.assertIn("/sites/1/protocol-search?q=", html)
         self.assertNotIn("W1", html)
 
+    def test_every_row_has_its_buttons_on_the_list(self):
+        c = self.login("admin@test")
+        html = c.get("/admin/queue?site=1").get_data(as_text=True)
+        self.assertEqual(html.count('class="qbtns qnow"'), 3)
+        self.assertEqual(html.count("קיימת – סגור"), 1)  # only the row that was found
+        self.assertEqual(html.count('value="new">משימה חדשה'), 3)
+        qid = self.db_val("SELECT id FROM admin_queue WHERE item_json LIKE ?", ("%גרעין%",))
+        r = c.post(f"/admin/queue/{qid}/resolve", data={"action": "same", "next": "/admin/queue?site=1"},
+                   headers={"X-Requested-With": "fetch"})
+        self.assertEqual(r.get_json()["ok"], True)
+        self.assertEqual(self.db_val("SELECT status FROM admin_queue WHERE id=?", (qid,)), "נסגר: קיימת כמשימה")
+        other = self.db_val("SELECT id FROM admin_queue WHERE item_json LIKE ?", ("%חלונות%",))
+        r = c.post(f"/admin/queue/{other}/resolve", data={"action": "drop", "next": "/admin/queue?site=1"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.db_val("SELECT status FROM admin_queue WHERE id=?", (other,)), "נסגר בלי יצירה")
+        self.assertIn('<b>1</b>', c.get("/admin/queue?site=1").get_data(as_text=True))
+
     def test_review_one_at_a_time(self):
         c = self.login("admin@test")
         html = c.get("/admin/queue/review?site=1&group=none").get_data(as_text=True)

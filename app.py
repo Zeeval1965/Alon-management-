@@ -1288,6 +1288,8 @@ details.qrow[open] .qline{display:none}
 .qcmp{border-radius:10px;padding:10px;margin:8px 0;font-size:15px}
 .qcmp.qg{background:#F3FAF4;border:1px solid #DDEFE0;color:inherit}.qcmp.qo{background:#FFF9EE;border:1px solid #FBE7BE;color:inherit}
 .qbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.qbtns button{flex:1 1 160px;min-height:46px}
+.qnow{padding:0 14px 12px;margin-top:0}.qnow button{flex:1 1 120px;min-height:44px}
+.qitem{border-top:1px solid #EEF0F3}.qitem details.qrow{border-top:0}
 .qprog{height:8px;background:#E3E6EB;border-radius:4px;overflow:hidden;margin:6px 0}.qprog span{display:block;height:100%;background:#2F3B4C}
 </style>"""
 
@@ -1297,10 +1299,10 @@ QUEUE_ROW = """{% macro qmatch(q) %}{% set f = q['found'] %}{% if f %}<div class
 "{{ f['text']|truncate(220) }}"</div>{% endif %}
 {% if q['words'] and q['site_id'] %}<p class="note" style="margin:4px 0"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></p>{% endif %}{% endmacro %}
 {% macro qmeta(q) %}<div class="qmeta">#{{ q['id'] }} · <span class="qsite">{{ q['site'] or 'ללא אתר' }}</span> · {{ q['reason'] }}{% if q['num'] %} · סעיף {{ q['num'] }}{% endif %}{% if q['topic'] %} · נושא: {{ q['topic'] }}{% endif %}{% if q['target'] %} · יעד: {{ q['target'] }}{% endif %}</div>{% endmacro %}
-{% macro qrow(q) %}<details class="qrow"><summary><span class="qline">{{ q['task'] }}</span><span class="qmore" aria-hidden="true">‹</span></summary>
-<div class="qbody">{{ qmeta(q) }}<div class="qfull">{{ q['task'] }}</div>{{ qmatch(q) }}
-<form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}" class="qbtns"><input type="hidden" name="next" value="{{ request.full_path }}">
-<button name="action" value="new">משימה חדשה</button><button name="action" value="drop" class="secondary">סגור בלי יצירה</button></form></div></details>{% endmacro %}"""
+{% macro qrow(q) %}<div class="qitem"><details class="qrow"><summary><span class="qline">{{ q['task'] }}</span><span class="qmore" aria-hidden="true">‹</span></summary>
+<div class="qbody">{{ qmeta(q) }}<div class="qfull">{{ q['task'] }}</div>{{ qmatch(q) }}</div></details>
+<form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}" class="qbtns qnow"><input type="hidden" name="next" value="{{ request.full_path }}">
+{% if q['found'] %}<button name="action" value="same" class="green">קיימת – סגור</button>{% endif %}<button name="action" value="new">משימה חדשה</button><button name="action" value="drop" class="secondary">סגור בלי יצירה</button></form></div>{% endmacro %}"""
 
 ADMIN_QUEUE_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 <p class="note">שורות שהמערכת לא זיהתה בוודאות. כל שורה הושוותה למשימות ולפרוטוקולים של האתר שלה בלבד. שום דבר לא נסגר בלי אישור.</p>
@@ -1311,12 +1313,49 @@ ADMIN_QUEUE_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 <input type="hidden" name="site" value="{{ site_id or 'all' }}">{% for q in sure %}<input type="hidden" name="qid" value="{{ q['id'] }}">{% endfor %}
 <button class="green">סגירת כל {{ sure|length }} בלי יצירה</button></form>
 <a class="qbtn light" href="{{ url_for('admin_queue_review', site=site_id or 'all', group='sure') }}">סקירה אחת-אחת</a></div>
-<details class="qrows"><summary>הצגת {{ sure|length }} השורות</summary>{% for q in sure %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}
+<details class="qrows" open><summary>{{ sure|length }} השורות</summary>{% for q in sure %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}
 {% for key, label, css, rows in [('similar', 'דומות – לבדיקה', 'qo', similar), ('none', 'לא נמצאו', 'qn', notfound)] %}{% if rows %}
 <section class="qgrp" aria-labelledby="g-{{ key }}"><header><span class="qpill {{ css }}" id="g-{{ key }}">{{ label }}</span><b>{{ rows|length }}</b></header>
 <div class="qacts"><a class="qbtn dark" href="{{ url_for('admin_queue_review', site=site_id or 'all', group=key) }}">סקירה אחת-אחת</a></div>
-<details class="qrows"><summary>הצגת {{ rows|length }} השורות</summary>{% for q in rows %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}{% endfor %}
-</div>"""
+<details class="qrows" open><summary>{{ rows|length }} השורות</summary>{% for q in rows %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}{% endfor %}
+</div>
+<script>
+// A row's buttons act on the spot: the row leaves the list and the group's count goes down. "New task" opens its form.
+document.addEventListener('submit', function(e){
+  var f = e.target;
+  if (!f.classList || !f.classList.contains('qnow')) return;
+  var b = e.submitter;
+  if (!b || b.value === 'new') return;
+  e.preventDefault();
+  var fd = new FormData(f); fd.append('action', b.value);
+  f.querySelectorAll('button').forEach(function(x){ x.disabled = true; });
+  fetch(f.getAttribute('action'), {method: 'POST', body: fd, credentials: 'same-origin', headers: {'X-Requested-With': 'fetch', 'Accept': 'application/json'}})
+    .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(d){ if (!r.ok) { throw new Error(d.message || 'לא נשמר, נסו שוב'); } return d; }); })
+    .then(function(d){
+      var item = f.closest('.qitem'), grp = f.closest('.qgrp');
+      item.style.transition = 'opacity .3s'; item.style.opacity = '0';
+      setTimeout(function(){
+        item.remove();
+        if (grp) {
+          var n = grp.querySelectorAll('.qitem').length;
+          grp.querySelectorAll('header b, .qrows>summary').forEach(function(el){ el.textContent = el.tagName === 'B' ? n : n + ' השורות'; });
+          var bulk = grp.querySelector('form[action$="bulk-close"]');
+          if (bulk) {
+            var gone = bulk.querySelector('input[name=qid][value="' + f.getAttribute('action').split('/')[3] + '"]');
+            if (gone) { gone.remove(); }
+            var bb = bulk.querySelector('button'); if (bb) { bb.textContent = 'סגירת כל ' + n + ' בלי יצירה'; }
+            bulk.onsubmit = function(){ return confirm('לסגור ' + n + ' שורות שכבר קיימות כמשימה, בלי ליצור משימות?'); };
+          }
+          if (!n) { grp.remove(); }
+        }
+      }, 300);
+      var t = document.getElementById('ajax-toast');
+      if (!t) { t = document.createElement('div'); t.id = 'ajax-toast'; t.style.cssText = 'position:fixed;bottom:16px;left:16px;right:16px;max-width:360px;margin:auto;padding:10px 14px;border-radius:6px;color:#fff;background:#2E7D32;z-index:9999'; document.body.appendChild(t); }
+      t.textContent = d.message || 'נסגר'; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(function(){ t.style.display = 'none'; }, 3000);
+    })
+    .catch(function(err){ alert(err.message); f.querySelectorAll('button').forEach(function(x){ x.disabled = false; }); });
+});
+</script>"""
 
 QUEUE_REVIEW_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 <p><a href="{{ url_for('admin_queue', site=site_id or 'all') }}">› חזרה לתור</a></p>
@@ -3344,10 +3383,14 @@ def admin_queue_resolve(qid):
     if q is None:
         abort(404)
     back = _safe_next(request.form.get("next"), url_for("admin_queue"))
-    if request.form.get("action") == "new":
+    action = request.form.get("action")
+    if action == "new":
         return redirect(url_for("admin_queue_complete", qid=qid, next=back))
-    db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נסגר בלי יצירה", qid))
+    same = action == "same"
+    db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נסגר: קיימת כמשימה" if same else "נסגר בלי יצירה", qid))
     db().commit()
+    if _wants_json():
+        return jsonify(ok=True, message="נסגר: קיימת כמשימה" if same else "נסגר בלי יצירה")
     return redirect(back)
 
 
