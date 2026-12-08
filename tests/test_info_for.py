@@ -46,3 +46,8 @@ class InfoForTests(AppTestCase):
         self.login("sup@test").post(f"/tasks/{self.tid}/triage", data={"action": "info"})
         self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.tid,)), "לידיעה")
         self.assertIsNone(self.db_val("SELECT info_for FROM tasks WHERE id=?", (self.tid,)))
+
+    def test_bulk_marks_for_the_architect(self):
+        self.login("sup@test").post("/sites/1/closure-bulk", data={"action": "info", "info_for": "האדריכל", "task_id": str(self.tid)})
+        self.assertEqual(self.db_val("SELECT info_for FROM tasks WHERE id=?", (self.tid,)), "האדריכל")
+        self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.tid,)), "לידיעה")

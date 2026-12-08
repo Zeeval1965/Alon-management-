@@ -4826,6 +4826,7 @@ def closure_bulk(site_id):
     if action not in ("approve", "keep", "info"):
         abort(400)
     ids = [int(x) for x in request.form.getlist("task_id") if x.isdigit()]
+    who = " ".join((request.form.get("info_for") or "").split())[:60]
     rows = db().execute(
         f"""SELECT t.id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id
             WHERE t.site_id=? AND t.id IN ({",".join("?" * len(ids)) or "NULL"})""", (site_id, *ids)).fetchall()
@@ -4836,10 +4837,10 @@ def closure_bulk(site_id):
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, tid))
             log_task_status(tid, "בוצע", "נסגרה לאחר היעלמה מפרוטוקול מלא")
         elif action == "info":
-            db().execute("UPDATE tasks SET status='לידיעה' WHERE id=?", (tid,))
+            db().execute("UPDATE tasks SET status='לידיעה', info_for=? WHERE id=?", (who or None, tid))
             log_task_status(tid, "לידיעה")
     db().commit()
-    word = {"approve": "נסגרו כבוצע", "keep": "נשארו פתוחות", "info": "סומנו לידיעה"}[action]
+    word = {"approve": "נסגרו כבוצע", "keep": "נשארו פתוחות", "info": f"סומנו לידיעת {who}" if who else "סומנו לידיעה"}[action]
     flash(f"{len(rows)} משימות {word}.")
     return redirect(url_for("site_warnings", site_id=site_id))
 
@@ -4996,6 +4997,14 @@ def site_protocol_search(site_id):
 """, s=s, q=q, terms=terms, hits=hits)
 
 
+def _by_topic(rows):
+    """[(topic, rows)] in the order of the topics' names; rows with no topic come last."""
+    groups = {}
+    for r in rows:
+        groups.setdefault((r["topic"] or "").strip() or "ללא נושא", []).append(r)
+    return sorted(groups.items(), key=lambda kv: (kv[0] == "ללא נושא", kv[0]))
+
+
 @app.route("/sites/<int:site_id>/warnings")
 def site_warnings(site_id):
     """Things to fix: the same person recorded more than once, tasks with no one assigned, and
@@ -5050,34 +5059,88 @@ document.addEventListener('toggle', function(e){
 <table><tr><th>שם</th><th>רשומות</th></tr>
 {% for d in duplicates %}<tr><td>{{ d['name'] }}</td><td>{% for r in d['records'] %}{{ r['email'] if show_email else '' }} ({{ r['org'] }}: {{ r['roles']|join(', ') }})<br>{% endfor %}</td></tr>
 {% else %}<tr><td colspan="2">אין כפילויות</td></tr>{% endfor %}</table>
-<h3>לבדיקה: לא הופיעה בפרוטוקול המלא האחרון (לא נסגרה אוטומטית) · {{ closures|length }}</h3>
-{% if closures %}<form id="bulk-close" method="post" action="{{ url_for('closure_bulk', site_id=s['id']) }}" class="bulkbar">
-<label><input type="checkbox" id="bulk-all"> סימון הכול</label> <span class="note" id="bulk-n">0 נבחרו</span>
-<button name="action" value="approve" class="primary">סגירה כבוצע של המסומנות</button>
+<h3>לבדיקה: לא הופיעה בפרוטוקול המלא האחרון · <span id="cl-total">{{ closures|length }}</span></h3>
+{% if closures %}<p class="note" style="margin-top:0">משימות שנעלמו מהפרוטוקול האחרון. החליטו לכל אחת: נסגרה, נשארת פתוחה, או לידיעה בלבד.</p>
+<form id="bulk-close" method="post" action="{{ url_for('closure_bulk', site_id=s['id']) }}" class="clbar">
+<label class="clall"><input type="checkbox" id="bulk-all"> סימון הכול</label> <b id="bulk-n">0 נבחרו</b>
+<span class="clbar-acts"><button name="action" value="approve" class="cl-done">✓ סגירה כבוצע</button>
 <button name="action" value="keep" class="secondary">השארה פתוחה</button>
-<button name="action" value="info" class="secondary">לידיעה</button></form>{% endif %}
-<table><tr><th>בחירה</th><th>פתיחה</th><th>תיאור</th></tr>
-{% for c in closures %}<tr><td><input type="checkbox" form="bulk-close" name="task_id" value="{{ c['id'] }}" class="bulk-one" aria-label="בחירת משימה {{ c['public_no']|pubno }}"></td><td>{{ c['public_no']|pubno }}</td><td>{{ c['topic'] or '' }}: {{ c['text'] }}{{ pic_mark(c['id']) }}</td></tr>
-<tr class="warn-act"><td colspan="3" style="background:#fafafa;padding:4px"><div style="display:flex;gap:6px;flex-wrap:wrap">
-<form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='approve') }}" style="margin:0"><button class="secondary">סגור כבוצע</button></form>
-<form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='keep') }}" style="margin:0"><button class="secondary">השאר פתוחה</button></form>
-{{ info_buttons(c['id']) }}
-</div></td></tr>
-{% else %}<tr><td colspan="3">אין סגירות ממתינות</td></tr>{% endfor %}</table>
+<span class="clinfo-bulk"><select name="info_for" aria-label="לידיעת מי"><option value="">לידיעה</option>{% for w in info_names %}<option value="{{ w }}">לידיעת {{ w }}</option>{% endfor %}</select><button name="action" value="info" class="secondary">סמן</button></span></span></form>
+{% for topic, items in closure_groups %}<details class="clgrp" open data-grp><summary><input type="checkbox" class="grp-all" aria-label="סימון כל {{ topic }}" onclick="event.stopPropagation()"> <b>{{ topic }}</b> <span class="clcnt">{{ items|length }}</span></summary>
+{% for c in items %}<div class="clrow" data-row>
+<input type="checkbox" form="bulk-close" name="task_id" value="{{ c['id'] }}" class="bulk-one" aria-label="בחירת משימה {{ c['public_no']|pubno }}">
+<div class="cltext"><span class="cldate">{{ c['public_no']|pubno }}</span> {{ c['text'] }}{{ pic_mark(c['id']) }}</div>
+<div class="clacts">
+<form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='approve') }}"><button class="cl-done" title="סגירה כבוצע">✓ בוצע</button></form>
+<form method="post" data-ajax action="{{ url_for('task_closure', task_id=c['id'], action='keep') }}"><button class="secondary" title="השארה פתוחה">פתוחה</button></form>
+<details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(c['id']) }}</div></details>
+</div></div>{% endfor %}</details>{% endfor %}
+{% else %}<p>אין סגירות ממתינות</p>{% endif %}
+<style>
+.clbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:8px 0;position:sticky;top:0;z-index:6;box-shadow:0 2px 6px rgba(0,0,0,.06)}
+.clbar-acts{display:flex;flex-wrap:wrap;gap:8px;margin-inline-start:auto}.clbar.none .clbar-acts{opacity:.45}
+.clinfo-bulk{display:inline-flex;gap:4px}.clall{display:inline-flex;gap:6px;align-items:center}
+button.cl-done{background:#2E7D32;border-color:#2E7D32;color:#fff}button.cl-done:hover{background:#245F27}
+.clgrp{background:#fff;border:1px solid var(--line);border-radius:12px;margin:0 0 10px;overflow:visible}
+.clgrp>summary{display:flex;gap:10px;align-items:center;padding:10px 14px;cursor:pointer;font-size:17px;background:var(--gray-light);border-radius:12px}
+.clgrp[open]>summary{border-radius:12px 12px 0 0;border-bottom:1px solid var(--line)}
+.clcnt{background:#2F3B4C;color:#fff;border-radius:11px;padding:0 9px;font-size:13px;font-weight:700}
+.clrow{display:flex;gap:12px;align-items:center;padding:8px 14px;border-top:1px solid #EEF0F3}.clrow:first-of-type{border-top:0}
+.clrow:hover{background:#FAFBFC}.clrow input.bulk-one{width:20px;height:20px;flex:none}
+.cltext{flex:1;min-width:0;line-height:1.45}.cldate{color:var(--gray);font-size:13px;white-space:nowrap;margin-inline-end:4px}
+.clacts{display:flex;gap:6px;flex:none;align-items:center}.clacts form{margin:0}.clacts button{padding:6px 12px;min-height:36px}
+.clmenu{position:relative}.clmenu>summary{list-style:none;cursor:pointer;border:1px solid var(--gray-line);border-radius:6px;padding:6px 12px;min-height:36px;display:flex;align-items:center;background:#fff;font-size:15px}
+.clmenu>summary::-webkit-details-marker{display:none}
+.clpop{position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:8;background:#fff;border:1px solid var(--gray-line);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);padding:8px;min-width:220px}
+.clpop .infofor{flex-direction:column;align-items:stretch}.clpop .infofor button{width:100%}
+@media (max-width:640px){.clrow{flex-wrap:wrap;padding:10px 12px}.cltext{flex:1 1 calc(100% - 40px)}.clacts{width:100%;padding-inline-start:32px}.clacts>*{flex:1}.clacts button,.clmenu>summary{width:100%;justify-content:center;min-height:44px}
+.clbar-acts{margin:0;width:100%}.clbar-acts>*{flex:1}}
+</style>
 <script>
 (function(){
-  var all=document.getElementById('bulk-all'), n=document.getElementById('bulk-n');
-  if(!all) return;
-  function boxes(){return Array.prototype.filter.call(document.querySelectorAll('.bulk-one'),function(b){return b.offsetParent!==null;});}
-  function count(){n.textContent=document.querySelectorAll('.bulk-one:checked').length+' נבחרו';}
-  all.addEventListener('change',function(){boxes().forEach(function(b){b.checked=all.checked;});count();});
-  document.addEventListener('change',function(e){if(e.target.classList&&e.target.classList.contains('bulk-one'))count();});
-  document.getElementById('bulk-close').addEventListener('submit',function(e){
-    if(!document.querySelectorAll('.bulk-one:checked').length){e.preventDefault();alert('לא נבחרו משימות');}
+  var bar = document.getElementById('bulk-close'); if (!bar) return;
+  var all = document.getElementById('bulk-all'), n = document.getElementById('bulk-n');
+  function visible(list){ return Array.prototype.filter.call(list, function(b){ return b.offsetParent !== null; }); }
+  function count(){
+    var k = document.querySelectorAll('.bulk-one:checked').length;
+    n.textContent = k + ' נבחרו'; bar.classList.toggle('none', !k);
+    document.querySelectorAll('[data-grp]').forEach(function(g){
+      var items = g.querySelectorAll('.clrow');
+      g.querySelector('.clcnt').textContent = items.length;
+      if (!items.length) { g.remove(); }
+    });
+    document.getElementById('cl-total').textContent = document.querySelectorAll('.clrow').length;
+  }
+  all.addEventListener('change', function(){ visible(document.querySelectorAll('.bulk-one')).forEach(function(b){ b.checked = all.checked; }); count(); });
+  document.addEventListener('change', function(e){
+    var t = e.target;
+    if (t.classList && t.classList.contains('grp-all')) { t.closest('[data-grp]').querySelectorAll('.bulk-one').forEach(function(b){ b.checked = t.checked; }); }
+    if (t.classList && (t.classList.contains('bulk-one') || t.classList.contains('grp-all'))) { count(); }
   });
+  document.addEventListener('row-gone', count);
+  // one open menu at a time; a click elsewhere closes it
+  document.addEventListener('click', function(e){
+    document.querySelectorAll('.clmenu[open]').forEach(function(m){ if (!m.contains(e.target)) { m.open = false; } });
+  });
+  bar.addEventListener('submit', function(e){
+    if (!document.querySelectorAll('.bulk-one:checked').length) { e.preventDefault(); alert('לא נבחרו משימות'); }
+  });
+  // the page search also filters these rows
+  var q = document.getElementById('warn-q');
+  if (q) q.addEventListener('input', function(){
+    var term = q.value.trim().toLowerCase();
+    document.querySelectorAll('.clrow').forEach(function(r){
+      var g = r.closest('[data-grp]');
+      r.style.display = (!term || (r.textContent + ' ' + g.querySelector('summary').textContent).toLowerCase().indexOf(term) !== -1) ? '' : 'none';
+    });
+    document.querySelectorAll('[data-grp]').forEach(function(g){
+      g.style.display = visible(g.querySelectorAll('.clrow')).length || !term ? '' : 'none';
+      if (term) { g.open = true; }
+    });
+  });
+  count();
 })();
 </script>
-<style>.bulkbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;position:sticky;top:0;z-index:5}</style>
 <h3>שיוכים הממתינים לאישור המפקח (שם חלקי או שם משותף לכמה אנשים)</h3>
 <table><tr><th>משימה</th><th>תיאור המשימה</th><th>הטקסט בפרוטוקול</th><th>איש קשר מוצע</th><th>ארגון</th></tr>
 {% for p in pending %}<tr><td>{{ p['public_no']|pubno }}</td><td style="min-width:260px">{{ p['topic'] or '' }}: {{ p['text'] }}</td>
@@ -5116,6 +5179,7 @@ document.addEventListener('toggle', function(e){
 })();
 </script>
 """, duplicates=duplicates, unassigned=unassigned, pending=pending, choices=choices, closures=closures, info_names=info_names,
+        closure_groups=_by_topic(closures),
         show_email=can_see_emails(site_id), s=s, url_for=url_for)
 
 
@@ -5357,13 +5421,13 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
       if (sub) { sub.style.transition = 'opacity .3s'; sub.style.opacity = '0'; setTimeout(function(){ sub.remove(); }, 300); }
       return;
     }
-    var row = form.closest('tr');
+    var row = form.closest('[data-row]') || form.closest('tr');
     if (d.hide && row) {
       // on the warnings page the buttons sit in their own row under the task's row: remove both
       var rows = [row];
       if (row.classList.contains('warn-act') && row.previousElementSibling) { rows.push(row.previousElementSibling); }
       rows.forEach(function(r){ r.style.transition = 'opacity .3s'; r.style.opacity = '0'; });
-      setTimeout(function(){ rows.forEach(function(r){ r.remove(); }); }, 300);
+      setTimeout(function(){ rows.forEach(function(r){ r.remove(); }); document.dispatchEvent(new CustomEvent('row-gone')); }, 300);
     } else if (row && d.status) {
       var pill = row.querySelector('.pill');
       if (pill) { pill.textContent = d.status; pill.className = 'pill ' + (d.css || ''); }

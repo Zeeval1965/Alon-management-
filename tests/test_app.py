@@ -922,7 +922,8 @@ class ClosureApprovalTests(AppTestCase):
     def test_pending_closure_shown_on_warnings_page(self):
         html = self.login("sup@test").get("/sites/1/warnings").get_data(as_text=True)
         self.assertIn("לבדיקה: לא הופיעה בפרוטוקול המלא האחרון", html)
-        self.assertIn("סגור כבוצע", html)
+        self.assertIn("✓ בוצע", html)
+        self.assertIn("<b>חשמל</b> <span class=\"clcnt\">1</span>", html)  # grouped by topic
 
 
 class StatusLogTests(AppTestCase):
