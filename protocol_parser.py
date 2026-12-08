@@ -53,6 +53,23 @@ def flags_of(row):
     return flags
 
 
+_WORD = re.compile(r"[^\s\-–—]+")
+
+
+def looks_like_heading(task, assignee="", target="", update=""):
+    """A section heading written in the task column ('חריגים מאושרים', 'תכנון', 'עבודות נוספות - חריגים'):
+    up to four words, no colon and no digits, and nothing to do, no one, no target and no update."""
+    task = (task or "").strip()
+    if not task or (assignee or "").strip() or (target or "").strip() or (update or "").strip():
+        return False
+    if ":" in task or re.search(r"\d", task):
+        return False
+    words = _WORD.findall(task)
+    if words and words[0].startswith("ל") and len(words[0]) >= 4 and words[0] not in ("לקוחות", "לוחות", "לובי"):
+        return False  # an instruction ('לבצע ניקיון', 'להעביר תוכניות') is a task, however short
+    return len(words) <= 4
+
+
 def _is_header(cells):
     joined = " ".join(c or "" for c in cells)
     return "#" in joined and "משימה" in fix_visual(joined)
@@ -186,6 +203,8 @@ def extract_rows_checked(pdf_path, image_dir=None, layout=None):
                         cell("task"), cell("topic"), cell("number"))
                     if not task and re.match(r"^\d+(\.\d+)?$", number or ""):
                         continue  # sub-heading row without wording (e.g. a topic label)
+                    if re.match(r"^\d+(\.\d+)?$", number or "") and looks_like_heading(task, assignee, target, update):
+                        continue  # a section heading in the task column, not a task
                     if not re.match(r"^\d+(\.\d+)?$", number or ""):
                         # continuation row or noise: attach to previous row
                         if rows and task:

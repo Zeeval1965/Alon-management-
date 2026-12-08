@@ -26,7 +26,7 @@ import topic_model
 import search_engine
 import threads as thread_engine
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
-                             extract_supervision_items, fix_visual)
+                             extract_supervision_items, fix_visual, looks_like_heading)
 
 DB_PATH = os.environ.get("APP_DB", os.path.join(os.path.dirname(__file__), "app.db"))
 SCHEMA = """
@@ -2492,7 +2492,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "task_attachment_caption": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
@@ -4997,6 +4997,47 @@ def site_protocol_search(site_id):
 """, s=s, q=q, terms=terms, hits=hits)
 
 
+def heading_tasks(site_id):
+    """Tasks of the site that are a section heading of the protocol ('חריגים מאושרים', 'תכנון'), not a task:
+    short wording with no one assigned, no target and nothing done with them yet."""
+    rows = db().execute(
+        """SELECT t.id, t.public_no, t.topic, t.text, t.status, t.assignee_text, t.target_text FROM tasks t
+           WHERE t.site_id=? AND t.status NOT IN ('בוטלה', 'בוצע', 'לידיעה')
+             AND NOT EXISTS (SELECT 1 FROM task_assignments a WHERE a.task_id=t.id)
+           ORDER BY t.public_no""", (site_id,)).fetchall()
+    return [r for r in rows if looks_like_heading(r["text"], r["assignee_text"], r["target_text"])]
+
+
+@app.route("/sites/<int:site_id>/heading-rows", methods=["GET", "POST"])
+def site_heading_rows(site_id):
+    """Section headings that were recorded as tasks: the marked ones are cancelled (status בוטלה, nothing is erased)."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    rows = heading_tasks(site_id)
+    if request.method == "POST":
+        ids = {r["id"] for r in rows} & {int(x) for x in request.form.getlist("task_id") if x.isdigit()}
+        for tid in ids:
+            db().execute("UPDATE tasks SET status='בוטלה' WHERE id=?", (tid,))
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (tid,))
+            log_task_status(tid, "בוטלה", "כותרת בפרוטוקול, לא משימה")
+        db().commit()
+        flash(f"{len(ids)} כותרות בוטלו. הן לא יופיעו ברשימות, ואפשר למצוא אותן בחיפוש לפי סטטוס 'בוטלה'.")
+        return redirect(url_for("site_warnings", site_id=site_id))
+    return page("כותרות שנקלטו כמשימות - " + s["name"], """
+<p class="note">שורות קצרות מהפרוטוקול שאין בהן פעולה, אחראי או יעד: כותרות של פרק, לא משימות.
+סמנו את אלה לביטול. משימה שמבוטלת לא נמחקת, ואפשר למצוא אותה בחיפוש לפי סטטוס.
+מעכשיו שורות כאלה לא נקלטות כמשימות.</p>
+{% if rows %}<form method="post">
+<p><label><input type="checkbox" checked onclick="document.querySelectorAll('.hrow').forEach(function(b){ b.checked = this.checked; }, this)"> סימון הכול</label></p>
+<table class="cards"><tr><th></th><th>פתיחה</th><th>נושא</th><th>השורה</th><th>סטטוס</th></tr>
+{% for r in rows %}<tr><td data-label="ביטול"><input type="checkbox" class="hrow" name="task_id" value="{{ r['id'] }}" checked aria-label="ביטול {{ r['text'] }}"></td>
+<td data-label="פתיחה">{{ r['public_no']|pubno }}</td><td data-label="נושא">{{ r['topic'] or '' }}</td><td data-label="השורה"><b>{{ r['text'] }}</b></td><td data-label="סטטוס">{{ r['status'] }}</td></tr>{% endfor %}</table>
+<p><button class="primary">ביטול {{ rows|length }} המסומנות</button> <a href="{{ url_for('site_warnings', site_id=s['id']) }}">חזרה להתרעות</a></p></form>
+{% else %}<p>לא נמצאו כותרות שנקלטו כמשימות. <a href="{{ url_for('site_warnings', site_id=s['id']) }}">חזרה להתרעות</a></p>{% endif %}
+""", rows=rows, s=s)
+
+
 def _by_topic(rows):
     """[(topic, rows)] in the order of the topics' names; rows with no topic come last."""
     groups = {}
@@ -5059,6 +5100,8 @@ document.addEventListener('toggle', function(e){
 <table><tr><th>שם</th><th>רשומות</th></tr>
 {% for d in duplicates %}<tr><td>{{ d['name'] }}</td><td>{% for r in d['records'] %}{{ r['email'] if show_email else '' }} ({{ r['org'] }}: {{ r['roles']|join(', ') }})<br>{% endfor %}</td></tr>
 {% else %}<tr><td colspan="2">אין כפילויות</td></tr>{% endfor %}</table>
+{% if headings %}<p class="flash" style="background:#FFF4D6;color:#5C3B00">נמצאו {{ headings|length }} כותרות של פרקים מהפרוטוקול שנקלטו כמשימות (למשל "{{ headings[0]['text'] }}").
+<a href="{{ url_for('site_heading_rows', site_id=s['id']) }}"><b>בדיקה וביטול</b></a></p>{% endif %}
 <h3>לבדיקה: לא הופיעה בפרוטוקול המלא האחרון · <span id="cl-total">{{ closures|length }}</span></h3>
 {% if closures %}<p class="note" style="margin-top:0">משימות שנעלמו מהפרוטוקול האחרון. החליטו לכל אחת: נסגרה, נשארת פתוחה, או לידיעה בלבד.</p>
 <form id="bulk-close" method="post" action="{{ url_for('closure_bulk', site_id=s['id']) }}" class="clbar">
@@ -5179,7 +5222,7 @@ button.cl-done{background:#2E7D32;border-color:#2E7D32;color:#fff}button.cl-done
 })();
 </script>
 """, duplicates=duplicates, unassigned=unassigned, pending=pending, choices=choices, closures=closures, info_names=info_names,
-        closure_groups=_by_topic(closures),
+        closure_groups=_by_topic(closures), headings=heading_tasks(site_id),
         show_email=can_see_emails(site_id), s=s, url_for=url_for)
 
 
