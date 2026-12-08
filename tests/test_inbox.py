@@ -92,3 +92,39 @@ class InboxGroupsTests(InboxSeed):
                 d.execute("DELETE FROM " + t)
             d.commit()
             self.assertIsNone(inbox.default_meeting(A.db(), 1))
+
+
+class InboxQueueActionsTests(InboxSeed):
+    def status(self, qid):
+        return self.db_val("SELECT status FROM admin_queue WHERE id=?", (qid,))
+
+    def test_supervisor_closes_a_queue_row_of_his_site(self):
+        r = self.login("sup@test").post(f"/sites/1/inbox/queue/{self.q['same']}/same", headers={"X-Requested-With": "fetch"})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.get_json()["hide"])
+        self.assertEqual(self.status(self.q["same"]), "נסגר: קיימת כמשימה")
+        self.login("sup@test").post(f"/sites/1/inbox/queue/{self.q['head']}/drop")
+        self.assertEqual(self.status(self.q["head"]), "נסגר: לא משימה")
+
+    def test_queue_row_of_another_site_is_404(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO sites(name) VALUES ('ורשה')")
+            A.db().execute("UPDATE admin_queue SET site_id=2 WHERE id=?", (self.q["new"],))
+            A.db().commit()
+        r = self.login("admin@test").post(f"/sites/1/inbox/queue/{self.q['new']}/drop")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(self.status(self.q["new"]), "פתוח")
+
+    def test_new_opens_the_completion_form(self):
+        c = self.login("sup@test")
+        r = c.post(f"/sites/1/inbox/queue/{self.q['new']}/new")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn(f"/sites/1/inbox/queue/{self.q['new']}/complete", r.headers["Location"])
+        html = c.get(f"/sites/1/inbox/queue/{self.q['new']}/complete").get_data(as_text=True)
+        self.assertIn('name="contact_id"', html)
+        self.assertIn("הקבלן טרם העביר", html)
+
+    def test_consultant_cannot_act(self):
+        r = self.login("cons@test").post(f"/sites/1/inbox/queue/{self.q['same']}/same")
+        self.assertIn(r.status_code, (302, 403))
+        self.assertEqual(self.status(self.q["same"]), "פתוח")

@@ -2492,7 +2492,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "task_attachment_caption": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
@@ -3405,9 +3405,58 @@ def admin_queue_complete(qid):
     me = current_contact()
     if not (me and me["is_admin"]):
         abort(403)
+    return _queue_complete(qid)
+
+
+INBOX_QUEUE_STATUS = {"same": "נסגר: קיימת כמשימה", "drop": "נסגר: לא משימה"}
+
+
+def _inbox_queue_row(site_id, qid):
+    """An open queued row of this site, else 404 (the row's id alone carries no site)."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    return db().execute("SELECT * FROM admin_queue WHERE id=? AND site_id=? AND status='פתוח'",
+                        (qid, site_id)).fetchone() or abort(404)
+
+
+@app.route("/sites/<int:site_id>/inbox/queue/<int:qid>/<action>", methods=["POST"])
+def inbox_queue_action(site_id, qid, action):
+    """From the decision inbox: same = the row is an existing task, drop = not a task, new = the completion form."""
+    _inbox_queue_row(site_id, qid)
+    if action == "new":
+        return redirect(url_for("inbox_queue_complete", site_id=site_id, qid=qid))
+    if action not in INBOX_QUEUE_STATUS:
+        abort(400)
+    db().execute("UPDATE admin_queue SET status=? WHERE id=?", (INBOX_QUEUE_STATUS[action], qid))
+    db().commit()
+    message = "השורה קושרה למשימה הקיימת." if action == "same" else "השורה סומנה: לא משימה."
+    if _wants_json():
+        return jsonify(ok=True, hide=True, message=message)
+    flash(message)
+    return redirect(url_for("site_inbox", site_id=site_id))
+
+
+@app.route("/sites/<int:site_id>/inbox/queue/<int:qid>/complete", methods=["GET", "POST"])
+def inbox_queue_complete(site_id, qid):
+    """The completion form of a queued row, for the site's task managers; back to the inbox."""
+    _inbox_queue_row(site_id, qid)
+    return _queue_complete(qid, site_id)
+
+
+@app.route("/sites/<int:site_id>/inbox")
+def site_inbox(site_id):
+    """The decision inbox (the page itself is built in the next step)."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    return page("תיבת החלטות", "")
+
+
+def _queue_complete(qid, site_id=None):
+    """The completion form of a queued row. With site_id the row must belong to that site."""
     q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone()
-    if q is None:
+    if q is None or (site_id is not None and q["site_id"] != site_id):
         abort(404)
+    back = url_for("site_inbox", site_id=site_id) if site_id is not None else url_for("admin_queue")
     row = json.loads(q["item_json"])
     site = db().execute("SELECT * FROM sites WHERE id=?", (q["site_id"],)).fetchone()
     contacts = site_people(q["site_id"])
@@ -3470,7 +3519,7 @@ def admin_queue_complete(qid):
                          (new_id, target_text, q["meeting_id"]))
             db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נוצרה משימה", qid))
             db().commit()
-            return redirect(_safe_next(request.values.get("next"), url_for("admin_queue")))
+            return redirect(_safe_next(request.values.get("next"), back))
     values = {
         "topic": request.form.get("topic", row.get("topic") or "") if request.method == "POST" else (row.get("topic") or ""),
         "text": request.form.get("text", row.get("task") or "") if request.method == "POST" else (row.get("task") or ""),
