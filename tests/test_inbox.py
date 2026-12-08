@@ -1,0 +1,94 @@
+"""The decision inbox: one screen per site with every decision about open tasks, each row with a suggestion."""
+import json
+
+from test_app import AppTestCase
+import app as A
+import inbox
+
+
+class InboxSeed(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.old = d.execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-04-12')").lastrowid
+            self.m = d.execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-05-24')").lastrowid
+            self.sup = d.execute("SELECT id FROM contacts WHERE email='sup@test'").fetchone()[0]
+            self.sapir = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('sapir@x','ספיר','לוי')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'יועצים')", (self.sapir,))
+
+            def task(no, text, meeting, assignee_text=None, assigned=True):
+                tid = d.execute("INSERT INTO tasks(site_id, public_no, text, status, assignee_text, last_meeting_id) "
+                                "VALUES (1,?,?,'פתוחה',?,?)", (no, text, assignee_text, meeting)).lastrowid
+                if assigned:
+                    d.execute("INSERT INTO task_assignments(task_id, contact_id, confirmed) VALUES (?,?,1)", (tid, self.sup))
+                return tid
+
+            self.exist = task("2026-04-12#1", "כלונסאות: בדיקת תוואי כלונסאות וקורות ראש לאור חריגה בתוואי", self.old)
+            d.execute("INSERT INTO task_occurrences(task_id, meeting_id, text) VALUES (?,?,?)",
+                      (self.exist, self.old, "בדיקת תוואי כלונסאות וקורות ראש לאור חריגה בתוואי"))
+            self.heading = task("2026-05-24#2", "תכנון", self.m, assigned=False)
+            self.gone = task("2026-04-12#3", "אלומיניום: הקבלן מתבקש להציע חלופה ליישום ריצוף צף", self.old)
+            d.execute("INSERT INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,'2026-05-24')", (self.gone, self.m))
+            self.who = task("2026-05-24#4", "נגרות שימור: חלון לדוגמה על פי בחירת האדריכל", self.m, "ספיר", assigned=False)
+            self.q = {}
+            for key, text in (("same", "בדיקת תוואי כלונסאות וקורות ראש לאור חריגה בתוואי"),
+                              ("head", "חריגים מאושרים"), ("new", "הקבלן טרם העביר לוח זמנים מפורט להמשך הפרויקט")):
+                self.q[key] = d.execute("INSERT INTO admin_queue(site_id, meeting_id, reason, item_json, status) VALUES (1,?,'יעד לא מזוהה',?,'פתוח')",
+                                        (self.m, json.dumps({"task": text, "number": "1"}, ensure_ascii=False))).lastrowid
+            d.commit()
+
+    def build(self, meeting_id="latest"):
+        with A.app.app_context():
+            mid = self.m if meeting_id == "latest" else meeting_id
+            return inbox.build_inbox(A.db(), 1, mid, A._queue_items, A.heading_tasks)
+
+
+class InboxGroupsTests(InboxSeed):
+    def test_groups_and_suggestions(self):
+        box = self.build()
+        new = {r["id"]: r for r in box["new"] if r["kind"] == "queue"}
+        self.assertEqual(new[self.q["same"]]["suggest"]["action"], "same")
+        self.assertEqual(new[self.q["head"]]["suggest"]["action"], "drop")
+        self.assertEqual(new[self.q["new"]]["suggest"]["action"], "new")
+        heading = [r for r in box["new"] if r["kind"] == "heading"]
+        self.assertEqual([(r["task_id"], r["suggest"]["action"]) for r in heading], [(self.heading, "heading")])
+        self.assertEqual([(r["task_id"], r["suggest"]["action"]) for r in box["gone"]], [(self.gone, "done")])
+        self.assertEqual([r["task_id"] for r in box["who"]], [self.who])
+        self.assertEqual(box["who"][0]["suggest"], {"action": "assign", "label": "ספיר לוי", "value": self.sapir})
+        self.assertEqual(box["total"], 6)
+
+    def test_ambiguous_name_has_no_suggestion(self):
+        with A.app.app_context():
+            d = A.db()
+            for last in ("קורן", "קליין"):
+                cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES (?, 'מאיר', ?)", (last + "@x", last)).lastrowid
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'יועצים')", (cid,))
+            d.execute("UPDATE tasks SET assignee_text='מאיר ק...' WHERE id=?", (self.who,))
+            d.commit()
+        self.assertIsNone(self.build()["who"][0]["suggest"])
+
+    def test_task_in_two_groups_shows_once(self):
+        with A.app.app_context():
+            A.db().execute("DELETE FROM task_assignments WHERE task_id=?", (self.gone,))
+            A.db().commit()
+        box = self.build()
+        self.assertEqual([r["tags"] for r in box["gone"]], [["נעלמה", "בלי אחראי"]])
+        self.assertNotIn(self.gone, [r["task_id"] for r in box["who"]])
+
+    def test_filter_by_meeting(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE admin_queue SET meeting_id=? WHERE id=?", (self.old, self.q["new"]))
+            A.db().commit()
+        self.assertNotIn(self.q["new"], [r["id"] for r in self.build()["new"]])
+        self.assertIn(self.q["new"], [r["id"] for r in self.build(None)["new"]])
+        self.assertEqual(self.build(self.old)["total"], 1)
+
+    def test_default_meeting(self):
+        with A.app.app_context():
+            self.assertEqual(inbox.default_meeting(A.db(), 1), self.m)
+            d = A.db()
+            for t in ("admin_queue", "task_closure_pending", "task_assignments", "tasks"):
+                d.execute("DELETE FROM " + t)
+            d.commit()
+            self.assertIsNone(inbox.default_meeting(A.db(), 1))
