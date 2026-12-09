@@ -8985,7 +8985,8 @@ def meeting_review(meeting_id):
         (m["site_id"], meeting_id, m["meeting_date"], *group)).fetchall() if m["meeting_date"] else []
     has_pdf = bool(m["original_path"] and os.path.exists(m["original_path"]))
     return page("פתח ובדוק", STEPPER_TPL + """
-<style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 55%;min-width:0}.pc-pdf{flex:0 0 42%;position:sticky;top:8px}
+<style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 55%;min-width:0;overflow-x:auto}
+.pc-rows td input:not([type=checkbox]),.pc-rows td textarea{width:100%;min-width:0;box-sizing:border-box}.pc-rows td.n{width:56px}.pc-rows td.t{width:40%}.pc-rows td.d{min-width:96px}.pc-pdf{flex:0 0 42%;position:sticky;top:8px}
 .pc-pdf iframe{width:100%;height:80vh;border:1px solid var(--gray-line);border-radius:6px}.pc-head{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:6px 0 12px}
 .pc-head label{display:flex;flex-direction:column;font-weight:600;gap:4px}.pc-head input[name=title]{min-width:320px}
 @media (max-width:900px){.pc{display:block}.pc-pdf iframe{display:none}}</style>
@@ -8999,11 +9000,11 @@ def meeting_review(meeting_id):
 <p class="note">ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
 {% for r in rows %}{% set i = loop.index0 %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
-<td data-label="#"><input name="number_{{i}}" value="{{ r['number'] }}" size="5"></td>
+<td data-label="#" class="n"><input name="number_{{i}}" value="{{ r['number'] }}"></td>
 <td data-label="נושא"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
-<td data-label="משימה"><textarea name="task_{{i}}" rows="3" cols="40">{{ r['task'] }}</textarea></td>
+<td data-label="משימה" class="t"><textarea name="task_{{i}}" rows="3">{{ r['task'] }}</textarea></td>
 <td data-label="לטיפול"><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
-<td data-label="יעד"><input name="target_{{i}}" value="{{ r['target'] }}" size="10"></td>
+<td data-label="יעד" class="d"><input name="target_{{i}}" value="{{ r['target'] }}"></td>
 <td data-label="לא לפרסם"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
 <td data-label="צהוב">{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
 </div>
