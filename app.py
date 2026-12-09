@@ -452,6 +452,7 @@ def init_db():
                  "ALTER TABLE mail_review ADD COLUMN table_headers TEXT",
                  "ALTER TABLE tasks ADD COLUMN info_for TEXT",
                  "ALTER TABLE meetings ADD COLUMN date_confirmed INTEGER",
+                 "ALTER TABLE meetings ADD COLUMN title TEXT",
                  # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
                  "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
@@ -7165,6 +7166,16 @@ def review_date_field(r):
 app.jinja_env.globals["review_date_field"] = review_date_field
 
 
+def protocol_title(m):
+    """A protocol's title line: the one kept (the mail subject, or as edited), else its file name without .pdf."""
+    keys = m.keys() if hasattr(m, "keys") else []
+    title = (m["title"] if "title" in keys else None) or ""
+    return title.strip() or os.path.splitext(m["source_name"] or "")[0]
+
+
+app.jinja_env.globals["protocol_title"] = protocol_title
+
+
 def _normalize_day(text):
     """A typed date (dd/mm/yy, dd.mm.yy, dd/mm/yyyy) as dd.mm.yy, or None if it is not a real date."""
     m = re.fullmatch(r"\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})\s*", text or "")
@@ -7256,8 +7267,9 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
             db().execute(f"DELETE FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ? AND status='draft'",
                          (site_id, *group, day))
         cur = db().execute(
-            "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients) VALUES (?,?,?,?,?,?)",
-            (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None))
+            "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients, title) VALUES (?,?,?,?,?,?,?)",
+            (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None,
+             (meta or {}).get("subject") or os.path.splitext(filename or "")[0]))
         keep_original_pdf(site_id, cur.lastrowid, pdf_bytes)
         ids.append(cur.lastrowid)
     return ids
@@ -8647,7 +8659,7 @@ def site_protocols(site_id):
 <form method="get" style="margin-bottom:8px">תאריך מסוים <input type="date" name="on" value="{{ on_date }}"> חודש <input type="month" name="ym" value="{{ ym }}"> <button>הצג</button> <a href="{{ url_for('site_protocols', site_id=s['id']) }}">הצג הכול</a></form>
 <table class="cards"><tr><th>סוג</th><th>תאריך הפרוטוקול</th><th>זמן הפרסום</th><th>קובץ</th><th>שורות</th><th></th></tr>
 {% for i in items %}<tr><td data-label="סוג">{{ i['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ i['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="זמן הפרסום">{{ i['m']['published_at'] or '' }}</td><td data-label="קובץ"><bdi class="fname">{{ i['m']['source_name'] or '' }}</bdi></td><td data-label="שורות">{{ i['rows'] }}</td>
+<td data-label="זמן הפרסום">{{ i['m']['published_at'] or '' }}</td><td data-label="קובץ">{{ protocol_title(i['m']) }}{% if protocol_title(i['m']) != (i['m']['source_name'] or '').rsplit('.', 1)[0] %}<div class="note"><bdi class="fname">{{ i['m']['source_name'] or '' }}</bdi></div>{% endif %}</td><td data-label="שורות">{{ i['rows'] }}</td>
 <td data-label=""><a href="{{ url_for('meeting_view', meeting_id=i['m']['id']) }}">פתיחה</a></td></tr>
 {% else %}<tr><td colspan="6">{{ 'אין פרוטוקולים מפורסמים בחודש הנוכחי' if this_month else 'אין פרוטוקולים מפורסמים' }}</td></tr>{% endfor %}</table>
 {% if site_pending %}<h3>ממתין לבדיקה לאתר הזה ({{ site_pending|length }})</h3>
@@ -8669,7 +8681,7 @@ def site_protocols(site_id):
 {% if can_manage %} <button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הטיוטות שסומנו</button>{% endif %}</p>
 <table class="cards"><tr><th></th><th>סוג</th><th>תאריך הפרוטוקול</th><th>קובץ</th><th>שורות שזוהו</th><th></th></tr>
 {% for d in drafts %}<tr><td data-label="בחירה"><input type="checkbox" name="ids" value="{{ d['m']['id'] }}"></td><td data-label="סוג">{{ d['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ d['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="קובץ"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
+<td data-label="קובץ">{{ protocol_title(d['m']) }}{% if protocol_title(d['m']) != (d['m']['source_name'] or '').rsplit('.', 1)[0] %}<div class="note"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></div>{% endif %}</td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
 <td data-label=""><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}">בדיקה ופרסום</a></td></tr>
 {% else %}<tr><td colspan="6">אין טיוטות</td></tr>{% endfor %}</table></form>
 {% if is_admin %}<h3>מחיקת כל הפרוטוקולים (למנהל בלבד)</h3>
@@ -8886,6 +8898,7 @@ def meeting_view(meeting_id):
         pics.setdefault(pr["task_id"], []).append(pr["file"])
     return page(f"פרוטוקול {date_txt}", """
 <p class="subnav"><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">מאגר הפרוטוקולים</a><a href="{{ url_for('protocol_dates', site_id=m['site_id']) }}">תיקון תאריך וסוג</a></p>
+<p><b>{{ protocol_title(m) }}</b></p>
 <p>סוג: {{ m['kind'] }} · תאריך: {{ date_txt }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></p>
 <p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>
 <style>.qstat{margin:0}.qstat select.qsel{min-height:36px;border:1px solid var(--gray-line);border-radius:999px;padding:4px 12px;font-size:15px;font-weight:700;cursor:pointer}</style>
