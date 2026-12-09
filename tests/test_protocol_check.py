@@ -134,3 +134,32 @@ class ProtocolCheckScreenTests(AppTestCase):
         html = self.login("admin@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
         self.assertIn("/sites/1/drafts/delete", html)
         self.assertIn(f'name="ids" value="{mid}"', html)
+
+
+class HeldFileOpenTests(AppTestCase):
+    def _held(self, date_options=None):
+        with A.app.app_context():
+            rid = A._save_review({"subject": "סיכום פגישה", "message_id": "m9"}, 1, "ביצוע", "כבר יש סיכום אחר לאותו תאריך",
+                                 "held.pdf", b"%PDF-1.4", date_options=date_options)
+            A.db().commit()
+        return rid
+
+    def test_open_takes_the_file_in_and_lands_on_the_screen(self):
+        IngestStub(self, [one_row()])
+        rid = self._held()
+        r = self.login("admin@test").post(f"/admin/mail-review/{rid}/ingest", data={"mode": "open", "kind": "ביצוע"})
+        mid = self.db_val("SELECT MAX(id) FROM meetings")
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.headers["Location"].endswith(f"/meetings/{mid}/review"))
+        self.assertEqual(self.db_val("SELECT status FROM mail_review WHERE id=?", (rid,)), "טופל")
+
+    def test_open_with_date_options_uses_the_chosen_date(self):
+        IngestStub(self, [one_row(day="01.12.26")])
+        rid = self._held(date_options=[("05.12.26", "לפי שם הקובץ"), ("01.12.26", "מתוך הקובץ")])
+        self.login("admin@test").post(f"/admin/mail-review/{rid}/ingest", data={"mode": "open", "kind": "ביצוע", "date": "05.12.26"})
+        self.assertEqual(self.db_val("SELECT meeting_date FROM meetings ORDER BY id DESC LIMIT 1"), "2026-12-05")
+
+    def test_held_file_shows_open_button(self):
+        self._held()
+        html = self.login("admin@test").get("/sites/1/protocols").get_data(as_text=True)
+        self.assertIn('value="open"', html)

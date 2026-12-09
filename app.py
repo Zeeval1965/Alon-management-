@@ -7094,6 +7094,7 @@ def admin_overview():
 אתר: <select name="site_id" required><option value="" {% if not r['site_id'] %}selected{% endif %}>בחר אתר</option>{% for s in sites_kw %}<option value="{{ s['id'] }}" {% if s['id']==r['site_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select>
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
+<button name="mode" value="open" class="primary">פתח ובדוק</button>
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
 </form>
@@ -8392,6 +8393,9 @@ def mail_review_ingest(review_id):
     site_id = request.form.get("site_id", type=int) or r["site_id"]
     kind = norm_kind(request.form.get("kind", ""))
     mode = request.form.get("mode", "")
+    open_after = mode == "open"  # 'open and check': taken in as keep_both, then the draft is opened for checking
+    if open_after:
+        mode = "keep_both"
     if not site_id or kind not in PROTOCOL_KINDS or mode not in ("replace", "keep_both"):
         abort(400)
     if not is_task_manager(current_contact(), site_id):
@@ -8424,6 +8428,8 @@ def mail_review_ingest(review_id):
                 f"{r['filename']} ({kind}, {mode}): נוצרו {len(ids)} טיוטות" if ids
                 else f"{r['filename']} ({kind}, {mode}): לא נוצרה טיוטה")
     db().commit()
+    if open_after and ids:
+        return redirect(url_for("meeting_review", meeting_id=ids[0]))
     return redirect(back)
 
 
@@ -8670,6 +8676,7 @@ def site_protocols(site_id):
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}">
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
+<button name="mode" value="open" class="primary">פתח ובדוק</button>
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
 </form>
