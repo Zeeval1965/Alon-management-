@@ -453,6 +453,7 @@ def init_db():
                  "ALTER TABLE mail_review ADD COLUMN table_headers TEXT",
                  "ALTER TABLE tasks ADD COLUMN info_for TEXT",
                  "ALTER TABLE meetings ADD COLUMN date_confirmed INTEGER",
+                 "ALTER TABLE meetings ADD COLUMN title TEXT",
                  # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
                  "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
@@ -748,6 +749,98 @@ def _log_intake(site_id, event, summary, meeting_id=None):
                  (dt.datetime.now().isoformat(timespec="minutes"), site_id, meeting_id, event, summary))
 
 
+def match_row(site_id, kind, r, used):
+    """The existing task a protocol row continues, and the task it would sit under as a sub-task:
+    (task or None, parent task id or None). The one rule publishing applies, also used by the preview.
+    used: (task id, row date) pairs already taken by earlier rows of the same protocol."""
+    day = r.get("meeting_date")
+    # Only tasks that already appear in protocols of the same kind can match: a planning-for-permit
+    # protocol never links to execution tasks, and the reverse.
+    same_kind = _same_kind_task_ids(site_id, kind)
+    candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
+                  if (t["id"], day) not in used and t["id"] in same_kind]
+    hits = [t for t in candidates if same_task(t, r)]
+    if len(hits) > 1:
+        # The same wording, word for word, is the same task even when similar tasks exist
+        # ('floor 1' and 'floor 9'); with several such, the latest one carries on.
+        exact = task_hygiene.exact_text(r.get("task"))
+        word_for_word = [t for t in hits if exact and task_hygiene.exact_text(t["text"]) == exact]
+        if word_for_word:
+            hits = [max(word_for_word, key=lambda t: t["id"])]
+    if len(hits) > 1:  # a repeated upload of the same protocol date points at the task it already made
+        seen = [t for t in hits if protocol_already_has(t["id"], parse_date(day))]
+        if len(seen) == 1:
+            hits = seen
+    if not hits and _words(r.get("task")):
+        # Same wording already published from this same protocol date: a repeated upload, not a new item.
+        hits = [t for t in candidates if _words(t["text"]) == _words(r.get("task"))
+                and protocol_already_has(t["id"], parse_date(day))]
+    parent_id = None
+    if len(hits) > 1:
+        # Several tasks match: the row becomes its own task, a sub-task of the most similar one (decided).
+        parent_id = max(hits, key=lambda t: task_hygiene.similarity(t["text"] or "", r.get("task") or ""))["id"]
+        hits = []
+    if not hits and parent_id is None:
+        # Same topic and kind, and wording that shares the matter: a sub-task under the closest task of
+        # that topic. A topic alone ("קבלן") says nothing about the matter, so it never links by itself.
+        topic_key = _words(r.get("topic"))
+        same_topic = [t for t in candidates if topic_key and _words(t["topic"]) == topic_key]
+        close = [(task_hygiene.similarity(t["text"] or "", r.get("task") or ""), t["id"]) for t in same_topic]
+        close = [c for c in close if c[0] >= SUBTASK_MIN_SIMILARITY]
+        if close:
+            parent_id = max(close)[1]
+    parent_id = _head_of(parent_id)  # one level only: never under another sub-task
+    return (hits[0] if hits else None), parent_id
+
+
+REVIEW_TAG_NAMES = {"new": "חדשה", "same": "ללא שינוי", "changed": "השתנה", "sub": "תת-משימה",
+                    "yellow": "צהוב", "skip": "לא יפורסם"}
+
+
+def row_preview(m):
+    """What publishing this draft would do to each of its rows, without writing anything:
+    ([{"tag", "task", "parent", "diff"}] in the rows' own order, history_only).
+    tag: new / same / changed / sub / yellow / skip; diff: {field: (old, new)} for target, assignee and task."""
+    staged = json.loads(m["staged_rows"] or "[]")
+    live = [r for r in staged if not r.get("skip")]
+    this_day = meeting_day(live) or m["meeting_date"]
+    group = kind_group(m["kind"])
+    latest = db().execute(
+        f"SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published' AND id != ? "
+        f"AND kind IN ({','.join('?' * len(group))})", (m["site_id"], m["id"], *group)).fetchone()[0]
+    history_only = bool(this_day and latest and this_day < latest)
+
+    def key(i):
+        try:
+            return dt.datetime.strptime(staged[i].get("meeting_date") or "", "%d.%m.%y")
+        except ValueError:
+            return dt.datetime.min
+    out = [{"tag": "skip", "task": None, "parent": None, "diff": {}} for _ in staged]
+    used = set()
+    for i in sorted((i for i, r in enumerate(staged) if not r.get("skip")), key=key):  # publishing's order
+        r = staged[i]
+        if r.get("flags"):
+            out[i]["tag"] = "yellow"
+            continue
+        match, parent_id = match_row(m["site_id"], m["kind"], r, used)
+        if match is not None:
+            used.add((match["id"], r.get("meeting_date")))
+            diff = {}
+            if (match["target_text"] or "").strip() != (r.get("target") or "").strip():
+                diff["target"] = (match["target_text"] or "", r.get("target") or "")
+            old_who, new_who = (match["assignee_text"] or "").strip(), (r.get("assignee") or "").strip()
+            if new_who and old_who and frozenset(_words(old_who)) != frozenset(_words(new_who)):
+                diff["assignee"] = (old_who, new_who)
+            if task_hygiene.exact_text(match["text"]) != task_hygiene.exact_text(r.get("task")):
+                diff["task"] = (match["text"] or "", r.get("task") or "")
+            out[i].update(tag="changed" if diff else "same", task=match, diff=diff)
+        elif parent_id is not None:
+            out[i].update(tag="sub", parent=db().execute("SELECT * FROM tasks WHERE id=?", (parent_id,)).fetchone())
+        else:
+            out[i]["tag"] = "new"
+    return out, history_only
+
+
 def publish_meeting(meeting_id):
     """Publish approved rows. Anything the system cannot match with confidence goes to
     the admin queue instead of being guessed. Rows are processed in meeting-date order."""
@@ -790,43 +883,7 @@ def publish_meeting(meeting_id):
             continue
         # Numbers restart in every meeting, so identity comes from content, not from the number.
         day = r.get("meeting_date")
-        # Only tasks that already appear in protocols of the same kind can match: a planning-for-permit
-        # protocol never links to execution tasks, and the reverse.
-        same_kind = _same_kind_task_ids(site_id, m["kind"])
-        candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
-                      if (t["id"], day) not in used and t["id"] in same_kind]
-        hits = [t for t in candidates if same_task(t, r)]
-        if len(hits) > 1:
-            # The same wording, word for word, is the same task even when similar tasks exist
-            # ('floor 1' and 'floor 9'); with several such, the latest one carries on.
-            exact = task_hygiene.exact_text(r.get("task"))
-            word_for_word = [t for t in hits if exact and task_hygiene.exact_text(t["text"]) == exact]
-            if word_for_word:
-                hits = [max(word_for_word, key=lambda t: t["id"])]
-        if len(hits) > 1:  # a repeated upload of the same protocol date points at the task it already made
-            seen = [t for t in hits if protocol_already_has(t["id"], parse_date(day))]
-            if len(seen) == 1:
-                hits = seen
-        if not hits and _words(r.get("task")):
-            # Same wording already published from this same protocol date: a repeated upload, not a new item.
-            hits = [t for t in candidates if _words(t["text"]) == _words(r.get("task"))
-                    and protocol_already_has(t["id"], parse_date(day))]
-        parent_id = None
-        if len(hits) > 1:
-            # Several tasks match: the row becomes its own task, a sub-task of the most similar one (decided).
-            parent_id = max(hits, key=lambda t: task_hygiene.similarity(t["text"] or "", r.get("task") or ""))["id"]
-            hits = []
-        if not hits and parent_id is None:
-            # Same topic and kind, and wording that shares the matter: a sub-task under the closest task of
-            # that topic. A topic alone ("קבלן") says nothing about the matter, so it never links by itself.
-            topic_key = _words(r.get("topic"))
-            same_topic = [t for t in candidates if topic_key and _words(t["topic"]) == topic_key]
-            close = [(task_hygiene.similarity(t["text"] or "", r.get("task") or ""), t["id"]) for t in same_topic]
-            close = [c for c in close if c[0] >= SUBTASK_MIN_SIMILARITY]
-            if close:
-                parent_id = max(close)[1]
-        parent_id = _head_of(parent_id)  # one level only: never under another sub-task
-        match = hits[0] if hits else None
+        match, parent_id = match_row(site_id, m["kind"], r, used)
         target_date = current_target_date(r["target"])
         if match is None:
             base = f"{r.get('meeting_date') or m['id']}#{number}"
@@ -2502,7 +2559,7 @@ SECTION_OF = {
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
-    "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
+    "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
     "yellow_view": "protocols", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
@@ -7333,6 +7390,7 @@ def admin_overview():
 אתר: <select name="site_id" required><option value="" {% if not r['site_id'] %}selected{% endif %}>בחר אתר</option>{% for s in sites_kw %}<option value="{{ s['id'] }}" {% if s['id']==r['site_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select>
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
+<button name="mode" value="open" class="primary">פתח ובדוק</button>
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
 </form>
@@ -7403,6 +7461,16 @@ def review_date_field(r):
 
 
 app.jinja_env.globals["review_date_field"] = review_date_field
+
+
+def protocol_title(m):
+    """A protocol's title line: the one kept (the mail subject, or as edited), else its file name without .pdf."""
+    keys = m.keys() if hasattr(m, "keys") else []
+    title = (m["title"] if "title" in keys else None) or ""
+    return title.strip() or os.path.splitext(m["source_name"] or "")[0]
+
+
+app.jinja_env.globals["protocol_title"] = protocol_title
 
 
 def _normalize_day(text):
@@ -7496,8 +7564,9 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
             db().execute(f"DELETE FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ? AND status='draft'",
                          (site_id, *group, day))
         cur = db().execute(
-            "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients) VALUES (?,?,?,?,?,?)",
-            (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None))
+            "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients, title) VALUES (?,?,?,?,?,?,?)",
+            (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None,
+             (meta or {}).get("subject") or os.path.splitext(filename or "")[0]))
         keep_original_pdf(site_id, cur.lastrowid, pdf_bytes)
         ids.append(cur.lastrowid)
     return ids
@@ -8620,6 +8689,9 @@ def mail_review_ingest(review_id):
     site_id = request.form.get("site_id", type=int) or r["site_id"]
     kind = norm_kind(request.form.get("kind", ""))
     mode = request.form.get("mode", "")
+    open_after = mode == "open"  # 'open and check': taken in as keep_both, then the draft is opened for checking
+    if open_after:
+        mode = "keep_both"
     if not site_id or kind not in PROTOCOL_KINDS or mode not in ("replace", "keep_both"):
         abort(400)
     if not is_task_manager(current_contact(), site_id):
@@ -8652,6 +8724,8 @@ def mail_review_ingest(review_id):
                 f"{r['filename']} ({kind}, {mode}): נוצרו {len(ids)} טיוטות" if ids
                 else f"{r['filename']} ({kind}, {mode}): לא נוצרה טיוטה")
     db().commit()
+    if open_after and ids:
+        return redirect(url_for("meeting_review", meeting_id=ids[0]))
     return redirect(back)
 
 
@@ -8887,7 +8961,7 @@ def site_protocols(site_id):
 <form method="get" style="margin-bottom:8px">תאריך מסוים <input type="date" name="on" value="{{ on_date }}"> חודש <input type="month" name="ym" value="{{ ym }}"> <button>הצג</button> <a href="{{ url_for('site_protocols', site_id=s['id']) }}">הצג הכול</a></form>
 <table class="cards"><tr><th>סוג</th><th>תאריך הפרוטוקול</th><th>זמן הפרסום</th><th>קובץ</th><th>שורות</th><th></th></tr>
 {% for i in items %}<tr><td data-label="סוג">{{ i['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ i['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="זמן הפרסום">{{ i['m']['published_at'] or '' }}</td><td data-label="קובץ"><bdi class="fname">{{ i['m']['source_name'] or '' }}</bdi></td><td data-label="שורות">{{ i['rows'] }}</td>
+<td data-label="זמן הפרסום">{{ i['m']['published_at'] or '' }}</td><td data-label="קובץ"><b>{{ protocol_title(i['m']) }}</b><div class="note"><bdi class="fname">{{ i['m']['source_name'] or '' }}</bdi></div></td><td data-label="שורות">{{ i['rows'] }}</td>
 <td data-label=""><a href="{{ url_for('meeting_view', meeting_id=i['m']['id']) }}">פתיחה</a></td></tr>
 {% else %}<tr><td colspan="6">{{ 'אין פרוטוקולים מפורסמים בחודש הנוכחי' if this_month else 'אין פרוטוקולים מפורסמים' }}</td></tr>{% endfor %}</table>
 {% if site_pending %}<h3>ממתין לבדיקה לאתר הזה ({{ site_pending|length }})</h3>
@@ -8898,6 +8972,7 @@ def site_protocols(site_id):
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}">
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
+<button name="mode" value="open" class="primary">פתח ובדוק</button>
 <button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
 <button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
 </form>
@@ -8909,8 +8984,8 @@ def site_protocols(site_id):
 {% if can_manage %} <button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הטיוטות שסומנו</button>{% endif %}</p>
 <table class="cards"><tr><th></th><th>סוג</th><th>תאריך הפרוטוקול</th><th>קובץ</th><th>שורות שזוהו</th><th></th></tr>
 {% for d in drafts %}<tr><td data-label="בחירה"><input type="checkbox" name="ids" value="{{ d['m']['id'] }}"></td><td data-label="סוג">{{ d['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ d['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="קובץ"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
-<td data-label=""><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}">בדיקה ופרסום</a></td></tr>
+<td data-label="קובץ"><b>{{ protocol_title(d['m']) }}</b><div class="note"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></div></td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
+<td data-label=""><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}">פתח ובדוק</a></td></tr>
 {% else %}<tr><td colspan="6">אין טיוטות</td></tr>{% endfor %}</table></form>
 {% if is_admin %}<h3>מחיקת כל הפרוטוקולים (למנהל בלבד)</h3>
 <form method="post" action="{{ url_for('site_protocols_reset', site_id=s['id']) }}" onsubmit="return confirm('למחוק את כל הפרוטוקולים והמשימות של האתר? הפעולה אינה הפיכה.')">
@@ -9126,6 +9201,7 @@ def meeting_view(meeting_id):
         pics.setdefault(pr["task_id"], []).append(pr["file"])
     return page(f"פרוטוקול {date_txt}", """
 <p class="subnav"><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">מאגר הפרוטוקולים</a><a href="{{ url_for('protocol_dates', site_id=m['site_id']) }}">תיקון תאריך וסוג</a></p>
+<p><b>{{ protocol_title(m) }}</b></p>
 <p>סוג: {{ m['kind'] }} · תאריך: {{ date_txt }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></p>
 <p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>
 <style>.qstat{margin:0}.qstat select.qsel{min-height:36px;border:1px solid var(--gray-line);border-radius:999px;padding:4px 12px;font-size:15px;font-weight:700;cursor:pointer}</style>
@@ -9138,14 +9214,41 @@ def meeting_view(meeting_id):
         m=m, rows=rows, date_txt=date_txt, sclass=STATUS_CLASS, options=task_status_names(), pics=pics)
 
 
+@app.route("/meetings/<int:meeting_id>/original")
+def meeting_original(meeting_id):
+    """The original PDF of a protocol, shown in the browser (kept PROTOCOL_ORIGINAL_DAYS, then gone)."""
+    m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
+    path = m["original_path"]
+    if not path or not os.path.exists(path):
+        abort(404)
+    return send_from_directory(os.path.dirname(path), os.path.basename(path), mimetype="application/pdf",
+                               download_name=(m["source_name"] or f"{meeting_id}.pdf"))
+
+
+def _ddmmyy_slash(iso):
+    """An ISO date as dd/mm/yy for a date box, or ''."""
+    try:
+        return dt.date.fromisoformat(iso).strftime("%d/%m/%y")
+    except (TypeError, ValueError):
+        return ""
+
+
 @app.route("/meetings/<int:meeting_id>/review", methods=["GET", "POST"])
 def meeting_review(meeting_id):
+    """'Open and check' (פתח ובדוק): a draft protocol with its date, title line and original PDF; every row editable."""
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
     rows = json.loads(m["staged_rows"] or "[]")
     if request.method == "POST" and m["status"] == "published":
         flash("הפרוטוקול כבר פורסם")
         return redirect(url_for("site_view", site_id=m["site_id"]))
     if request.method == "POST":
+        typed = (request.form.get("meeting_date") or "").strip()
+        day = None
+        if typed and typed != _ddmmyy_slash(m["meeting_date"]):
+            day = _normalize_day(typed)
+            if day is None:
+                flash(f"תאריך לא תקין: {typed}. לא נשמר דבר.")
+                return redirect(url_for("meeting_review", meeting_id=meeting_id))
         for i, r in enumerate(rows):
             before = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
             r["number"] = request.form.get(f"number_{i}", r["number"])
@@ -9158,26 +9261,73 @@ def meeting_review(meeting_id):
             # A yellow row is cleared when someone corrects it or releases it on purpose.
             if r.get("flags") and (before != after or request.form.get(f"release_{i}")):
                 r["flags"] = []
+            if day:
+                r["meeting_date"] = day  # the whole protocol moves to the chosen date
         db().execute("UPDATE meetings SET staged_rows=? WHERE id=?",
                      (json.dumps(rows, ensure_ascii=False), meeting_id))
+        if day:
+            db().execute("UPDATE meetings SET meeting_date=?, date_confirmed=1 WHERE id=?", (parse_date(day), meeting_id))
+        if "title" in request.form:
+            db().execute("UPDATE meetings SET title=? WHERE id=?", (request.form["title"].strip() or None, meeting_id))
         if request.form.get("action") == "publish":
             publish_meeting(meeting_id)
             return redirect(url_for("site_view", site_id=m["site_id"]))
         db().commit()
         flash("נשמר כטיוטה")
-    return page("בדיקת פרוטוקול לפני פרסום", STEPPER_TPL + """
-<p>ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
-<form method="post"><table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
-{% for r in rows %}{% set i = loop.index0 %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
-<td><input name="number_{{i}}" value="{{ r['number'] }}" size="5"></td>
-<td><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
-<td><textarea name="task_{{i}}" rows="3" cols="50">{{ r['task'] }}</textarea></td>
-<td><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
-<td><input name="target_{{i}}" value="{{ r['target'] }}"></td>
-<td><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
-<td>{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
-<p><button name="action" value="save">שמירה כטיוטה</button> <button name="action" value="publish">אישור ופרסום</button></p></form>
-""", rows=rows, active=4, step_names=PROTOCOL_STEPS)
+        return redirect(url_for("meeting_review", meeting_id=meeting_id))
+    group = kind_group(m["kind"])
+    same_day = db().execute(
+        f"SELECT * FROM meetings WHERE site_id=? AND id!=? AND meeting_date IS ? AND kind IN ({','.join('?' * len(group))})",
+        (m["site_id"], meeting_id, m["meeting_date"], *group)).fetchall() if m["meeting_date"] else []
+    has_pdf = bool(m["original_path"] and os.path.exists(m["original_path"]))
+    preview, history_only = row_preview(m) if m["status"] != "published" else (None, False)
+    return page("פתח ובדוק", STEPPER_TPL + """
+<style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 62%;min-width:0;overflow-x:auto}
+.pc-rows td input:not([type=checkbox]),.pc-rows td textarea{width:100%;min-width:0;box-sizing:border-box}.pc-rows td.n{min-width:52px;width:52px}.pc-rows td.tp{min-width:110px}.pc-rows td.who{min-width:100px}.pc-rows td.t{width:40%}.pc-rows td.d{min-width:96px}.pc-pdf{flex:0 0 35%;position:sticky;top:8px}
+.pc-pdf iframe{width:100%;height:80vh;border:1px solid var(--gray-line);border-radius:6px}.pc-head{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:6px 0 12px}
+.pc-head label{display:flex;flex-direction:column;font-weight:600;gap:4px}.pc-head input[name=title]{min-width:320px}
+.pctag{display:inline-block;padding:2px 10px;border-radius:12px;font-size:14px;font-weight:700;white-space:nowrap}
+.pc-new{background:#DFF5E3;color:#1D6B33}.pc-same{background:#F0F0F0;color:#555}.pc-changed{background:#FDE7D2;color:#8A3F00}
+.pc-sub{background:#E3F0FF;color:#1B4F8C}.pc-yellow{background:#FFF59D;color:#5C4A00}.pc-skip{background:#fff;color:#999;border:1px dashed #ccc}
+.pcdiff{margin-top:4px}.pcdiff button{padding:2px 8px;font-size:13px}.pc-rows td.tagc{min-width:130px}
+@media (max-width:900px){.pc{display:block}.pc-pdf iframe{display:none}}</style>
+{% if m['status'] == 'published' %}<p class="flash">הפרוטוקול כבר פורסם. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
+{% for o in same_day %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">יש כבר פרוטוקול לאותו תאריך: <a href="{{ url_for('meeting_review', meeting_id=o['id']) if o['status'] != 'published' else url_for('meeting_view', meeting_id=o['id']) }}">{{ protocol_title(o) }}</a> ({{ 'פורסם' if o['status'] == 'published' else 'טיוטה' }}). אם זה אותו פרוטוקול, מחקו את הטיוטה הזו.</p>{% endfor %}
+<form method="post" id="pcform">
+<div class="pc-head"><label>תאריך הפרוטוקול<input name="meeting_date" value="{{ day_txt }}" placeholder="dd/mm/yy" style="width:110px"></label>
+<label>שורת נושא<input name="title" value="{{ protocol_title(m) }}"></label>
+<span class="note">סוג: {{ m['kind'] }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></span></div>
+<div class="pc"><div class="pc-rows">
+<p class="note">ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
+{% if history_only %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">פרוטוקול ישן: יש פרוטוקול מאוחר יותר שכבר פורסם, ולכן הפרסום יוסיף רק היסטוריה ולא ישנה יעד, אחראי או סטטוס של משימות קיימות.</p>{% endif %}
+<table class="cards"><tr><th>בפרסום</th><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
+{% for r in rows %}{% set i = loop.index0 %}{% set pv = preview[i] if preview else None %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
+<td data-label="בפרסום" class="tagc">{% if pv %}<span class="pctag pc-{{ pv.tag }}">{{ tag_names[pv.tag] }}</span>
+{% if pv.tag in ('same', 'changed') %}<div class="note">משימה {{ pv.task['public_no'] }}</div>{% endif %}
+{% if pv.tag == 'sub' and pv.parent %}<div class="note">תת-משימה של: {{ (pv.parent['text'] or '')[:60] }}</div>{% endif %}
+{% for f, (old, new) in pv.diff.items() %}<div class="pcdiff"><span class="note">{{ field_names[f] }} היה: {{ old }}</span> <button type="button" class="secondary" data-keep="{{ old }}" data-for="{{ f }}_{{ i }}">השאר הקודם</button></div>{% endfor %}{% endif %}</td>
+<td data-label="#" class="n"><input name="number_{{i}}" value="{{ r['number'] }}"></td>
+<td data-label="נושא" class="tp"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
+<td data-label="משימה" class="t"><textarea name="task_{{i}}" rows="3">{{ r['task'] }}</textarea></td>
+<td data-label="לטיפול" class="who"><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
+<td data-label="יעד" class="d"><input name="target_{{i}}" value="{{ r['target'] }}"></td>
+<td data-label="לא לפרסם"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
+<td data-label="צהוב">{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
+</div>
+<div class="pc-pdf">{% if has_pdf %}<p><a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">פתיחת הקובץ המקורי בחלון נפרד</a></p>
+<iframe src="{{ url_for('meeting_original', meeting_id=m['id']) }}" title="הקובץ המקורי"></iframe>
+{% else %}<p class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה). השורות זמינות לעריכה.</p>{% endif %}</div></div>
+{% if m['status'] != 'published' %}<p><button name="action" value="save">שמירה</button> <button name="action" value="publish">אישור ופרסום</button></p>{% endif %}</form>
+{% if m['status'] != 'published' %}<form method="post" action="{{ url_for('site_drafts_delete', site_id=m['site_id']) }}" onsubmit="return confirm('למחוק את הטיוטה הזו? הפעולה אינה הפיכה.')">
+<input type="hidden" name="ids" value="{{ m['id'] }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828">מחק טיוטה</button></form>{% endif %}
+<script>document.addEventListener('click', function(e){
+  var b = e.target.closest('[data-keep]'); if (!b) return;
+  var f = document.querySelector('[name="' + b.dataset.for + '"]'); if (!f) return;
+  f.value = b.dataset.keep; f.style.outline = '2px solid #1D6B33'; b.disabled = true; b.textContent = 'הוחזר';
+});</script>
+""", rows=rows, m=m, active=4, step_names=PROTOCOL_STEPS, day_txt=_ddmmyy_slash(m["meeting_date"]),
+                same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
+                tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"})
 
 
 def _yellow_rows(site_id):
