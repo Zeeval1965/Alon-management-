@@ -163,3 +163,76 @@ class HeldFileOpenTests(AppTestCase):
         self._held()
         html = self.login("admin@test").get("/sites/1/protocols").get_data(as_text=True)
         self.assertIn('value="open"', html)
+
+
+class RowPreviewTests(AppTestCase):
+    """The preview tags each row by the very rule publishing applies, and writes nothing."""
+
+    def _meeting(self, rows, day, publish=False):
+        with A.app.app_context():
+            d = A.db()
+            mid = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'p.pdf', ?, ?)",
+                            (json.dumps(rows, ensure_ascii=False), day)).lastrowid
+            d.commit()
+            if publish:
+                A.publish_meeting(mid)
+                d.commit()
+        return mid
+
+    def setUp(self):
+        super().setUp()
+        self.a = {"number": "1", "topic": "שלד", "task": "יציקת תקרה קומה א ברחוב", "assignee": "ספיר", "target": "15.11.26"}
+        self.b = {"number": "2", "topic": "גמר", "task": "התקנת חלונות אלומיניום בדירות", "assignee": "קבלן", "target": "20.11.26"}
+        self._meeting([dict(self.a, meeting_date="01.11.26"), dict(self.b, meeting_date="01.11.26")], "2026-11-01", publish=True)
+        self.a_id = self.db_val("SELECT id FROM tasks WHERE text=?", (self.a["task"],))
+        self.b_id = self.db_val("SELECT id FROM tasks WHERE text=?", (self.b["task"],))
+        day = "08.11.26"
+        self.rows = [dict(self.a, target="30.11.26", meeting_date=day),
+                     dict(self.b, meeting_date=day),
+                     {"number": "3", "topic": "פיתוח", "task": "ריצוף שבילי גישה בחצר האחורית", "assignee": "", "target": "", "meeting_date": day},
+                     dict(self.a, number="4", target="30.11.26", meeting_date=day),
+                     {"number": "5", "topic": "x", "task": "שורה לא ברורה", "assignee": "", "target": "", "meeting_date": day, "flags": ["לא ברור"]}]
+        self.mid = self._meeting(self.rows, "2026-11-08")
+
+    def _preview(self):
+        with A.app.app_context():
+            m = A.db().execute("SELECT * FROM meetings WHERE id=?", (self.mid,)).fetchone()
+            return A.row_preview(m)
+
+    def test_tags_per_row(self):
+        rows, history_only = self._preview()
+        self.assertFalse(history_only)
+        self.assertEqual(rows[0]["tag"], "changed")
+        self.assertEqual(rows[0]["task"]["id"], self.a_id)
+        self.assertEqual(rows[0]["diff"], {"target": ("15.11.26", "30.11.26")})
+        self.assertEqual(rows[1]["tag"], "same")
+        self.assertEqual(rows[1]["task"]["id"], self.b_id)
+        self.assertEqual(rows[2]["tag"], "new")
+        self.assertEqual(rows[4]["tag"], "yellow")
+
+    def test_a_task_is_matched_once_per_protocol(self):
+        rows, _ = self._preview()
+        self.assertFalse(rows[3]["tag"] in ("same", "changed") and rows[3]["task"]["id"] == self.a_id)
+
+    def test_preview_writes_nothing(self):
+        with A.app.app_context():
+            d = A.db()
+            before = d.total_changes
+            m = d.execute("SELECT * FROM meetings WHERE id=?", (self.mid,)).fetchone()
+            A.row_preview(m)
+            self.assertEqual(d.total_changes, before)
+
+    def test_publish_agrees_with_preview(self):
+        rows, _ = self._preview()
+        expected = {i: r["task"]["id"] for i, r in enumerate(rows) if r["tag"] in ("same", "changed")}
+        with A.app.app_context():
+            A.publish_meeting(self.mid)
+            A.db().commit()
+        for i, task_id in expected.items():
+            got = self.db_val("SELECT task_id FROM task_occurrences WHERE meeting_id=? AND number=?", (self.mid, self.rows[i]["number"]))
+            self.assertEqual(got, task_id)
+
+    def test_older_protocol_is_history_only(self):
+        self.mid = self._meeting([dict(self.a, target="01.10.26", meeting_date="20.10.26")], "2026-10-20")
+        _rows, history_only = self._preview()
+        self.assertTrue(history_only)

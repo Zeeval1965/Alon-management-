@@ -748,6 +748,94 @@ def _log_intake(site_id, event, summary, meeting_id=None):
                  (dt.datetime.now().isoformat(timespec="minutes"), site_id, meeting_id, event, summary))
 
 
+def match_row(site_id, kind, r, used):
+    """The existing task a protocol row continues, and the task it would sit under as a sub-task:
+    (task or None, parent task id or None). The one rule publishing applies, also used by the preview.
+    used: (task id, row date) pairs already taken by earlier rows of the same protocol."""
+    day = r.get("meeting_date")
+    # Only tasks that already appear in protocols of the same kind can match: a planning-for-permit
+    # protocol never links to execution tasks, and the reverse.
+    same_kind = _same_kind_task_ids(site_id, kind)
+    candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
+                  if (t["id"], day) not in used and t["id"] in same_kind]
+    hits = [t for t in candidates if same_task(t, r)]
+    if len(hits) > 1:
+        # The same wording, word for word, is the same task even when similar tasks exist
+        # ('floor 1' and 'floor 9'); with several such, the latest one carries on.
+        exact = task_hygiene.exact_text(r.get("task"))
+        word_for_word = [t for t in hits if exact and task_hygiene.exact_text(t["text"]) == exact]
+        if word_for_word:
+            hits = [max(word_for_word, key=lambda t: t["id"])]
+    if len(hits) > 1:  # a repeated upload of the same protocol date points at the task it already made
+        seen = [t for t in hits if protocol_already_has(t["id"], parse_date(day))]
+        if len(seen) == 1:
+            hits = seen
+    if not hits and _words(r.get("task")):
+        # Same wording already published from this same protocol date: a repeated upload, not a new item.
+        hits = [t for t in candidates if _words(t["text"]) == _words(r.get("task"))
+                and protocol_already_has(t["id"], parse_date(day))]
+    parent_id = None
+    if len(hits) > 1:
+        # Several tasks match: the row becomes its own task, a sub-task of the most similar one (decided).
+        parent_id = max(hits, key=lambda t: task_hygiene.similarity(t["text"] or "", r.get("task") or ""))["id"]
+        hits = []
+    if not hits and parent_id is None:
+        # Same topic and kind, and wording that shares the matter: a sub-task under the closest task of
+        # that topic. A topic alone ("קבלן") says nothing about the matter, so it never links by itself.
+        topic_key = _words(r.get("topic"))
+        same_topic = [t for t in candidates if topic_key and _words(t["topic"]) == topic_key]
+        close = [(task_hygiene.similarity(t["text"] or "", r.get("task") or ""), t["id"]) for t in same_topic]
+        close = [c for c in close if c[0] >= SUBTASK_MIN_SIMILARITY]
+        if close:
+            parent_id = max(close)[1]
+    parent_id = _head_of(parent_id)  # one level only: never under another sub-task
+    return (hits[0] if hits else None), parent_id
+
+
+def row_preview(m):
+    """What publishing this draft would do to each of its rows, without writing anything:
+    ([{"tag", "task", "parent", "diff"}] in the rows' own order, history_only).
+    tag: new / same / changed / sub / yellow / skip; diff: {field: (old, new)} for target, assignee and task."""
+    staged = json.loads(m["staged_rows"] or "[]")
+    live = [r for r in staged if not r.get("skip")]
+    this_day = meeting_day(live) or m["meeting_date"]
+    group = kind_group(m["kind"])
+    latest = db().execute(
+        f"SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published' AND id != ? "
+        f"AND kind IN ({','.join('?' * len(group))})", (m["site_id"], m["id"], *group)).fetchone()[0]
+    history_only = bool(this_day and latest and this_day < latest)
+
+    def key(i):
+        try:
+            return dt.datetime.strptime(staged[i].get("meeting_date") or "", "%d.%m.%y")
+        except ValueError:
+            return dt.datetime.min
+    out = [{"tag": "skip", "task": None, "parent": None, "diff": {}} for _ in staged]
+    used = set()
+    for i in sorted((i for i, r in enumerate(staged) if not r.get("skip")), key=key):  # publishing's order
+        r = staged[i]
+        if r.get("flags"):
+            out[i]["tag"] = "yellow"
+            continue
+        match, parent_id = match_row(m["site_id"], m["kind"], r, used)
+        if match is not None:
+            used.add((match["id"], r.get("meeting_date")))
+            diff = {}
+            if (match["target_text"] or "").strip() != (r.get("target") or "").strip():
+                diff["target"] = (match["target_text"] or "", r.get("target") or "")
+            old_who, new_who = (match["assignee_text"] or "").strip(), (r.get("assignee") or "").strip()
+            if new_who and old_who and frozenset(_words(old_who)) != frozenset(_words(new_who)):
+                diff["assignee"] = (old_who, new_who)
+            if task_hygiene.exact_text(match["text"]) != task_hygiene.exact_text(r.get("task")):
+                diff["task"] = (match["text"] or "", r.get("task") or "")
+            out[i].update(tag="changed" if diff else "same", task=match, diff=diff)
+        elif parent_id is not None:
+            out[i].update(tag="sub", parent=db().execute("SELECT * FROM tasks WHERE id=?", (parent_id,)).fetchone())
+        else:
+            out[i]["tag"] = "new"
+    return out, history_only
+
+
 def publish_meeting(meeting_id):
     """Publish approved rows. Anything the system cannot match with confidence goes to
     the admin queue instead of being guessed. Rows are processed in meeting-date order."""
@@ -790,43 +878,7 @@ def publish_meeting(meeting_id):
             continue
         # Numbers restart in every meeting, so identity comes from content, not from the number.
         day = r.get("meeting_date")
-        # Only tasks that already appear in protocols of the same kind can match: a planning-for-permit
-        # protocol never links to execution tasks, and the reverse.
-        same_kind = _same_kind_task_ids(site_id, m["kind"])
-        candidates = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
-                      if (t["id"], day) not in used and t["id"] in same_kind]
-        hits = [t for t in candidates if same_task(t, r)]
-        if len(hits) > 1:
-            # The same wording, word for word, is the same task even when similar tasks exist
-            # ('floor 1' and 'floor 9'); with several such, the latest one carries on.
-            exact = task_hygiene.exact_text(r.get("task"))
-            word_for_word = [t for t in hits if exact and task_hygiene.exact_text(t["text"]) == exact]
-            if word_for_word:
-                hits = [max(word_for_word, key=lambda t: t["id"])]
-        if len(hits) > 1:  # a repeated upload of the same protocol date points at the task it already made
-            seen = [t for t in hits if protocol_already_has(t["id"], parse_date(day))]
-            if len(seen) == 1:
-                hits = seen
-        if not hits and _words(r.get("task")):
-            # Same wording already published from this same protocol date: a repeated upload, not a new item.
-            hits = [t for t in candidates if _words(t["text"]) == _words(r.get("task"))
-                    and protocol_already_has(t["id"], parse_date(day))]
-        parent_id = None
-        if len(hits) > 1:
-            # Several tasks match: the row becomes its own task, a sub-task of the most similar one (decided).
-            parent_id = max(hits, key=lambda t: task_hygiene.similarity(t["text"] or "", r.get("task") or ""))["id"]
-            hits = []
-        if not hits and parent_id is None:
-            # Same topic and kind, and wording that shares the matter: a sub-task under the closest task of
-            # that topic. A topic alone ("קבלן") says nothing about the matter, so it never links by itself.
-            topic_key = _words(r.get("topic"))
-            same_topic = [t for t in candidates if topic_key and _words(t["topic"]) == topic_key]
-            close = [(task_hygiene.similarity(t["text"] or "", r.get("task") or ""), t["id"]) for t in same_topic]
-            close = [c for c in close if c[0] >= SUBTASK_MIN_SIMILARITY]
-            if close:
-                parent_id = max(close)[1]
-        parent_id = _head_of(parent_id)  # one level only: never under another sub-task
-        match = hits[0] if hits else None
+        match, parent_id = match_row(site_id, m["kind"], r, used)
         target_date = current_target_date(r["target"])
         if match is None:
             base = f"{r.get('meeting_date') or m['id']}#{number}"
