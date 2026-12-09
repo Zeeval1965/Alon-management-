@@ -21,6 +21,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import drive_storage
 import protocol_engine
+import inbox
 import task_hygiene
 import topic_model
 import search_engine
@@ -1160,6 +1161,7 @@ def site_waiting_counts(site_id, light=False):
         "closure": d.execute("SELECT COUNT(*) FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
                              (site_id,)).fetchone()[0],
         "splits": sum(len(g["parts"]) if g["manual"] else 1 for g in split_fragments(site_id)),
+        "inbox": inbox_count(site_id),
     }
     if not light:
         counts["duplicates"] = len(duplicate_pairs(site_id))
@@ -1307,6 +1309,7 @@ QUEUE_ROW = """{% macro qmatch(q) %}{% set f = q['found'] %}{% if f %}<div class
 
 ADMIN_QUEUE_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 <p class="note">שורות שהמערכת לא זיהתה בוודאות. כל שורה הושוותה למשימות ולפרוטוקולים של האתר שלה בלבד. שום דבר לא נסגר בלי אישור.</p>
+<p class="flash" style="background:#E3F0FF;color:#123E85">השורות של כל אתר נמצאות גם ב<b>תיבת החלטות</b> של האתר, יחד עם שאר ההחלטות.{% if site_id %} <a href="{{ url_for('site_inbox', site_id=site_id) }}">לתיבת ההחלטות של האתר</a>{% endif %}</p>
 {% if not items %}<p>{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים.{% endif %}</p>{% endif %}
 {% if sure %}<section class="qgrp" aria-labelledby="g-sure"><header><span class="qpill qg" id="g-sure">כבר קיימות כמשימה</span><b>{{ sure|length }}</b></header>
 <p class="note" style="padding:0 14px;margin:0 0 8px">לפחות 85% מהמילים נמצאו במשימה או בשורת פרוטוקול של האתר. אפשר לפתוח כמה שורות ולבדוק לפני הסגירה.</p>
@@ -2492,7 +2495,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "task_attachment_caption": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
@@ -2830,7 +2833,7 @@ def log_task_status(task_id, status, handled_by=""):
 
 # Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
-MANAGER_PAGES = {"site_warnings", "site_audit", "assignments", "site_send_links", "site_duplicates",
+MANAGER_PAGES = {"site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view"}
@@ -3405,9 +3408,226 @@ def admin_queue_complete(qid):
     me = current_contact()
     if not (me and me["is_admin"]):
         abort(403)
+    return _queue_complete(qid)
+
+
+INBOX_QUEUE_STATUS = {"same": "נסגר: קיימת כמשימה", "drop": "נסגר: לא משימה"}
+
+
+def _inbox_queue_row(site_id, qid):
+    """An open queued row of this site, else 404 (the row's id alone carries no site)."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    return db().execute("SELECT * FROM admin_queue WHERE id=? AND site_id=? AND status='פתוח'",
+                        (qid, site_id)).fetchone() or abort(404)
+
+
+@app.route("/sites/<int:site_id>/inbox/queue/<int:qid>/<action>", methods=["POST"])
+def inbox_queue_action(site_id, qid, action):
+    """From the decision inbox: same = the row is an existing task, drop = not a task, new = the completion form."""
+    _inbox_queue_row(site_id, qid)
+    if action == "new":
+        return redirect(url_for("inbox_queue_complete", site_id=site_id, qid=qid))
+    if action not in INBOX_QUEUE_STATUS:
+        abort(400)
+    db().execute("UPDATE admin_queue SET status=? WHERE id=?", (INBOX_QUEUE_STATUS[action], qid))
+    db().commit()
+    message = "השורה קושרה למשימה הקיימת." if action == "same" else "השורה סומנה: לא משימה."
+    if _wants_json():
+        return jsonify(ok=True, hide=True, message=message)
+    flash(message)
+    return redirect(url_for("site_inbox", site_id=site_id))
+
+
+@app.route("/sites/<int:site_id>/inbox/queue/<int:qid>/complete", methods=["GET", "POST"])
+def inbox_queue_complete(site_id, qid):
+    """The completion form of a queued row, for the site's task managers; back to the inbox."""
+    _inbox_queue_row(site_id, qid)
+    return _queue_complete(qid, site_id)
+
+
+def inbox_count(site_id):
+    """How many decisions wait in the site's inbox: open queued rows, tasks that dropped out of a protocol,
+    and open tasks with no one confirmed (headings among them). One quick count, for the menu."""
+    d = db()
+    queue = d.execute("SELECT COUNT(*) FROM admin_queue WHERE site_id=? AND status='פתוח'", (site_id,)).fetchone()[0]
+    rest = d.execute(
+        """SELECT COUNT(*) FROM tasks t WHERE t.site_id=? AND (
+               t.id IN (SELECT task_id FROM task_closure_pending)
+               OR (t.status NOT IN ('בוצע', 'לידיעה', 'בוטלה')
+                   AND NOT EXISTS (SELECT 1 FROM task_assignments a WHERE a.task_id=t.id AND a.confirmed=1)))""",
+        (site_id,)).fetchone()[0]
+    return queue + rest
+
+
+INBOX_GROUPS = [("new", "שורות חדשות שלא זוהו", "t-new", "המערכת לא בטוחה אם זו משימה, משימה קיימת או כותרת"),
+                ("gone", "נעלמו מהפרוטוקול", "t-gone", "הופיעו בפרוטוקול קודם ולא הופיעו בפרוטוקול המלא האחרון"),
+                ("who", "בלי אחראי", "t-who", "השם שבפרוטוקול לא נמצא, או לא בוודאות, באנשי הקשר של האתר")]
+
+INBOX_PAGE = """
+<style>
+.ibar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 12px;position:sticky;top:0;z-index:6;box-shadow:0 2px 6px rgba(0,0,0,.05)}
+.iseg{display:inline-flex;border:1px solid var(--gray-line);border-radius:8px;overflow:hidden}.iseg a{padding:7px 14px;text-decoration:none;color:var(--ink)}.iseg a.on{background:var(--ink);color:#fff}
+.ibar select{min-height:36px}.ileft{margin-inline-start:auto;font-weight:700}
+.iprog{display:inline-block;width:150px;height:8px;background:#E3E6EB;border-radius:4px;overflow:hidden;vertical-align:middle}.iprog span{display:block;height:100%;width:0;background:#2E7D32;transition:width .3s}
+.igrp{background:#fff;border:1px solid var(--line);border-radius:12px;margin:0 0 12px;overflow:visible}
+.igrp>header{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:10px 14px;background:var(--gray-light);border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
+.igrp>header small{color:var(--gray);font-size:14px}.igrp>header form{margin:0 0 0 0;margin-inline-start:auto}
+.itag{display:inline-block;border-radius:12px;padding:1px 10px;font-size:14px;font-weight:700}
+.t-new{background:#FFF1D6;color:#8A4B00}.t-gone{background:#E3F0FF;color:#1B4F8C}.t-who{background:#EFE7FB;color:#5B2C91}
+.icnt{font-size:18px}
+.irow{display:flex;gap:12px;align-items:center;padding:9px 14px;border-top:1px solid #EEF0F3}.igrp>header+.irow{border-top:0}
+.irow .itx{flex:1;min-width:0;line-height:1.45}.irow .ihint{display:block;font-size:13px;color:var(--gray)}.irow .idate{color:var(--gray);font-size:13px;margin-inline-end:4px;white-space:nowrap}
+.irow .itags .itag{font-size:12px;margin-inline-start:4px}
+.iacts{display:flex;gap:6px;flex:none;align-items:center;flex-wrap:wrap;justify-content:flex-end}.iacts form{margin:0;display:flex;gap:4px}.iacts button{padding:6px 12px;min-height:36px}
+button.igo{background:#2E7D32;border-color:#2E7D32;color:#fff}button.igo:hover{background:#245F27}
+.iacts select{max-width:170px;min-height:36px}
+.clmenu{position:relative}.clmenu>summary{list-style:none;cursor:pointer;border:1px solid var(--gray-line);border-radius:6px;padding:6px 12px;min-height:36px;display:flex;align-items:center;background:#fff;font-size:15px}
+.clmenu>summary::-webkit-details-marker{display:none}
+.clpop{position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:8;background:#fff;border:1px solid var(--gray-line);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);padding:8px;min-width:220px}
+.clpop .infofor{flex-direction:column;align-items:stretch}.clpop .infofor button{width:100%}
+.iempty{background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px;text-align:center;font-size:18px}
+@media (max-width:640px){.irow{flex-wrap:wrap}.iacts{width:100%;justify-content:stretch}.iacts>*{flex:1}.iacts button,.clmenu>summary{width:100%;justify-content:center;min-height:44px}.iacts form{flex:1}.ileft{margin:0}.igrp>header form{margin:0;width:100%}.igrp>header form button{width:100%}}
+</style>
+<!--INFO_MENU-->
+<p class="note" style="margin-top:0">כל מה שמחכה להחלטה על משימות האתר, במקום אחד. הכפתור הירוק הוא ההצעה של המערכת.</p>
+<div class="ibar"><span class="iseg">{% if latest %}<a {% if box.meeting_id == latest.id %}class="on" {% endif %}href="{{ url_for('site_inbox', site_id=s['id'], meeting=latest.id) }}">מהפרוטוקול {{ latest.date }}</a>{% endif %}<a {% if not box.meeting_id %}class="on" {% endif %}href="{{ url_for('site_inbox', site_id=s['id'], meeting='all') }}">הכול</a></span>
+{% if box.meetings|length > 1 %}<select aria-label="פרוטוקול אחר" onchange="if(this.value)location.href=this.value"><option value="">פרוטוקול אחר…</option>{% for m in box.meetings %}<option value="{{ url_for('site_inbox', site_id=s['id'], meeting=m.id) }}" {% if m.id == box.meeting_id %}selected{% endif %}>{{ m.date }} · {{ m.open }}</option>{% endfor %}</select>{% endif %}
+<span class="iprog" aria-hidden="true"><span id="iprog"></span></span> <span class="note" id="idone">טופלו 0 מתוך {{ box.total }}</span>
+<span class="ileft">נותרו <span id="ileft">{{ box.total }}</span></span></div>
+{% if not box.total %}<div class="iempty">✓ אין החלטות שמחכות{% if box.meeting_id %} מהפרוטוקול הזה. <a href="{{ url_for('site_inbox', site_id=s['id'], meeting='all') }}">הכול</a>{% endif %}</div>{% endif %}
+{% for key, label, css, hint in groups %}{% set rows = box[key] %}{% if rows %}
+<section class="igrp" data-grp="{{ key }}"><header><span class="itag {{ css }}">{{ label }}</span> <b class="icnt">{{ rows|length }}</b> <small>{{ hint }}</small>
+{% set sug = rows|selectattr('suggest')|rejectattr('suggest.action', 'equalto', 'new')|list %}{% if sug %}
+<form method="post" action="{{ url_for('inbox_accept', site_id=s['id']) }}" data-confirm="{{ accept_text(sug) }}" onsubmit="return confirm(this.dataset.confirm)">
+<input type="hidden" name="group" value="{{ key }}"><input type="hidden" name="meeting" value="{{ box.meeting_id or 'all' }}">{% for r in sug %}<input type="hidden" name="row" value="{{ r.kind }}:{{ r.id }}">{% endfor %}
+<button class="igo">✓ קבל את כל ההצעות ({{ sug|length }})</button></form>{% endif %}</header>
+{% for r in rows %}<div class="irow" data-row data-key="{{ r.kind }}:{{ r.id }}">
+<div class="itx">{% if r.date %}<span class="idate">{{ r.date }}</span>{% endif %}{% if r.topic %}<b>{{ r.topic }}:</b> {% endif %}{{ r.text }}{% if r.tags|length > 1 %}<span class="itags">{% for t in r.tags %}<span class="itag t-who">{{ t }}</span>{% endfor %}</span>{% endif %}{% if r.hint %}<span class="ihint">{{ r.hint }}</span>{% endif %}</div>
+<div class="iacts">
+{% if r.kind == 'queue' %}
+{% for act, lbl in [('same', 'זו הקיימת'), ('new', 'משימה חדשה'), ('drop', 'לא משימה')] %}{% if act != 'same' or r.suggest.action == 'same' %}
+<form method="post" {% if act != 'new' %}data-ajax {% endif %}action="{{ url_for('inbox_queue_action', site_id=s['id'], qid=r.id, action=act) }}"><button class="{{ 'igo' if r.suggest.action == act else 'secondary' }}">{{ '✓ ' if r.suggest.action == act }}{{ lbl }}</button></form>{% endif %}{% endfor %}
+{% elif r.kind == 'heading' %}
+<form method="post" data-ajax action="{{ url_for('task_triage', task_id=r.task_id) }}"><button class="igo" name="action" value="delete">✓ לא משימה</button></form>
+{% elif r.kind == 'gone' %}
+<form method="post" data-ajax action="{{ url_for('task_closure', task_id=r.task_id, action='approve') }}"><button class="igo">✓ בוצע</button></form>
+<form method="post" data-ajax action="{{ url_for('task_closure', task_id=r.task_id, action='keep') }}"><button class="secondary">פתוחה</button></form>
+<details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(r.task_id) }}</div></details>
+{% else %}
+{% if r.suggest %}<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><input type="hidden" name="contact_id" value="{{ r.suggest.value }}"><button class="igo">✓ {{ r.suggest.label }}</button></form>{% endif %}
+<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><select name="contact_id" required aria-label="אחראי"><option value="">{{ 'אחר…' if r.suggest else 'בחר אחראי…' }}</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select><button class="secondary">שייך</button></form>
+<details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(r.task_id) }}</div></details>
+{% endif %}
+</div></div>{% endfor %}</section>{% endif %}{% endfor %}
+<script>
+(function(){
+  var total = {{ box.total }};
+  function recount(){
+    var left = document.querySelectorAll('.irow').length;
+    document.querySelectorAll('[data-grp]').forEach(function(g){
+      var n = g.querySelectorAll('.irow').length;
+      g.querySelector('.icnt').textContent = n;
+      if (!n) { g.remove(); }
+    });
+    document.getElementById('ileft').textContent = left;
+    document.getElementById('idone').textContent = 'טופלו ' + (total - left) + ' מתוך ' + total;
+    document.getElementById('iprog').style.width = (total ? Math.round(100 * (total - left) / total) : 100) + '%';
+  }
+  // a row decided on its own also leaves 'accept all' of its group
+  document.addEventListener('submit', function(e){
+    var row = e.target.closest && e.target.closest('[data-row]');
+    if (!row) return;
+    row.dataset.leaving = '1';
+  }, true);
+  document.addEventListener('row-gone', function(){
+    document.querySelectorAll('[data-grp] form[action$="/inbox/accept"]').forEach(function(f){
+      f.querySelectorAll('input[name=row]').forEach(function(i){
+        if (!document.querySelector('[data-row][data-key="' + i.value + '"]')) { i.remove(); }
+      });
+      var n = f.querySelectorAll('input[name=row]').length;
+      if (!n) { f.remove(); } else { f.querySelector('button').textContent = '✓ קבל את כל ההצעות (' + n + ')'; }
+    });
+    recount();
+  });
+  document.addEventListener('click', function(e){
+    document.querySelectorAll('.clmenu[open]').forEach(function(m){ if (!m.contains(e.target)) { m.open = false; } });
+  });
+})();
+</script>
+"""
+
+
+def _accept_text(rows):
+    """What 'accept all' will do, in words, before it is done."""
+    n = {}
+    for r in rows:
+        n[r["suggest"]["action"]] = n.get(r["suggest"]["action"], 0) + 1
+    parts = [(n.get("same", 0), "יקושרו למשימה הקיימת"), (n.get("drop", 0) + n.get("heading", 0), "יסומנו: לא משימה"),
+             (n.get("done", 0), "ייסגרו כבוצע"), (n.get("assign", 0), "ישויכו לאחראי המוצע")]
+    return "לבצע? " + ", ".join(f"{k} {w}" for k, w in parts if k)
+
+
+@app.route("/sites/<int:site_id>/inbox")
+def site_inbox(site_id):
+    """The decision inbox: every decision about the site's open tasks, by group, each with a suggestion.
+    meeting=<id> shows what that protocol raised (the default is the newest with open rows); meeting=all shows all."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    want = request.args.get("meeting", "")
+    latest_id = inbox.default_meeting(db(), site_id, _queue_items, heading_tasks)
+    meeting_id = None if want == "all" else (int(want) if want.isdigit() else latest_id)
+    box = inbox.build_inbox(db(), site_id, meeting_id, _queue_items, heading_tasks)
+    latest = next((m for m in box["meetings"] if m["id"] == latest_id), None)
+    return page("תיבת החלטות", INBOX_PAGE.replace("<!--INFO_MENU-->", INFO_MENU), s=s, box=box, latest=latest, groups=INBOX_GROUPS,
+                people=site_people(site_id), info_names=info_names_of(site_id), accept_text=_accept_text)
+
+
+@app.route("/sites/<int:site_id>/inbox/accept", methods=["POST"])
+def inbox_accept(site_id):
+    """'Accept all suggestions' of one group: each row that was shown (form 'row' = kind:id) and still has a
+    suggestion gets it. A new task needs its form, so those rows are left for one by one."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    group = request.form.get("group")
+    if group not in ("new", "gone", "who"):
+        abort(400)
+    shown = set(request.form.getlist("row"))
+    box = inbox.build_inbox(db(), site_id, None, _queue_items, heading_tasks)
+    today = dt.date.today().isoformat()
+    done = 0
+    for r in box[group]:
+        s = r["suggest"]
+        if f"{r['kind']}:{r['id']}" not in shown or not s:
+            continue
+        if s["action"] in INBOX_QUEUE_STATUS and r["kind"] == "queue":
+            db().execute("UPDATE admin_queue SET status=? WHERE id=?", (INBOX_QUEUE_STATUS[s["action"]], r["id"]))
+        elif s["action"] == "heading":
+            db().execute("UPDATE tasks SET status='בוטלה' WHERE id=?", (r["task_id"],))
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
+            log_task_status(r["task_id"], "בוטלה", "כותרת בפרוטוקול, לא משימה")
+        elif s["action"] == "done":
+            db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, r["task_id"]))
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
+            log_task_status(r["task_id"], "בוצע", "נסגרה לאחר היעלמה מפרוטוקול מלא")
+        elif s["action"] == "assign":
+            _confirm_assignment(r["task_id"], s["value"])
+        else:
+            continue
+        done += 1
+    db().commit()
+    flash(f"בוצעו {done} החלטות.")
+    meeting = request.form.get("meeting") or "all"
+    return redirect(url_for("site_inbox", site_id=site_id, meeting=meeting if meeting == "all" or meeting.isdigit() else "all"))
+
+
+def _queue_complete(qid, site_id=None):
+    """The completion form of a queued row. With site_id the row must belong to that site."""
     q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone()
-    if q is None:
+    if q is None or (site_id is not None and q["site_id"] != site_id):
         abort(404)
+    back = url_for("site_inbox", site_id=site_id) if site_id is not None else url_for("admin_queue")
     row = json.loads(q["item_json"])
     site = db().execute("SELECT * FROM sites WHERE id=?", (q["site_id"],)).fetchone()
     contacts = site_people(q["site_id"])
@@ -3470,7 +3690,7 @@ def admin_queue_complete(qid):
                          (new_id, target_text, q["meeting_id"]))
             db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נוצרה משימה", qid))
             db().commit()
-            return redirect(_safe_next(request.values.get("next"), url_for("admin_queue")))
+            return redirect(_safe_next(request.values.get("next"), back))
     values = {
         "topic": request.form.get("topic", row.get("topic") or "") if request.method == "POST" else (row.get("topic") or ""),
         "text": request.form.get("text", row.get("task") or "") if request.method == "POST" else (row.get("task") or ""),
@@ -3506,6 +3726,17 @@ def admin_queue_complete(qid):
         errors=errors, v=values, status_rows=status_rows)
 
 
+def _confirm_assignment(task_id, cid):
+    """The supervisor's choice: the contact is linked and confirmed, and replaces the other pending suggestions."""
+    db().execute(
+        "INSERT OR IGNORE INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?,?,?,1)",
+        (task_id, cid, ""))
+    db().execute("UPDATE task_assignments SET confirmed=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
+    db().execute("DELETE FROM task_assignments WHERE task_id=? AND confirmed=0 AND contact_id<>?", (task_id, cid))
+    if not db().execute("SELECT 1 FROM task_assignments WHERE task_id=? AND is_responsible=1", (task_id,)).fetchone():
+        db().execute("UPDATE task_assignments SET is_responsible=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
+
+
 @app.route("/tasks/<int:task_id>/assign", methods=["POST"])
 def assign_task(task_id):
     """Assign the task to a contact chosen from the site's list (the supervisor's decision)."""
@@ -3517,14 +3748,7 @@ def assign_task(task_id):
                           (t["site_id"], cid)).fetchone() if cid else None
     if not member:
         abort(400)
-    db().execute(
-        "INSERT OR IGNORE INTO task_assignments(task_id, contact_id, raw_name, confirmed) VALUES (?,?,?,1)",
-        (task_id, cid, ""))
-    db().execute("UPDATE task_assignments SET confirmed=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
-    # the supervisor's choice replaces the other pending suggestions for this task
-    db().execute("DELETE FROM task_assignments WHERE task_id=? AND confirmed=0 AND contact_id<>?", (task_id, cid))
-    if not db().execute("SELECT 1 FROM task_assignments WHERE task_id=? AND is_responsible=1", (task_id,)).fetchone():
-        db().execute("UPDATE task_assignments SET is_responsible=1 WHERE task_id=? AND contact_id=?", (task_id, cid))
+    _confirm_assignment(task_id, cid)
     db().commit()
     if request.form.get("stay") == "1":
         # from the site page: the task stays in its list and its "לטיפול" cell shows the new name
@@ -4997,6 +5221,28 @@ def site_protocol_search(site_id):
 """, s=s, q=q, terms=terms, hits=hits)
 
 
+INFO_MENU = """{% macro info_buttons(tid) %}<form method="post" data-ajax action="{{ url_for('task_triage', task_id=tid) }}" class="infofor"><input type="hidden" name="action" value="info">
+{% for w in info_names %}<button class="secondary" name="info_for" value="{{ w }}">לידיעת {{ w }}</button>{% endfor %}
+<details><summary>לידיעת… (הוסף)</summary><input name="info_for" maxlength="60" placeholder="למשל: היזם" aria-label="לידיעת מי" disabled> <button class="secondary">שמור</button></details></form>{% endmacro %}
+<style>.infofor{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0}.infofor summary{cursor:pointer;color:#1A56B8;padding:7px 8px}
+.infofor details[open]{display:flex;flex-wrap:wrap;gap:6px;align-items:center}</style>
+<script>
+// The typed name counts only while its box is open; a preset button sends its own name.
+document.addEventListener('toggle', function(e){
+  var d = e.target; if (!d.closest || !d.closest('.infofor')) return;
+  var i = d.querySelector('input'); i.disabled = !d.open; i.required = d.open; if (d.open) { i.focus(); }
+}, true);
+</script>
+"""
+
+
+def info_names_of(site_id):
+    """The 'for whose information' choices: the contractor, the architect, then the names used on this site."""
+    return list(dict.fromkeys(["הקבלן", "האדריכל"] + [r[0] for r in db().execute(
+        """SELECT info_for FROM tasks WHERE site_id=? AND info_for IS NOT NULL AND info_for != ''
+           GROUP BY info_for ORDER BY COUNT(*) DESC LIMIT 8""", (site_id,)).fetchall()]))
+
+
 def heading_tasks(site_id):
     """Tasks of the site that are a section heading of the protocol ('חריגים מאושרים', 'תכנון'), not a task:
     short wording with no one assigned, no target and nothing done with them yet."""
@@ -5079,22 +5325,10 @@ def site_warnings(site_id):
     closures = db().execute(
         """SELECT t.id, t.public_no, t.topic, t.text FROM task_closure_pending p
            JOIN tasks t ON t.id = p.task_id WHERE t.site_id=? ORDER BY t.public_no""", (site_id,)).fetchall()
-    info_names = list(dict.fromkeys(["הקבלן", "האדריכל"] + [r[0] for r in db().execute(
-        """SELECT info_for FROM tasks WHERE site_id=? AND info_for IS NOT NULL AND info_for != ''
-           GROUP BY info_for ORDER BY COUNT(*) DESC LIMIT 8""", (site_id,)).fetchall()]))
+    info_names = info_names_of(site_id)
     return page("התרעות - " + s["name"], """
-{% macro info_buttons(tid) %}<form method="post" data-ajax action="{{ url_for('task_triage', task_id=tid) }}" class="infofor"><input type="hidden" name="action" value="info">
-{% for w in info_names %}<button class="secondary" name="info_for" value="{{ w }}">לידיעת {{ w }}</button>{% endfor %}
-<details><summary>לידיעת… (הוסף)</summary><input name="info_for" maxlength="60" placeholder="למשל: היזם" aria-label="לידיעת מי" disabled> <button class="secondary">שמור</button></details></form>{% endmacro %}
-<style>.infofor{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0}.infofor summary{cursor:pointer;color:#1A56B8;padding:7px 8px}
-.infofor details[open]{display:flex;flex-wrap:wrap;gap:6px;align-items:center}</style>
-<script>
-// The typed name counts only while its box is open; a preset button sends its own name.
-document.addEventListener('toggle', function(e){
-  var d = e.target; if (!d.closest || !d.closest('.infofor')) return;
-  var i = d.querySelector('input'); i.disabled = !d.open; i.required = d.open; if (d.open) { i.focus(); }
-}, true);
-</script>
+""" + INFO_MENU + """
+<p class="flash" style="background:#E3F0FF;color:#123E85">כל ההחלטות שבדף הזה נמצאות עכשיו גם ב<a href="{{ url_for('site_inbox', site_id=s['id']) }}"><b>תיבת החלטות</b></a>, עם הצעה מוכנה לכל שורה.</p>
 <p><input id="warn-q" type="search" placeholder="חיפוש בכל הדף: שם, משימה, מייל, מספר..." style="width:100%;max-width:460px;padding:8px"> <span id="warn-n" class="note"></span></p>
 <h3>אנשי קשר כפולים (אותו שם, יותר מרשומה אחת) - מומלץ למחוק את הכפילות</h3>
 <table><tr><th>שם</th><th>רשומות</th></tr>
@@ -5342,6 +5576,7 @@ header.top .out{margin-inline-start:auto;color:var(--gray);text-decoration:none;
 .side a{display:flex;align-items:center;padding:0 14px;color:#3D4550;text-decoration:none;font-size:15px;border-bottom:3px solid transparent;min-height:56px}
 .side a:hover{color:var(--ink);background:var(--gray-light)}
 .side a.on{color:var(--red);border-bottom-color:var(--red);font-weight:700}
+.navcnt{display:inline-block;min-width:22px;text-align:center;background:var(--red);color:#fff;border-radius:11px;font-size:13px;font-weight:700;padding:0 6px;margin-inline-start:6px;line-height:20px}
 .shell{display:block}
 main{padding:20px 24px 40px;max-width:1240px;margin:0 auto;width:100%}
 .crumbs{font-size:14px;color:var(--gray);margin:0 0 4px}.crumbs a{color:var(--gray)}
@@ -5419,7 +5654,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
 {% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
 {% else %}<b class="site-name">{{ brand }}</b>{% endif %}
-{% if side or app_admin_url or home_url %}<nav class="side" aria-label="תפריט האתר">{% if not side and home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}</a>{% endfor %}
+{% if side or app_admin_url or home_url %}<nav class="side" aria-label="תפריט האתר">{% if not side and home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt">{{ it['count'] }}</span>{% endif %}</a>{% endfor %}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
 <a class="out" href="{{ url_for('logout') }}">יציאה</a>
 </div></header>
@@ -5500,6 +5735,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
 
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
+    ("משימות", "תיבת החלטות", "site_inbox", "tasks"),  # task managers only (see _side_menu)
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
     # Every other site screen is reached from the site management page (SITE_HUB),
@@ -5511,6 +5747,7 @@ SIDE_SITE_ITEMS = [
 # (label, endpoint, what it is for, count key or None)
 SITE_HUB = [
     ("מחכה להחלטה", [
+        ("תיבת החלטות", "site_inbox", "כל ההחלטות על משימות פתוחות, במקום אחד", "inbox"),
         ("ממתינות לסגירה ותיקונים", "site_warnings", "לא הופיעו בפרוטוקול האחרון; סגירה של כמה יחד", "closure"),
         ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
@@ -5633,10 +5870,13 @@ def _side_menu():
                     sections |= role_sections(role, site_id=site_id)
             seen_labels = set()
             for group, label, endpoint, section in SIDE_SITE_ITEMS:
+                if endpoint == "site_inbox" and not is_task_manager(me, site_id):
+                    continue
                 if (me["is_admin"] or section in sections) and label not in seen_labels:
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
-                                 "on": request.endpoint == endpoint})
+                                 "on": request.endpoint == endpoint,
+                                 "count": inbox_count(site_id) if endpoint == "site_inbox" else 0})
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
@@ -7385,7 +7625,7 @@ INTAKE_QUEUE_TPL = """{% if jobs %}<section id="intake" class="intake">
 <table class="cards"><tr><th>קובץ</th><th>סוג</th><th>הועלה</th><th>מצב</th><th>תוצאה</th><th></th></tr>
 {% for j in jobs %}<tr data-job="{{ j.id }}"><td data-label="קובץ"><bdi class="fname">{{ j.filename }}</bdi></td><td data-label="סוג">{{ j.kind }}</td>
 <td data-label="הועלה">{{ j.created_at }}</td><td data-label="מצב"><span class="pill iq-{{ j.status }}">{{ j.label }}</span></td>
-<td data-label="תוצאה" class="iq-res">{{ j.result }}</td>
+<td data-label="תוצאה" class="iq-res">{{ j.result }}{% if j.status == 'done' %} · <a href="{{ url_for('site_inbox', site_id=s['id']) }}">לתיבת ההחלטות</a>{% endif %}</td>
 <td data-label="">{% if j.status == 'failed' %}<form method="post" action="{{ url_for('intake_retry', site_id=s['id'], job_id=j.id) }}" style="display:inline"><button>ניסיון חוזר</button></form> {% endif %}{% if j.status not in ['waiting', 'working'] %}<form method="post" action="{{ url_for('intake_remove', site_id=s['id'], job_id=j.id) }}" style="display:inline"><button class="secondary">הסרה מהרשימה</button></form>{% endif %}</td></tr>{% endfor %}</table>
 <style>.intake .pill{white-space:nowrap}.iq-waiting{background:#ECEFF1;color:#37474F}.iq-working{background:#FFF3E0;color:#E65100}
 .iq-done{background:#E8F5E9;color:#1B5E20}.iq-review{background:#FFF8E1;color:#795548}.iq-failed{background:#FFEBEE;color:#B71C1C}
