@@ -2500,7 +2500,7 @@ SECTION_OF = {
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
-    "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
+    "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
     "yellow_view": "protocols", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
@@ -8659,7 +8659,7 @@ def site_protocols(site_id):
 <form method="get" style="margin-bottom:8px">תאריך מסוים <input type="date" name="on" value="{{ on_date }}"> חודש <input type="month" name="ym" value="{{ ym }}"> <button>הצג</button> <a href="{{ url_for('site_protocols', site_id=s['id']) }}">הצג הכול</a></form>
 <table class="cards"><tr><th>סוג</th><th>תאריך הפרוטוקול</th><th>זמן הפרסום</th><th>קובץ</th><th>שורות</th><th></th></tr>
 {% for i in items %}<tr><td data-label="סוג">{{ i['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ i['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="זמן הפרסום">{{ i['m']['published_at'] or '' }}</td><td data-label="קובץ">{{ protocol_title(i['m']) }}{% if protocol_title(i['m']) != (i['m']['source_name'] or '').rsplit('.', 1)[0] %}<div class="note"><bdi class="fname">{{ i['m']['source_name'] or '' }}</bdi></div>{% endif %}</td><td data-label="שורות">{{ i['rows'] }}</td>
+<td data-label="זמן הפרסום">{{ i['m']['published_at'] or '' }}</td><td data-label="קובץ"><b>{{ protocol_title(i['m']) }}</b><div class="note"><bdi class="fname">{{ i['m']['source_name'] or '' }}</bdi></div></td><td data-label="שורות">{{ i['rows'] }}</td>
 <td data-label=""><a href="{{ url_for('meeting_view', meeting_id=i['m']['id']) }}">פתיחה</a></td></tr>
 {% else %}<tr><td colspan="6">{{ 'אין פרוטוקולים מפורסמים בחודש הנוכחי' if this_month else 'אין פרוטוקולים מפורסמים' }}</td></tr>{% endfor %}</table>
 {% if site_pending %}<h3>ממתין לבדיקה לאתר הזה ({{ site_pending|length }})</h3>
@@ -8681,8 +8681,8 @@ def site_protocols(site_id):
 {% if can_manage %} <button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הטיוטות שסומנו</button>{% endif %}</p>
 <table class="cards"><tr><th></th><th>סוג</th><th>תאריך הפרוטוקול</th><th>קובץ</th><th>שורות שזוהו</th><th></th></tr>
 {% for d in drafts %}<tr><td data-label="בחירה"><input type="checkbox" name="ids" value="{{ d['m']['id'] }}"></td><td data-label="סוג">{{ d['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ d['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="קובץ">{{ protocol_title(d['m']) }}{% if protocol_title(d['m']) != (d['m']['source_name'] or '').rsplit('.', 1)[0] %}<div class="note"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></div>{% endif %}</td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
-<td data-label=""><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}">בדיקה ופרסום</a></td></tr>
+<td data-label="קובץ"><b>{{ protocol_title(d['m']) }}</b><div class="note"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></div></td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
+<td data-label=""><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}">פתח ובדוק</a></td></tr>
 {% else %}<tr><td colspan="6">אין טיוטות</td></tr>{% endfor %}</table></form>
 {% if is_admin %}<h3>מחיקת כל הפרוטוקולים (למנהל בלבד)</h3>
 <form method="post" action="{{ url_for('site_protocols_reset', site_id=s['id']) }}" onsubmit="return confirm('למחוק את כל הפרוטוקולים והמשימות של האתר? הפעולה אינה הפיכה.')">
@@ -8911,14 +8911,41 @@ def meeting_view(meeting_id):
         m=m, rows=rows, date_txt=date_txt, sclass=STATUS_CLASS, options=task_status_names(), pics=pics)
 
 
+@app.route("/meetings/<int:meeting_id>/original")
+def meeting_original(meeting_id):
+    """The original PDF of a protocol, shown in the browser (kept PROTOCOL_ORIGINAL_DAYS, then gone)."""
+    m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
+    path = m["original_path"]
+    if not path or not os.path.exists(path):
+        abort(404)
+    return send_from_directory(os.path.dirname(path), os.path.basename(path), mimetype="application/pdf",
+                               download_name=(m["source_name"] or f"{meeting_id}.pdf"))
+
+
+def _ddmmyy_slash(iso):
+    """An ISO date as dd/mm/yy for a date box, or ''."""
+    try:
+        return dt.date.fromisoformat(iso).strftime("%d/%m/%y")
+    except (TypeError, ValueError):
+        return ""
+
+
 @app.route("/meetings/<int:meeting_id>/review", methods=["GET", "POST"])
 def meeting_review(meeting_id):
+    """'Open and check' (פתח ובדוק): a draft protocol with its date, title line and original PDF; every row editable."""
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
     rows = json.loads(m["staged_rows"] or "[]")
     if request.method == "POST" and m["status"] == "published":
         flash("הפרוטוקול כבר פורסם")
         return redirect(url_for("site_view", site_id=m["site_id"]))
     if request.method == "POST":
+        typed = (request.form.get("meeting_date") or "").strip()
+        day = None
+        if typed and typed != _ddmmyy_slash(m["meeting_date"]):
+            day = _normalize_day(typed)
+            if day is None:
+                flash(f"תאריך לא תקין: {typed}. לא נשמר דבר.")
+                return redirect(url_for("meeting_review", meeting_id=meeting_id))
         for i, r in enumerate(rows):
             before = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
             r["number"] = request.form.get(f"number_{i}", r["number"])
@@ -8931,26 +8958,56 @@ def meeting_review(meeting_id):
             # A yellow row is cleared when someone corrects it or releases it on purpose.
             if r.get("flags") and (before != after or request.form.get(f"release_{i}")):
                 r["flags"] = []
+            if day:
+                r["meeting_date"] = day  # the whole protocol moves to the chosen date
         db().execute("UPDATE meetings SET staged_rows=? WHERE id=?",
                      (json.dumps(rows, ensure_ascii=False), meeting_id))
+        if day:
+            db().execute("UPDATE meetings SET meeting_date=?, date_confirmed=1 WHERE id=?", (parse_date(day), meeting_id))
+        if "title" in request.form:
+            db().execute("UPDATE meetings SET title=? WHERE id=?", (request.form["title"].strip() or None, meeting_id))
         if request.form.get("action") == "publish":
             publish_meeting(meeting_id)
             return redirect(url_for("site_view", site_id=m["site_id"]))
         db().commit()
         flash("נשמר כטיוטה")
-    return page("בדיקת פרוטוקול לפני פרסום", STEPPER_TPL + """
-<p>ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
-<form method="post"><table><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
+        return redirect(url_for("meeting_review", meeting_id=meeting_id))
+    group = kind_group(m["kind"])
+    same_day = db().execute(
+        f"SELECT * FROM meetings WHERE site_id=? AND id!=? AND meeting_date IS ? AND kind IN ({','.join('?' * len(group))})",
+        (m["site_id"], meeting_id, m["meeting_date"], *group)).fetchall() if m["meeting_date"] else []
+    has_pdf = bool(m["original_path"] and os.path.exists(m["original_path"]))
+    return page("פתח ובדוק", STEPPER_TPL + """
+<style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 55%;min-width:0}.pc-pdf{flex:0 0 42%;position:sticky;top:8px}
+.pc-pdf iframe{width:100%;height:80vh;border:1px solid var(--gray-line);border-radius:6px}.pc-head{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:6px 0 12px}
+.pc-head label{display:flex;flex-direction:column;font-weight:600;gap:4px}.pc-head input[name=title]{min-width:320px}
+@media (max-width:900px){.pc{display:block}.pc-pdf iframe{display:none}}</style>
+{% if m['status'] == 'published' %}<p class="flash">הפרוטוקול כבר פורסם. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
+{% for o in same_day %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">יש כבר פרוטוקול לאותו תאריך: <a href="{{ url_for('meeting_review', meeting_id=o['id']) if o['status'] != 'published' else url_for('meeting_view', meeting_id=o['id']) }}">{{ protocol_title(o) }}</a> ({{ 'פורסם' if o['status'] == 'published' else 'טיוטה' }}). אם זה אותו פרוטוקול, מחקו את הטיוטה הזו.</p>{% endfor %}
+<form method="post" id="pcform">
+<div class="pc-head"><label>תאריך הפרוטוקול<input name="meeting_date" value="{{ day_txt }}" placeholder="dd/mm/yy" style="width:110px"></label>
+<label>שורת נושא<input name="title" value="{{ protocol_title(m) }}"></label>
+<span class="note">סוג: {{ m['kind'] }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></span></div>
+<div class="pc"><div class="pc-rows">
+<p class="note">ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
+<table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
 {% for r in rows %}{% set i = loop.index0 %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
-<td><input name="number_{{i}}" value="{{ r['number'] }}" size="5"></td>
-<td><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
-<td><textarea name="task_{{i}}" rows="3" cols="50">{{ r['task'] }}</textarea></td>
-<td><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
-<td><input name="target_{{i}}" value="{{ r['target'] }}"></td>
-<td><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
-<td>{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
-<p><button name="action" value="save">שמירה כטיוטה</button> <button name="action" value="publish">אישור ופרסום</button></p></form>
-""", rows=rows, active=4, step_names=PROTOCOL_STEPS)
+<td data-label="#"><input name="number_{{i}}" value="{{ r['number'] }}" size="5"></td>
+<td data-label="נושא"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
+<td data-label="משימה"><textarea name="task_{{i}}" rows="3" cols="40">{{ r['task'] }}</textarea></td>
+<td data-label="לטיפול"><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
+<td data-label="יעד"><input name="target_{{i}}" value="{{ r['target'] }}" size="10"></td>
+<td data-label="לא לפרסם"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
+<td data-label="צהוב">{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
+</div>
+<div class="pc-pdf">{% if has_pdf %}<p><a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">פתיחת הקובץ המקורי בחלון נפרד</a></p>
+<iframe src="{{ url_for('meeting_original', meeting_id=m['id']) }}" title="הקובץ המקורי"></iframe>
+{% else %}<p class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה). השורות זמינות לעריכה.</p>{% endif %}</div></div>
+{% if m['status'] != 'published' %}<p><button name="action" value="save">שמירה</button> <button name="action" value="publish">אישור ופרסום</button></p>{% endif %}</form>
+{% if m['status'] != 'published' %}<form method="post" action="{{ url_for('site_drafts_delete', site_id=m['site_id']) }}" onsubmit="return confirm('למחוק את הטיוטה הזו? הפעולה אינה הפיכה.')">
+<input type="hidden" name="ids" value="{{ m['id'] }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828">מחק טיוטה</button></form>{% endif %}
+""", rows=rows, m=m, active=4, step_names=PROTOCOL_STEPS, day_txt=_ddmmyy_slash(m["meeting_date"]),
+                same_day=same_day, has_pdf=has_pdf)
 
 
 def _yellow_rows(site_id):
