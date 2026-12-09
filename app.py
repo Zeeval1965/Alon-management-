@@ -792,6 +792,10 @@ def match_row(site_id, kind, r, used):
     return (hits[0] if hits else None), parent_id
 
 
+REVIEW_TAG_NAMES = {"new": "חדשה", "same": "ללא שינוי", "changed": "השתנה", "sub": "תת-משימה",
+                    "yellow": "צהוב", "skip": "לא יפורסם"}
+
+
 def row_preview(m):
     """What publishing this draft would do to each of its rows, without writing anything:
     ([{"tag", "task", "parent", "diff"}] in the rows' own order, history_only).
@@ -9036,11 +9040,16 @@ def meeting_review(meeting_id):
         f"SELECT * FROM meetings WHERE site_id=? AND id!=? AND meeting_date IS ? AND kind IN ({','.join('?' * len(group))})",
         (m["site_id"], meeting_id, m["meeting_date"], *group)).fetchall() if m["meeting_date"] else []
     has_pdf = bool(m["original_path"] and os.path.exists(m["original_path"]))
+    preview, history_only = row_preview(m) if m["status"] != "published" else (None, False)
     return page("פתח ובדוק", STEPPER_TPL + """
-<style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 55%;min-width:0;overflow-x:auto}
-.pc-rows td input:not([type=checkbox]),.pc-rows td textarea{width:100%;min-width:0;box-sizing:border-box}.pc-rows td.n{width:56px}.pc-rows td.t{width:40%}.pc-rows td.d{min-width:96px}.pc-pdf{flex:0 0 42%;position:sticky;top:8px}
+<style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 62%;min-width:0;overflow-x:auto}
+.pc-rows td input:not([type=checkbox]),.pc-rows td textarea{width:100%;min-width:0;box-sizing:border-box}.pc-rows td.n{min-width:52px;width:52px}.pc-rows td.tp{min-width:110px}.pc-rows td.who{min-width:100px}.pc-rows td.t{width:40%}.pc-rows td.d{min-width:96px}.pc-pdf{flex:0 0 35%;position:sticky;top:8px}
 .pc-pdf iframe{width:100%;height:80vh;border:1px solid var(--gray-line);border-radius:6px}.pc-head{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:6px 0 12px}
 .pc-head label{display:flex;flex-direction:column;font-weight:600;gap:4px}.pc-head input[name=title]{min-width:320px}
+.pctag{display:inline-block;padding:2px 10px;border-radius:12px;font-size:14px;font-weight:700;white-space:nowrap}
+.pc-new{background:#DFF5E3;color:#1D6B33}.pc-same{background:#F0F0F0;color:#555}.pc-changed{background:#FDE7D2;color:#8A3F00}
+.pc-sub{background:#E3F0FF;color:#1B4F8C}.pc-yellow{background:#FFF59D;color:#5C4A00}.pc-skip{background:#fff;color:#999;border:1px dashed #ccc}
+.pcdiff{margin-top:4px}.pcdiff button{padding:2px 8px;font-size:13px}.pc-rows td.tagc{min-width:130px}
 @media (max-width:900px){.pc{display:block}.pc-pdf iframe{display:none}}</style>
 {% if m['status'] == 'published' %}<p class="flash">הפרוטוקול כבר פורסם. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
 {% for o in same_day %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">יש כבר פרוטוקול לאותו תאריך: <a href="{{ url_for('meeting_review', meeting_id=o['id']) if o['status'] != 'published' else url_for('meeting_view', meeting_id=o['id']) }}">{{ protocol_title(o) }}</a> ({{ 'פורסם' if o['status'] == 'published' else 'טיוטה' }}). אם זה אותו פרוטוקול, מחקו את הטיוטה הזו.</p>{% endfor %}
@@ -9050,12 +9059,17 @@ def meeting_review(meeting_id):
 <span class="note">סוג: {{ m['kind'] }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></span></div>
 <div class="pc"><div class="pc-rows">
 <p class="note">ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
-<table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
-{% for r in rows %}{% set i = loop.index0 %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
+{% if history_only %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">פרוטוקול ישן: יש פרוטוקול מאוחר יותר שכבר פורסם, ולכן הפרסום יוסיף רק היסטוריה ולא ישנה יעד, אחראי או סטטוס של משימות קיימות.</p>{% endif %}
+<table class="cards"><tr><th>בפרסום</th><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
+{% for r in rows %}{% set i = loop.index0 %}{% set pv = preview[i] if preview else None %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
+<td data-label="בפרסום" class="tagc">{% if pv %}<span class="pctag pc-{{ pv.tag }}">{{ tag_names[pv.tag] }}</span>
+{% if pv.tag in ('same', 'changed') %}<div class="note">משימה {{ pv.task['public_no'] }}</div>{% endif %}
+{% if pv.tag == 'sub' and pv.parent %}<div class="note">תת-משימה של: {{ (pv.parent['text'] or '')[:60] }}</div>{% endif %}
+{% for f, (old, new) in pv.diff.items() %}<div class="pcdiff"><span class="note">{{ field_names[f] }} היה: {{ old }}</span> <button type="button" class="secondary" data-keep="{{ old }}" data-for="{{ f }}_{{ i }}">השאר הקודם</button></div>{% endfor %}{% endif %}</td>
 <td data-label="#" class="n"><input name="number_{{i}}" value="{{ r['number'] }}"></td>
-<td data-label="נושא"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
+<td data-label="נושא" class="tp"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
 <td data-label="משימה" class="t"><textarea name="task_{{i}}" rows="3">{{ r['task'] }}</textarea></td>
-<td data-label="לטיפול"><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
+<td data-label="לטיפול" class="who"><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
 <td data-label="יעד" class="d"><input name="target_{{i}}" value="{{ r['target'] }}"></td>
 <td data-label="לא לפרסם"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
 <td data-label="צהוב">{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
@@ -9066,8 +9080,14 @@ def meeting_review(meeting_id):
 {% if m['status'] != 'published' %}<p><button name="action" value="save">שמירה</button> <button name="action" value="publish">אישור ופרסום</button></p>{% endif %}</form>
 {% if m['status'] != 'published' %}<form method="post" action="{{ url_for('site_drafts_delete', site_id=m['site_id']) }}" onsubmit="return confirm('למחוק את הטיוטה הזו? הפעולה אינה הפיכה.')">
 <input type="hidden" name="ids" value="{{ m['id'] }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828">מחק טיוטה</button></form>{% endif %}
+<script>document.addEventListener('click', function(e){
+  var b = e.target.closest('[data-keep]'); if (!b) return;
+  var f = document.querySelector('[name="' + b.dataset.for + '"]'); if (!f) return;
+  f.value = b.dataset.keep; f.style.outline = '2px solid #1D6B33'; b.disabled = true; b.textContent = 'הוחזר';
+});</script>
 """, rows=rows, m=m, active=4, step_names=PROTOCOL_STEPS, day_txt=_ddmmyy_slash(m["meeting_date"]),
-                same_day=same_day, has_pdf=has_pdf)
+                same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
+                tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"})
 
 
 def _yellow_rows(site_id):

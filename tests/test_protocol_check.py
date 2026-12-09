@@ -236,3 +236,18 @@ class RowPreviewTests(AppTestCase):
         self.mid = self._meeting([dict(self.a, target="01.10.26", meeting_date="20.10.26")], "2026-10-20")
         _rows, history_only = self._preview()
         self.assertTrue(history_only)
+
+
+class ReviewTagsTests(RowPreviewTests):
+    def test_page_shows_tags_and_the_previous_value(self):
+        html = self.login("admin@test").get(f"/meetings/{self.mid}/review").get_data(as_text=True)
+        for word in ("חדשה", "ללא שינוי", "השתנה"):
+            self.assertIn(word, html)
+        self.assertIn("היה: 15.11.26", html)
+        self.assertIn('data-keep="15.11.26"', html)
+        self.assertIn('data-for="target_0"', html)
+
+    def test_old_protocol_says_it_changes_nothing(self):
+        self.mid = self._meeting([dict(self.a, target="01.10.26", meeting_date="20.10.26")], "2026-10-20")
+        html = self.login("admin@test").get(f"/meetings/{self.mid}/review").get_data(as_text=True)
+        self.assertIn("פרוטוקול ישן", html)
