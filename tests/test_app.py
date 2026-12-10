@@ -876,7 +876,7 @@ class OpenTasksSortTests(AppTestCase):
             d.commit()
         html = self.login("sup@test").get("/sites/1?sort=added").get_data(as_text=True)
         # S91 was added in February, S90 in January: newest first puts S91 above S90.
-        self.assertLess(html.index(">S91<"), html.index(">S90<"))
+        self.assertLess(html.index("· S91<"), html.index("· S90<"))
 
     def test_sort_control_is_shown(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
@@ -1283,20 +1283,20 @@ class DashboardLinksTests(AppTestCase):
         for view in ("open", "done"):  # the summary cards on the dashboard
             self.assertIn(f"view={view}", html)
         aged = c.get("/sites/1/search?view=aged").get_data(as_text=True)
-        self.assertIn(">L1<", aged)
-        self.assertNotIn(">L2<", aged)
+        self.assertIn("· L1<", aged)
+        self.assertNotIn("· L2<", aged)
         awaiting = c.get("/sites/1/search?view=awaiting").get_data(as_text=True)
-        self.assertIn(">L2<", awaiting)
-        self.assertNotIn(">L1<", awaiting)
+        self.assertIn("· L2<", awaiting)
+        self.assertNotIn("· L1<", awaiting)
 
 
 class TaskNumberDisplayTests(AppTestCase):
-    def test_task_number_shows_protocol_date_only(self):
+    def test_task_number_shows_running_number_and_protocol_date(self):
         with A.app.app_context():
             A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'01.07.25#2','חשמל','בדיקה','פתוחה')")
             A.db().commit()
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertIn(">01.07.25<", html)
+        self.assertIn("#1 · 01.07.25<", html)
         self.assertNotIn("01.07.25#2", html)
         self.assertEqual(self.db_val("SELECT public_no FROM tasks WHERE text='בדיקה'"), "01.07.25#2")
 
@@ -1490,20 +1490,20 @@ class TaskSearchTests(AppTestCase):
         return self.login("owner@test").get("/sites/1/search", query_string={"q": q, "kind": "משימות"}).get_data(as_text=True)
 
     def test_single_word_finds_task(self):
-        self.assertIn(">S1<", self.search("דיפון"))
-        self.assertNotIn(">S2<", self.search("דיפון"))
+        self.assertIn("· S1<", self.search("דיפון"))
+        self.assertNotIn("· S2<", self.search("דיפון"))
 
     def test_quoted_phrase_must_match_exactly(self):
-        self.assertIn(">S1<", self.search('"דיפון מערבי"'))
+        self.assertIn("· S1<", self.search('"דיפון מערבי"'))
         self.assertIn("אין תוצאות", self.search('"מערבי דיפון"'))
 
     def test_several_words_must_all_appear(self):
-        self.assertIn(">S2<", self.search("תיקון גיא"))
+        self.assertIn("· S2<", self.search("תיקון גיא"))
         self.assertIn("אין תוצאות", self.search("תיקון דיפון"))
 
     def test_status_is_searchable_and_matches_are_highlighted(self):
         html = self.search("בוצע")
-        self.assertIn(">S2<", html)
+        self.assertIn("· S2<", html)
         self.assertIn("<mark>", html)
 
 
@@ -1521,10 +1521,10 @@ class PrintMarkTests(AppTestCase):
         sup = self.login("sup@test")
         sup.post(f"/tasks/{self.p1}/print-flag", data={"next": "/sites/1/print"})
         html = sup.get("/sites/1/print").get_data(as_text=True)
-        self.assertIn(">P1<", html)
-        self.assertNotIn(">P2<", html)
+        self.assertIn("· P1<", html)
+        self.assertNotIn("· P2<", html)
         sup.post(f"/tasks/{self.p1}/print-flag", data={"next": "/sites/1/print"})
-        self.assertNotIn(">P1<", sup.get("/sites/1/print").get_data(as_text=True))
+        self.assertNotIn("· P1<", sup.get("/sites/1/print").get_data(as_text=True))
 
     def test_clear_removes_all_marks(self):
         sup = self.login("sup@test")
@@ -1563,18 +1563,18 @@ class FilterTests(AppTestCase):
 
     def test_open_view_hides_done_tasks(self):
         html = self.get(view="open")
-        self.assertIn(">F1<", html)
-        self.assertNotIn(">F2<", html)
+        self.assertIn("· F1<", html)
+        self.assertNotIn("· F2<", html)
 
     def test_topic_and_status_combine(self):
         html = self.get(topic="חשמל", status="בוצע")
-        self.assertIn(">F2<", html)
-        self.assertNotIn(">F1<", html)
+        self.assertIn("· F2<", html)
+        self.assertNotIn("· F1<", html)
 
     def test_contact_filter_uses_assignments(self):
         html = self.get(contact=str(self.noa))
-        self.assertIn(">F1<", html)
-        self.assertNotIn(">F3<", html)
+        self.assertIn("· F1<", html)
+        self.assertNotIn("· F3<", html)
 
     def test_decisions_kind_lists_decisions_and_filters_by_topic(self):
         self.assertIn("לאשר לוח חדש", self.get(kind="החלטות"))
