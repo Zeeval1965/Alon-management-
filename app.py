@@ -3573,7 +3573,7 @@ button.igo{background:#2E7D32;border-color:#2E7D32;color:#fff}button.igo:hover{b
 <details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(r.task_id) }}</div></details>
 {% else %}
 {% if r.suggest %}<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><input type="hidden" name="contact_id" value="{{ r.suggest.value }}"><button class="igo">✓ {{ r.suggest.label }}</button></form>{% endif %}
-<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><select name="contact_id" required aria-label="אחראי"><option value="">{{ 'אחר…' if r.suggest else 'בחר אחראי…' }}</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select><button class="secondary">שייך</button></form>
+<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><select name="contact_id" required aria-label="אחראי" data-search><option value="">{{ 'אחר…' if r.suggest else 'בחר אחראי…' }}</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select><button class="secondary">שייך</button></form>
 <details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(r.task_id) }}</div></details>
 {% endif %}
 </div></div>{% endfor %}</section>{% endif %}{% endfor %}
@@ -5969,12 +5969,61 @@ def _pic_mark_maker(sid):
     return pic_mark
 
 
+PICK_SEARCH_SCRIPT = """<script>
+(function(){
+  if (window.__pickSearch) return;
+  window.__pickSearch = true;
+  function enhance(sel){
+    if (sel.getAttribute('data-picker')) return;
+    sel.setAttribute('data-picker', '1');
+    var items = Array.prototype.map.call(sel.options, function(o){ return {value: o.value, text: o.text}; });
+    var box = document.createElement('input');
+    box.type = 'search';
+    box.placeholder = 'חיפוש לפי שם, ארגון או תפקיד';
+    box.setAttribute('aria-label', 'חיפוש אחראי');
+    box.autocomplete = 'off';
+    box.style.cssText = 'width:200px;margin-inline-end:4px;vertical-align:middle';
+    sel.parentNode.insertBefore(box, sel);
+    function show(q){
+      var words = q.trim().toLowerCase().split(/\\s+/).filter(Boolean);
+      var prev = sel.value;
+      var matches = items.filter(function(it){
+        if (it.value === '') return false;
+        var t = it.text.toLowerCase();
+        return words.every(function(w){ return t.indexOf(w) !== -1; });
+      });
+      var list = words.length ? matches : items;
+      sel.innerHTML = '';
+      list.forEach(function(it){
+        var o = document.createElement('option'); o.value = it.value; o.text = it.text; sel.appendChild(o);
+      });
+      if (words.length && !matches.length) {
+        var none = document.createElement('option'); none.value = ''; none.text = 'אין התאמה'; none.disabled = true;
+        sel.appendChild(none);
+      }
+      var kept = Array.prototype.some.call(sel.options, function(o){ return o.value === prev && !o.disabled; });
+      if (kept) sel.value = prev;
+      else if (words.length && matches.length) sel.value = matches[0].value;
+      else sel.selectedIndex = 0;
+    }
+    box.addEventListener('input', function(){ show(box.value); });
+    box.addEventListener('keydown', function(e){
+      if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); sel.focus(); }
+    });
+  }
+  function run(){ Array.prototype.forEach.call(document.querySelectorAll('select[data-search]'), enhance); }
+  run();
+  new MutationObserver(run).observe(document.body, {childList: true, subtree: true});
+})();
+</script>"""
+
+
 def page(title, body, **ctx):
     # ?embed=1 returns just the page body, so the updates hub can show each form in a tab.
     if has_request_context() and request.args.get("embed"):
         # Embedded tabs need the same stylesheet and right-to-left direction as the full page.
         style = PAGE[PAGE.index("<style>"):PAGE.index("</style>") + len("</style>")]
-        embed_body = style + '<div dir="rtl" style="padding:4px 6px;background:#fff">' + body + "</div>"
+        embed_body = style + '<div dir="rtl" style="padding:4px 6px;background:#fff">' + body + "</div>" + PICK_SEARCH_SCRIPT
         return render_template_string(embed_body, pic_mark=_pic_mark_maker((request.view_args or {}).get("site_id")), **ctx)
     site = ctx.get("s")
     brand = site["name"] if site is not None and "name" in site.keys() else "קבוצת הכרם"
@@ -5994,7 +6043,7 @@ def page(title, body, **ctx):
         crumbs.append((heading, None))
     pic_mark = _pic_mark_maker(sid)
 
-    return render_template_string(PAGE, title=title, heading=heading, body=render_template_string(body, pic_mark=pic_mark, **ctx),
+    return render_template_string(PAGE, title=title, heading=heading, body=render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
                                   crumbs=crumbs, **_side_menu())
 
@@ -7076,7 +7125,7 @@ def site_view(site_id):
 <dialog id="fast-dlg" class="fast-dlg" aria-labelledby="fd-title"><p style="margin:0 0 8px"><b id="fd-title"></b></p>
 <form method="post" action="{{ url_for('task_status', task_id=a0) }}" data-fast class="fd-sec" id="fd-status"><label>סטטוס <select name="status">{% for o in status_options %}<option>{{ o }}</option>{% endfor %}</select></label>
 <input name="by" placeholder="מי טיפל (לא חובה)"><button>עדכון סטטוס</button></form>
-{% if can_manage %}<form method="post" action="{{ url_for('assign_task', task_id=a0) }}" data-fast class="fd-sec" id="fd-assign"><input type="hidden" name="stay" value="1"><label>הוספת אחראי לטיפול <select name="contact_id" required><option value="">בחירה מאנשי האתר…</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select></label><button>הוספה</button></form>
+{% if can_manage %}<form method="post" action="{{ url_for('assign_task', task_id=a0) }}" data-fast class="fd-sec" id="fd-assign"><input type="hidden" name="stay" value="1"><label>הוספת אחראי לטיפול <select name="contact_id" required data-search><option value="">בחירה מאנשי האתר…</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select></label><button>הוספה</button></form>
 <form method="post" action="{{ url_for('task_target', task_id=a0) }}" data-fast class="fd-sec" id="fd-target"><span class="fd-lbl">יעד</span><div class="quick"><button name="in_days" value="7">שבוע</button><button name="in_days" value="14">שבועיים</button><button name="in_days" value="30">חודש</button><button name="target_text" value="למעקב">למעקב</button></div>
 <div class="quick"><input type="date" name="target_day" aria-label="תאריך יעד"><button>קביעת תאריך</button></div></form>{% endif %}
 <form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=a0) }}" class="fd-sec" id="fd-attach"><input type="hidden" name="next" value="{{ request.full_path }}"><span class="fd-lbl">צירוף קובץ או תמונה</span><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt"><button>צירוף</button></form>
