@@ -1569,18 +1569,19 @@ def task_hygiene_view(site_id):
         for g in task_hygiene.subject_groups(records, term):
             subj.append({"members": [by_id[i] for i in sorted(g)]})
     return page("בדיקת משימות (ללא שינוי)", SECTION_NAV + """
-<p>סה"כ משימות: {{ total }} | פתוחות בלי יעד (יעברו למעקב): {{ no_target|length }} | קבוצות לאיחוד: {{ groups|length }}</p>
+<p>סה"כ משימות: {{ total }} | פתוחות בלי יעד (יעברו למעקב): {{ no_target|length }} | קבוצות לאיחוד: {{ groups.total }}</p>
 <h2>ספירה לפי סטטוס</h2>
 <table><tr><th>סטטוס</th><th>כמות</th></tr>
 {% for s, n in counts.items() %}<tr><td>{{ s }}</td><td>{{ n }}</td></tr>{% endfor %}</table>
-<h2>רשימת בדיקה: מה שהכללים לא סיווגו (לקריאה בלבד)</h2>
+<h2 id="h-review">רשימת בדיקה: מה שהכללים לא סיווגו (לקריאה בלבד) <span class="note">{{ review.total }}</span></h2>
 <p><a href="{{ url_for('task_hygiene_review_csv', site_id=site_id) }}" style="background:#ADD8E6;color:#000;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700">הורדת רשימת הבדיקה (CSV)</a></p>
 <form method="post" action="{{ url_for('task_hygiene_auto_merge', site_id=site_id) }}" onsubmit="return confirm('לאחד אוטומטית את כל הקבוצות שעוברות את הכללים? כל שלב נרשם ביומן.')" style="margin:6px 0 12px">
 <button style="background:#2E7D32">איחוד אוטומטי (רק קבוצות שעוברות את הכללים)</button></form>
 <p class="note">אלה משימות שלא נכנסות למערכת החוקים: בלי נושא, בלי אחראי, או "שינויי דיירים". הן לא מאוחדות אוטומטית.</p>
 <table><tr><th>מזהה</th><th>סיבה</th><th>נושא</th><th>אחראי</th><th>טקסט</th><th>סטטוס</th></tr>
-{% for r in review %}<tr><td>{{ r['id'] }}</td><td>{{ r['why'] }}</td><td>{{ r['topic'] }}</td><td>{{ r['responsible'] }}</td><td>{{ r['text'] }}</td><td>{{ r['status'] }}</td></tr>
+{% for r in review.rows %}<tr><td>{{ r['id'] }}</td><td>{{ r['why'] }}</td><td>{{ r['topic'] }}</td><td>{{ r['responsible'] }}</td><td>{{ r['text'] }}</td><td>{{ r['status'] }}</td></tr>
 {% else %}<tr><td colspan="6">כל המשימות סווגו</td></tr>{% endfor %}</table>
+{{ pager(review) }}
 <h2>איחוד לפי נושא ובניין (סעיף 7, לאישור)</h2>
 <form method="get" style="margin:6px 0 10px">נושא לחיפוש: <input name="term" value="{{ term }}" placeholder="למשל: מפריד שומן"> <button>הצג</button></form>
 {% if term %}<p class="note">נמצאו {{ subj|length }} קבוצות עם המילה "{{ term }}" (משימות פתוחות, בלי שינויי דיירים).</p>{% endif %}
@@ -1592,17 +1593,18 @@ def task_hygiene_view(site_id):
 {% for r in g.members[1:] %}<input type="hidden" name="member" value="{{ r['id'] }}">{% endfor %}
 <button style="background:#2E7D32">איחוד הקבוצה</button></form>
 {% else %}{% if term %}<p>אין קבוצות לנושא הזה.</p>{% endif %}{% endfor %}
-<h2>זוגות דומים לבחינת המפקח (לא מאוחד אוטומטית)</h2>
+<h2 id="h-pairs">זוגות דומים לבחינת המפקח (לא מאוחד אוטומטית) <span class="note">{{ pairs.total }}</span></h2>
 <p class="note">דמיון מילים של 60% ומעלה, בטקסט שאינו זהה. נושאים שונים מסומנים. כל איחוד דורש אישור ידני.</p>
 <table><tr><th>דמיון</th><th>משימה</th><th>נושא</th><th>טקסט</th><th>סטטוס</th><th></th></tr>
-{% for p in pairs %}<tr><td>{{ p.score }}</td><td>{{ p.a['id'] }}<br>{{ p.b['id'] }}</td><td>{{ p.topics[0] }}{% if not p.same %}<br><b>≠ {{ p.topics[1] }}</b>{% endif %}</td>
+{% for p in pairs.rows %}<tr><td>{{ p.score }}</td><td>{{ p.a['id'] }}<br>{{ p.b['id'] }}</td><td>{{ p.topics[0] }}{% if not p.same %}<br><b>≠ {{ p.topics[1] }}</b>{% endif %}</td>
 <td>{{ p.a['text'] }}<hr>{{ p.b['text'] }}</td><td>{{ p.a['status'] }}<br>{{ p.b['status'] }}</td>
 <td><form method="post" action="{{ url_for('task_hygiene_merge', site_id=site_id) }}" onsubmit="return confirm('לאחד את שתי המשימות לתוך הראשונה? הפעולה נרשמת ביומן.')">
 <input type="hidden" name="task_id" value="{{ p.a['id'] }}"><input type="hidden" name="member" value="{{ p.b['id'] }}">
 <button style="background:#2E7D32">איחוד</button></form></td></tr>
 {% else %}<tr><td colspan="6">אין זוגות דומים</td></tr>{% endfor %}</table>
-<h2>קבוצות לאיחוד (לאישור)</h2>
-{% for g in groups %}<h4>{{ g.members[0]['topic'] }} · {{ g.members[0]['responsible'] }} ({{ g.members|length }} משימות)</h4>
+{{ pager(pairs) }}
+<h2 id="h-groups">קבוצות לאיחוד (לאישור) <span class="note">{{ groups.total }}</span></h2>
+{% for g in groups.rows %}<h4>{{ g.members[0]['topic'] }} · {{ g.members[0]['responsible'] }} ({{ g.members|length }} משימות)</h4>
 <table><tr><th>מזהה</th><th>נושא</th><th>אחראי</th><th>טקסט</th><th>סטטוס</th></tr>
 {% for r in g.members %}<tr><td>{{ r['id'] }}</td><td>{{ r['topic'] }}</td><td>{{ r['responsible'] }}</td><td>{{ r['text'] }}</td><td>{{ r['status'] }}</td></tr>{% endfor %}</table>
 <form method="post" action="{{ url_for('task_hygiene_keywords', site_id=site_id) }}" style="margin:4px 0 14px">
@@ -1617,9 +1619,11 @@ def task_hygiene_view(site_id):
 <input type="hidden" name="task_id" value="{{ g.members[0]['id'] }}">
 {% for r in g.members %}<input type="hidden" name="member" value="{{ r['id'] }}">{% endfor %}
 <button style="background:#757575">לא לאחד</button></form>
-{% else %}<p>אין קבוצות</p>{% endfor %}""",
-        total=len(records), counts=counts, no_target=no_target, groups=groups, review=review, site_id=site_id,
-        term=term, subj=subj, pairs=pairs)
+{% else %}<p>אין קבוצות</p>{% endfor %}
+{{ pager(groups) }}""",
+        total=len(records), counts=counts, no_target=no_target, site_id=site_id,
+        groups=paginate(groups, "gp", per=10, anchor="h-groups"), review=paginate(review, "rp", anchor="h-review"),
+        term=term, subj=subj, pairs=paginate(pairs, "pp", anchor="h-pairs"))
 
 
 @app.route("/sites/<int:site_id>/task-hygiene/split/<int:task_id>", methods=["GET", "POST"])
@@ -4882,8 +4886,8 @@ def site_search(site_id, embed=False):
 <td data-label="איזכורים"><b>{{ g.mentions }}</b></td><td data-label="פרוטוקולים">{{ g.count }}</td><td data-label="סטטוס">{{ g.current }}</td>
 <td data-label="חיפוש"><a href="{{ g.link }}">לחיפוש המשימה</a></td></tr>{% endfor %}</table>
 {% endif %}
-<p class="note">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
-{% for g in task_groups %}
+<p class="note" id="groups-h">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
+{% for g in task_page.rows %}
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
 <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · <span style="font-size:17px;font-weight:700;line-height:1.5">{{ hl(g.text, terms) }}</span>
 <div style="margin-top:6px"><span style="display:inline-block;padding:3px 12px;border-radius:14px;background:{{ g.tint }};border:1px solid {{ g.dot }};color:{{ g.ink }};font-weight:700;font-size:14px">סטטוס אחרון: {{ g.current }}</span></div></div>
@@ -4902,6 +4906,7 @@ def site_search(site_id, embed=False):
 <hr style="border:0;border-top:4px solid #E2E8F0;margin:22px 0">
 {% else %}<p>אין משימות.</p>
 {% endfor %}
+{{ pager(task_page) }}
 {% if dec_rows %}
 <h3>החלטות</h3>
 <table><tr><th>תאריך</th><th>נושא</th><th>החלטה</th></tr>
@@ -4919,8 +4924,8 @@ def site_search(site_id, embed=False):
 {% endif %}
 {% endif %}
 {% if kind == 'משימות' and (active or not q) %}
-<table><tr>{% for h in task_heads %}<th><a href="{{ h['url'] }}">{{ h['label'] }} {{ h['arrow'] }}</a></th>{% endfor %}</tr>
-{% for t in tasks %}<tr><td>{{ hl(t['public_no']|pubno, terms) }}</td><td>{{ hl(t['topic'], terms) }}</td>
+<table id="rows-h"><tr>{% for h in task_heads %}<th><a href="{{ h['url'] }}">{{ h['label'] }} {{ h['arrow'] }}</a></th>{% endfor %}</tr>
+{% for t in task_rows.rows %}<tr><td>{{ hl(t['public_no']|pubno, terms) }}</td><td>{{ hl(t['topic'], terms) }}</td>
 <td>{{ hl(t['text'], terms) }}</td><td>{{ hl(t['assignee_text'], terms) }}</td>
 <td>{{ hl(t['target_text'], terms) }}</td><td><span class="pill {{ sclass.get(t['status'], '') }}" role="button" tabindex="0" title="שינוי סטטוס" onclick="this.nextElementSibling.showModal()">{{ hl(t['status'], terms) }}</span><dialog style="text-align:right;min-width:260px">
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
@@ -4935,6 +4940,7 @@ def site_search(site_id, embed=False):
 <form method="post" action="{{ url_for('task_cancel', task_id=t['id']) }}" onsubmit="return confirm('לסמן את המשימה כבוטלה? אפשר לשחזר דרך היסטוריית הסטטוס.')" style="margin-top:4px">
 <input type="hidden" name="next" value="{{ request.full_path }}"><button title="ביטול המשימה (נשמרת במערכת)">מחיקה</button></form></td></tr>
 {% else %}<tr><td colspan="7">אין תוצאות</td></tr>{% endfor %}</table>
+{{ pager(task_rows) }}
 {% endif %}
 {% if kind == 'החלטות' %}
 <table><tr>{% for h in dec_heads %}<th><a href="{{ h['url'] }}">{{ h['label'] }} {{ h['arrow'] }}</a></th>{% endfor %}</tr>
@@ -4947,6 +4953,7 @@ def site_search(site_id, embed=False):
                is_supervisor=is_supervisor(current_contact(), site_id), q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
+        task_page=paginate(task_groups, "tp", per=20, anchor="groups-h"), task_rows=paginate(tasks, "tp", anchor="rows-h"),
         loose_rows=loose_rows, mention_total=mention_total, done_n=done_n, open_n=open_n, most_repeated=most_repeated, hl=highlight, s=s, url_for=url_for, sort=sort, direction=direction,
         task_heads=task_heads, dec_heads=dec_heads, sclass=STATUS_CLASS, status_options=task_status_names())
     if embed:
@@ -6879,6 +6886,35 @@ def continuity_tune(site_id):
 
 
 SITE_PAGE_SIZE = 25
+
+
+def paginate(items, param="page", per=SITE_PAGE_SIZE, anchor=""):
+    """One page of a long list. Each list on a screen has its own page parameter, so paging one list keeps
+    the others where they were. pager(p) draws the 'previous / page x of y / next' row."""
+    items = list(items)
+    pages = max(1, -(-len(items) // per))
+    page_no = min(max(request.args.get(param, 1, type=int), 1), pages)
+    args = {k: v for k, v in request.args.items() if k != param}
+
+    def url(n):
+        return url_for(request.endpoint, **(request.view_args or {}), **args, **({param: n} if n > 1 else {})) + (
+            "#" + anchor if anchor else "")
+    return {"rows": items[(page_no - 1) * per: page_no * per], "page": page_no, "pages": pages,
+            "total": len(items), "first": (page_no - 1) * per + 1 if items else 0,
+            "last": min(page_no * per, len(items)), "url": url}
+
+
+def pager(p):
+    if p["pages"] <= 1:
+        return Markup("")
+    return Markup(render_template_string(
+        '<nav class="pager" aria-label="עמודים">{% if p.page > 1 %}<a href="{{ p.url(p.page - 1) }}">הקודם</a>'
+        '{% else %}<span></span>{% endif %}<span>{{ p.first }}–{{ p.last }} מתוך {{ p.total }} · עמוד {{ p.page }} '
+        'מתוך {{ p.pages }}</span>{% if p.page < p.pages %}<a href="{{ p.url(p.page + 1) }}">הבא</a>'
+        '{% else %}<span></span>{% endif %}</nav>', p=p))
+
+
+app.jinja_env.globals["pager"] = pager
 TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
 WAITING_CARDS = [
@@ -8417,18 +8453,27 @@ def topic_threads_view(site_id):
 </div>
 {% endfor %}
 {% endif %}
-{% for g in threads if not (keyword and g.name == keyword) %}
-<h3>{{ g.name }} <span class="note">({{ g.count }} משימות)</span></h3>
+{% set others = threads|rejectattr('name', 'equalto', keyword if keyword else None)|list %}
+{% if others %}<h3 id="threads-h">כל החוטים <span class="note">{{ others|length }}</span></h3>
+<p class="note">כל חוט מקופל: לחיצה על שם החוט פותחת את המשימות שלו.</p>{% endif %}
+{% for g in others %}
+<details class="thread"><summary><b>{{ g.name }}</b> <span class="note">({{ g.count }} משימות)</span></summary>
 <table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>נמצאה בפרוטוקולים</th><th>בפרוטוקול האחרון</th><th>אחראי</th><th>סטטוס</th></tr>
-{% for r in g.rows %}<tr><td data-label="פתיחה">{{ r.task.public_no|pubno }}</td><td data-label="משימה" style="width:100%">{% if r.split %}{{ r.split.head }}<ol>{% for n, body in r.split['items'] %}<li>{{ body }}</li>{% endfor %}</ol>{% else %}{{ r.task.text }}{% endif %}</td><td data-label="נמצאה בפרוטוקולים">{{ r.trail|map('dtfmt')|join(' ← ') }}</td><td data-label="בפרוטוקול האחרון">{% if r.in_latest is none %}-{% elif r.in_latest %}כן{% else %}לא{% endif %}</td><td data-label="אחראי">{{ r.task.assignee_text or '' }}</td><td data-label="סטטוס">{{ r.task.status }}</td></tr>{% endfor %}</table>
+{% for r in g.rows %}<tr><td data-label="פתיחה">{{ r.task.public_no|pubno }}</td><td data-label="משימה" style="width:100%">{% if r.split %}{{ r.split.head }}<ol>{% for n, body in r.split['items'] %}<li>{{ body }}</li>{% endfor %}</ol>{% else %}{{ r.task.text }}{% endif %}</td><td data-label="נמצאה בפרוטוקולים">{{ r.trail|map('dtfmt')|join(' ← ') }}</td><td data-label="בפרוטוקול האחרון">{% if r.in_latest is none %}-{% elif r.in_latest %}כן{% else %}לא{% endif %}</td><td data-label="אחראי">{{ r.task.assignee_text or '' }}</td><td data-label="סטטוס">{{ r.task.status }}</td></tr>{% endfor %}</table></details>
 {% endfor %}
-<h3>לאיחוד: אותו טקסט חוזר בתוך החוט (לאישור המפקח)</h3>
+<style>details.thread{background:#fff;border:1px solid var(--line);border-radius:10px;margin:6px 0;padding:0 12px}
+details.thread>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:6px}
+details.thread[open]{padding-bottom:10px}</style>
+<h3 id="merges-h">לאיחוד: אותו טקסט חוזר בתוך החוט (לאישור המפקח)</h3>
 <table class="cards"><tr><th>חוט</th><th>משימות</th></tr>
-{% for m in merges %}<tr><td>{{ m.thread }}</td><td>{% for i in m.members %}{{ labels[i] }}<br>{% endfor %}</td></tr>{% else %}<tr><td colspan="2">אין חזרות טקסט בחוטים</td></tr>{% endfor %}</table>
-<h3>הצעות לאישור המפקח (דומות בחוטים שונים, לא מתמזגות אוטומטית)</h3>
+{% for m in merges.rows %}<tr><td>{{ m.thread }}</td><td>{% for i in m.members %}{{ labels[i] }}<br>{% endfor %}</td></tr>{% else %}<tr><td colspan="2">אין חזרות טקסט בחוטים</td></tr>{% endfor %}</table>
+{{ pager(merges) }}
+<h3 id="similar-h">הצעות לאישור המפקח (דומות בחוטים שונים, לא מתמזגות אוטומטית)</h3>
 <table class="cards"><tr><th>משימה</th><th>דומה ל</th><th>דמיון</th></tr>
-{% for p in similar %}<tr><td>{{ labels[p.ids[0]] }}</td><td>{{ labels[p.ids[1]] }}</td><td>{{ '%.0f' % (p.score * 100) }}%</td></tr>{% else %}<tr><td colspan="3">אין הצעות</td></tr>{% endfor %}</table>
-""", threads=threads, similar=similar, labels=label, keyword=keyword, s=s, main=main, msum=msum, hl=highlight)
+{% for p in similar.rows %}<tr><td>{{ labels[p.ids[0]] }}</td><td>{{ labels[p.ids[1]] }}</td><td>{{ '%.0f' % (p.score * 100) }}%</td></tr>{% else %}<tr><td colspan="3">אין הצעות</td></tr>{% endfor %}</table>
+{{ pager(similar) }}
+""", threads=threads, similar=paginate(similar, "sp", anchor="similar-h"), labels=label, keyword=keyword, s=s,
+                main=main, msum=msum, hl=highlight, merges=paginate(merges, "mp", anchor="merges-h"))
 
 
 @app.route("/sites/<int:site_id>/progress-board")
