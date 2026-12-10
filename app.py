@@ -7113,8 +7113,11 @@ def site_view(site_id):
             if mine_late:
                 waiting.append({"n": mine_late, "label": "שלי באיחור", "hint": "עבר תאריך היעד", "tone": "hot",
                                 "url": url_for("site_view", site_id=site_id, f="mine")})
+    # Someone who only carries out tasks (a contractor, a consultant) opens the site on their own tasks:
+    # the list comes first, and the picture, topics and general numbers wait below, folded.
+    worker_first = not can_manage and f == "mine" and any(t["id"] in mine_ids for t in open_t)
     return page(s["name"], """
-<div class="sitetop"><div class="sitemain">
+{% set site_top %}<div class="sitetop"><div class="sitemain">
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים <span class="note">לפי אזכורים בפרוטוקולים</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
 {% macro tcard(c) %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}><span class="tname">{{ c.name }}</span><b>{{ c.mentions }}</b><small>אזכורים · {{ c.open }} פתוחות</small></a>{% endmacro %}
@@ -7162,9 +7165,10 @@ def site_view(site_id):
 <div class="utext">{{ t['text'] }}</div>
 {% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary">הסר מהלוח</button></form>{% endif %}
 </div>{% endfor %}</div>
-{% else %}<p class="note">משימות דחופות: אין משימות דחופות מוצגות. סמנו "הצג בלוח הבקרה" בתוצאות החיפוש (עד {{ dash_limit }}).</p>{% endif %}
+{% elif can_manage %}<p class="note">משימות דחופות: אין משימות דחופות מוצגות. סמנו "הצג בלוח הבקרה" בתוצאות החיפוש (עד {{ dash_limit }}).</p>{% endif %}{% endset %}
+{% if not worker_first %}{{ site_top }}{% endif %}
 <section aria-labelledby="open-h">
-<div class="otop"><h2 id="open-h">משימות פתוחות <span class="note">{{ shown_n }}</span></h2><form method="get"><input type="hidden" name="f" value="{{ f }}">מיון לפי <select name="sort">
+<div class="otop"><h2 id="open-h">{% if worker_first %}המשימות שלי{% else %}משימות פתוחות{% endif %} <span class="note">{{ shown_n }}</span></h2><form method="get"><input type="hidden" name="f" value="{{ f }}">מיון לפי <select name="sort">
 <option value="" {% if sort == '' %}selected{% endif %}>דחיפות (ברירת מחדל)</option>
 <option value="added" {% if sort == 'added' %}selected{% endif %}>זמן פרסום (החדשים קודם)</option>
 <option value="number" {% if sort == 'number' %}selected{% endif %}>מספר</option>
@@ -7189,6 +7193,7 @@ def site_view(site_id):
 {% else %}<p class="note">אין משימות פתוחות בסינון הזה.</p>{% endif %}
 {% if pages > 1 %}<nav class="pager" aria-label="עמודים">{% if page_no > 1 %}<a href="{{ page_url(page_no - 1) }}">הקודם</a>{% endif %}<span>עמוד {{ page_no }} מתוך {{ pages }}</span>{% if page_no < pages %}<a href="{{ page_url(page_no + 1) }}">הבא</a>{% endif %}</nav>{% endif %}
 </section>
+{% if worker_first %}<details class="more site-about"><summary>על האתר: נושאים, נתונים כלליים ותמונה</summary>{{ site_top }}</details>{% endif %}
 {% if page_t %}{% set a0 = page_t[0]['id'] %}{% if can_manage %}<div id="bulk-bar" class="bulk-bar" hidden><b>נבחרו <span id="bulk-n">0</span></b>
 <form class="seg" method="post" action="{{ url_for('task_status', task_id=a0) }}" data-fast data-bulk aria-label="עדכון לכל הנבחרות">{% for o in fast_main %}<button name="status" value="{{ o }}">{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="bulk">עוד…</button></form>
 <button type="button" class="secondary" id="bulk-clear">ניקוי בחירה</button></div>{% endif %}
@@ -7409,7 +7414,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         attachable={t["id"] for t in latest_tasks if _can_use_task_files(current_contact(), t)},
         open_attachments=task_attachments_map([t["id"] for t in open_t]),
         open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
-        can_manage=can_manage, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
+        can_manage=can_manage, worker_first=worker_first, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN,
