@@ -7,6 +7,7 @@ their own direction.
 import hashlib
 import io
 import os
+import datetime
 import re
 
 import pdfplumber
@@ -93,6 +94,34 @@ def meeting_date_of_page(page):
     return None
 
 
+_ANY_DATE = re.compile(r"(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)")
+NEW_PROTOCOL_TOP = 0.3  # a table that starts this far down the page has a new protocol's opening above it
+
+
+def header_date_of_page(page, tables, first):
+    """A date printed alone at the top of a protocol, above its task table (e.g. MASA: '27/10/25' under the
+    title, with no label). Read only above the table, so a target date in the table is never taken.
+    first: no date was found on earlier pages. On a later page the area above the table counts only when the
+    table starts low on the page (a new protocol in the same file), not for a page header. Returns dd.mm.yy."""
+    if not tables:
+        return None
+    try:
+        top = min(t.bbox[1] for t in tables)
+        if top <= 1 or (not first and top < NEW_PROTOCOL_TOP * page.height):
+            return None
+        text = page.crop((0, 0, page.width, top)).extract_text() or ""
+    except (AttributeError, TypeError, ValueError):
+        return None  # a page without positions: only an extra way to find the date, never a reason to fail
+    for m in _ANY_DATE.finditer(text):
+        day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3)[-2:])
+        try:
+            datetime.date(2000 + year, month, day)
+        except ValueError:
+            continue
+        return f"{day:02d}.{month:02d}.{year:02d}"
+    return None
+
+
 def _row_for_box(placed, box):
     """Index of the protocol row an image belongs to: the row that contains it, else the nearest one."""
     cx, cy = (box["x0"] + box["x1"]) / 2, (box["top"] + box["bottom"]) / 2
@@ -169,9 +198,11 @@ def extract_rows_checked(pdf_path, image_dir=None, layout=None):
     with pdfplumber.open(pdf_path) as pdf:
         current_date = None
         for page in pdf.pages:
-            current_date = meeting_date_of_page(page) or current_date
+            tables = page.find_tables()
+            current_date = (meeting_date_of_page(page) or header_date_of_page(page, tables, current_date is None)
+                            or current_date)
             placed = []  # (row index, bbox of the row on this page)
-            for table in page.find_tables():
+            for table in tables:
                 data = table.extract() or []
                 for i, cells in enumerate(data):
                     if not cells:
