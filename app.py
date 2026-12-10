@@ -1286,7 +1286,18 @@ def site_waiting_counts(site_id, light=False):
     if not light:
         counts["duplicates"] = len(duplicate_pairs(site_id))
         counts["repeats"] = len(repeat_pairs(site_id))
+        counts["dedupe"] = counts["duplicates"] + counts["repeats"] + _pending_equivalences(site_id)
     return counts
+
+
+@app.route("/sites/<int:site_id>/dedupe")
+def dedupe_hub(site_id):
+    """'כפילויות ואיחוד' opens on the first tab that holds something to decide."""
+    db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    tabs = dedupe_tabs(site_id)
+    if not tabs:
+        abort(403)
+    return redirect(next((t["url"] for t in tabs if t["n"]), tabs[0]["url"]))
 
 
 @app.route("/sites/<int:site_id>/manage")
@@ -2612,6 +2623,7 @@ ROLE_WRITE = {
 
 # endpoint -> section it belongs to; endpoints not listed are administrator-only
 SECTION_OF = {
+    "dedupe_hub": "tasks",
     "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "task_attachment_caption": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
@@ -2953,7 +2965,7 @@ def log_task_status(task_id, status, handled_by=""):
 
 # Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
-MANAGER_PAGES = {"site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
+MANAGER_PAGES = {"dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view"}
@@ -5878,8 +5890,7 @@ SITE_HUB = [
         ("ממתינות לסגירה ותיקונים", "site_warnings", "לא הופיעו בפרוטוקול האחרון; סגירה של כמה יחד", "closure"),
         ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
-        ("משימות שנרשמו פעמיים", "site_duplicates", "זוגות דומים לאישור איחוד", "duplicates"),
-        ("משימה שחזרה ונרשמה פעמיים", "repeat_duplicates", "אותו נוסח בדיוק, נרשם כתת-משימה", "repeats"),
+        ("כפילויות ואיחוד", "dedupe_hub", "משימות כפולות, המשכיות, כללי איחוד וצימודי מילים, בלשוניות", "dedupe"),
     ]),
     ("קליטת פרוטוקולים", [
         ("מאגר פרוטוקולים וטיוטות", "site_protocols", "כל הפרוטוקולים שעלו לצפייה, וטיוטות לבדיקה ופרסום", "drafts"),
@@ -5893,9 +5904,6 @@ SITE_HUB = [
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
         ("זיהוי נושאים", "topic_model_view", "הצעות: פירוק נושאים גדולים, נושא למשימות בלי נושא, משימות חדשות", None),
         ("חוטי נושא", "topic_threads_view", "כל ההיסטוריה של נושא אחד", None),
-        ("בדיקת המשכיות", "continuity_view", "קבוצות משימות דומות לאורך הפרוטוקולים", None),
-        ("בדיקת כללי משימות ואיחוד", "task_hygiene_view", "איחוד ידני ואוטומטי לפי הכללים", None),
-        ("צימודי מילים ונושאים", "site_equivalences", "נוסחים שונים שנחשבים אותו נושא", None),
     ]),
     ("משימות ואנשים", [
         ("לוח טיפול במשימות", "task_desk", "המשימות הפתוחות לעבודה", None),
@@ -6088,6 +6096,58 @@ PICK_SEARCH_SCRIPT = """<script>
 </script>"""
 
 
+# 'כפילויות ואיחוד': the screens that find tasks recorded more than once, shown as tabs of one screen.
+# (label, endpoint, count key or None)
+DEDUPE_TABS = [
+    ("משימות שנרשמו פעמיים", "site_duplicates", "duplicates"),
+    ("חזרו ונרשמו כתת-משימה", "repeat_duplicates", "repeats"),
+    ("המשכיות לאורך פרוטוקולים", "continuity_view", "continuity"),
+    ("כללי איחוד", "task_hygiene_view", None),
+    ("צימודי מילים ונושאים", "site_equivalences", "equivalences"),
+]
+# a screen reached from a tab belongs to it (the continuity settings belong to the continuity tab)
+DEDUPE_ENDPOINTS = {ep: ep for _, ep, _ in DEDUPE_TABS} | {"continuity_tune": "continuity_view"}
+
+
+def _pending_equivalences(site_id):
+    return db().execute("SELECT COUNT(*) FROM equivalences WHERE site_id=? AND status='ממתין'", (site_id,)).fetchone()[0]
+
+
+def dedupe_counts(site_id):
+    """What each tab holds, once per request."""
+    if has_request_context() and g.get("dedupe_counts", (None,))[0] == site_id:
+        return g.dedupe_counts[1]
+    out = {"duplicates": len(duplicate_pairs(site_id)), "repeats": len(repeat_pairs(site_id)),
+           "continuity": len(continuity_analysis(site_id)["group_rows"]),
+           "equivalences": _pending_equivalences(site_id)}
+    if has_request_context():
+        g.dedupe_counts = (site_id, out)
+    return out
+
+
+def dedupe_tabs(site_id):
+    me = current_contact()
+    counts = dedupe_counts(site_id)
+    return [{"label": label, "ep": ep, "url": url_for(ep, site_id=site_id), "n": counts.get(key) if key else None}
+            for label, ep, key in DEDUPE_TABS if may_open(me, site_id, ep)]
+
+
+def dedupe_strip(site_id):
+    """The tab row at the top of each 'כפילויות ואיחוד' screen."""
+    tabs = dedupe_tabs(site_id)
+    if len(tabs) < 2:
+        return ""
+    current = DEDUPE_ENDPOINTS.get(request.endpoint)
+    return render_template_string("""<style>
+.dtabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px;padding:0 0 10px;border-bottom:1px solid var(--line)}
+.dtabs b.t{font-size:13px;color:var(--gray);align-self:center;margin-inline-end:6px}
+.dtabs a{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:22px;background:#fff;color:var(--ink);text-decoration:none}
+.dtabs a[aria-current]{background:var(--ink);border-color:var(--ink);color:#fff}
+.dtabs a .n{font-weight:700}.dtabs a.zero .n{color:var(--gray);font-weight:400}
+</style><nav class="dtabs" aria-label="כפילויות ואיחוד"><b class="t">כפילויות ואיחוד</b>{% for t in tabs %}<a href="{{ t.url }}"{% if t.ep == current %} aria-current="page"{% endif %}{% if t.n == 0 %} class="zero"{% endif %}>{{ t.label }}{% if t.n is not none %} <span class="n">{{ t.n }}</span>{% endif %}</a>{% endfor %}</nav>""",
+                                  tabs=tabs, current=current)
+
+
 def page(title, body, **ctx):
     # ?embed=1 returns just the page body, so the updates hub can show each form in a tab.
     if has_request_context() and request.args.get("embed"):
@@ -6112,8 +6172,9 @@ def page(title, body, **ctx):
     if heading and (not crumbs or heading != crumbs[-1][0]):
         crumbs.append((heading, None))
     pic_mark = _pic_mark_maker(sid)
+    strip = dedupe_strip(sid) if sid is not None and request.endpoint in DEDUPE_ENDPOINTS else ""
 
-    return render_template_string(PAGE, title=title, heading=heading, body=render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
+    return render_template_string(PAGE, title=title, heading=heading, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
                                   crumbs=crumbs, **_side_menu())
 
