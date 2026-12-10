@@ -2552,7 +2552,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "task_attachment_caption": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
@@ -8780,6 +8780,43 @@ def mail_review_ingest(review_id):
     return redirect(back)
 
 
+def no_date_count(rows):
+    """How many held files wait only for a meeting date (the ones 'נסה שוב לזהות תאריך' reads again)."""
+    return sum(1 for r in rows if (r["reason"] or "").startswith(NO_DATE_REASON))
+
+
+app.jinja_env.globals["no_date_count"] = no_date_count
+
+
+@app.route("/sites/<int:site_id>/held/retry-dates", methods=["POST"])
+def site_held_retry_dates(site_id):
+    """Reads again, through the intake queue, every file of the site held only because no date was found:
+    the engine has learned more ways to find the date since. Each file becomes a draft, or is held again
+    with the reason found now."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    me = current_contact()
+    who = f"{me['first_name'] or ''} {me['last_name'] or ''}".strip()
+    sent = 0
+    for r in db().execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' AND reason LIKE ?",
+                          (site_id, NO_DATE_REASON + "%")).fetchall():
+        path = upload_file(r["file_path"])
+        if path is None:
+            continue  # the file is gone: it stays held, and the page says so
+        with open(path, "rb") as fh:
+            enqueue_protocol(site_id, norm_kind(r["kind"] or "ביצוע"), r["filename"], fh.read(), who)
+        db().execute("UPDATE mail_review SET status='נשלח לקליטה חוזרת' WHERE id=?", (r["id"],))
+        sent += 1
+    db().commit()
+    if sent:
+        kick_intake_worker()
+        flash(f"{sent} קבצים נשלחו לקליטה חוזרת. כל קובץ שהתאריך שלו זוהה יהפוך לטיוטה; "
+              f"קובץ שעדיין אין בו תאריך יחזור לרשימה. המצב של כל קובץ מופיע בתור הקליטה.")
+    else:
+        flash("אין קבצים שממתינים לתאריך.")
+    return redirect(url_for("site_protocols", site_id=site_id) + "#intake")
+
+
 @app.route("/sites/<int:site_id>/held/dismiss", methods=["POST"])
 def site_held_dismiss(site_id):
     """'Ignore' for several held files of one site at once (the site's task managers)."""
@@ -9034,7 +9071,9 @@ def site_protocols(site_id):
 {% if can_manage %}<form method="post" id="heldbulk" action="{{ url_for('site_held_dismiss', site_id=s['id']) }}" onsubmit="return confirm('להתעלם מכל הקבצים שסומנו? הם יורדו מהרשימה ולא ייקלטו.')"
  style="position:sticky;top:0;z-index:5;background:#F5F6F8;padding:6px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
 <label><input type="checkbox" onclick="document.querySelectorAll('input[form=heldbulk]').forEach(function(c){c.checked=this.checked}, this)"> סמן הכול</label>
-<button class="secondary">התעלם מהמסומנים</button><span class="note">לקבצים שאינם פרוטוקולים, או שכבר במערכת</span></form>{% endif %}
+<button class="secondary">התעלם מהמסומנים</button><span class="note">לקבצים שאינם פרוטוקולים, או שכבר במערכת</span></form>
+{% set nd = no_date_count(site_pending) %}{% if nd %}<form method="post" action="{{ url_for('site_held_retry_dates', site_id=s['id']) }}" style="margin:6px 0 10px">
+<button class="primary">נסה שוב לזהות תאריך ({{ nd }} קבצים)</button> <span class="note">קורא מחדש את הקבצים שנעצרו כי לא נמצא בהם תאריך, עם הזיהוי המשופר (למשל תאריך שכתוב לבד בראש הפרוטוקול)</span></form>{% endif %}{% endif %}
 {% for r in site_pending %}<div style="border:1px solid #ccc;padding:8px;margin:6px 0">
 <div>{% if can_manage %}<input type="checkbox" name="ids" value="{{ r['id'] }}" form="heldbulk" aria-label="סימון"> {% endif %}<b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }}</div>
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }}</div>
