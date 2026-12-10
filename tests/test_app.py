@@ -20,6 +20,38 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 SAMPLE_DIR = os.environ.get("HILEL_SAMPLES", "/home/claude/in")
 
 
+def multi_protocol_pdf(dates=("04/11/26", "10/11/26", "17/11/26", "24/11/26"), picture_on=1):
+    """Stands in for a real multi-protocol file: one page per protocol, each with its date printed alone under
+    its title, one task row, and a picture under the table of one of them."""
+    import io as _io
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    from reportlab.platypus import Table, TableStyle
+    from PIL import Image
+    buf = _io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    w, h = A4
+    for i, day in enumerate(dates):
+        y = h - 40
+        for line in ("MASA status report", day, "distribution: a, b"):
+            c.drawString(60, y, line)
+            y -= 18
+        t = Table([["target", "assignee", "task", "topic", "#"], ["15.12.26", "dani", f"seal the roof {i}", "roof", "1"]],
+                  colWidths=[80, 80, 200, 80, 30])
+        t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 1, (0, 0, 0))]))
+        _w, th = t.wrapOn(c, w, h)
+        t.drawOn(c, 40, h - 300 - th)
+        if i == picture_on:
+            img = _io.BytesIO()
+            Image.new("RGB", (200, 150), (200, 30, 30)).save(img, "PNG")
+            img.seek(0)
+            c.drawImage(ImageReader(img), 100, h - 300 - th - 170, width=200, height=150)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
 class AppTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1606,7 +1638,7 @@ class MultiUploadTests(AppTestCase):
     def test_several_files_become_dated_drafts_and_open_by_date(self):
         c = self.login("admin@test")
         for name in ("f1.pdf",):
-            c.post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (open("/home/claude/in/" + name, "rb"), name)},
+            c.post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (io.BytesIO(multi_protocol_pdf()), name)},
                    content_type="multipart/form-data")
         with A.app.app_context():
             n = A.db().execute("SELECT COUNT(*) FROM meetings WHERE status='draft'").fetchone()[0]
@@ -1733,7 +1765,7 @@ class AuditActionsTests(AppTestCase):
 class ProtocolPicturesTests(AppTestCase):
     def test_pictures_are_stored_with_their_row_and_filed_by_topic(self):
         c = self.login("admin@test")
-        c.post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (open("/home/claude/in/f1.pdf", "rb"), "f1.pdf")},
+        c.post("/sites/1/meetings/new", data={"kind": "ביצוע", "file": (io.BytesIO(multi_protocol_pdf()), "f1.pdf")},
                content_type="multipart/form-data")
         with A.app.app_context():
             ids = [r[0] for r in A.db().execute("SELECT id FROM meetings WHERE status='draft' ORDER BY meeting_date, id").fetchall()]
