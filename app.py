@@ -2552,7 +2552,7 @@ SECTION_OF = {
     "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "task_attachment_caption": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
-    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
+    "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
@@ -7377,11 +7377,12 @@ def admin_overview():
 <p class="note">מייל משויך לאתר כשנושא המייל מכיל את שם האתר או את מילת המפתח שלו. מילת מפתח נדרשת רק כשהשם נכתב בנושא אחרת (למשל בקיצור). מייל שמתאים ליותר מאתר אחד נעצר לבדיקה.</p>
 {% for s in sites_kw %}<form method="post" action="{{ url_for('mail_admin_update') }}" style="margin:4px 0"><input type="hidden" name="action" value="set_keyword"><input type="hidden" name="site_id" value="{{ s['id'] }}">{{ s['name'] }}: <input name="keyword" value="{{ s['kw'] }}" placeholder="לא חובה"> <button>שמור</button></form>{% endfor %}
 <h4>ממתין לבדיקה ({{ pending|length }})</h4>
-<p class="note">קבצים שהקליטה לא החליטה לגביהם לבד: שולח לא מאושר, אתר או סוג לא מזוהים, או סיכום שכבר נקלט לאותו תאריך. בחר את האתר והסוג, ואז הקלט.</p>
+<p class="note">קבצים שהקליטה לא החליטה לגביהם לבד: שולח לא מאושר, אתר או סוג לא מזוהים, או סיכום שכבר נקלט לאותו תאריך. בחר את האתר והסוג, ואז קלוט.</p>
 {% for r in pending %}
 <div style="border:1px solid #ccc;padding:8px;margin:6px 0">
 <div><b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }} · {{ r['sender'] or '' }}</div>
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }} · {{ r['site_name'] or 'אתר לא ידוע' }} · {{ r['kind'] or 'סוג לא ידוע' }}</div>
+<div style="font-weight:600;color:#1B4F8C;margin:4px 0">← {{ held_advice(r) }}</div>
 {% if review_file_missing(r) %}<p style="color:#B71C1C;font-weight:600;margin:4px 0">הקובץ כבר לא שמור בשרת (נמחק בעדכון גרסה). יש להעלות אותו שוב וללחוץ "התעלם" כאן.</p>{% endif %}
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}">
 {% if r['id'] in headers %}<div class="note">הטבלה בקובץ לא זוהתה. בחר לכל עמודה מה היא מכילה (העמודות לפי הסדר בקובץ):</div>
@@ -7390,11 +7391,12 @@ def admin_overview():
 אתר: <select name="site_id" required><option value="" {% if not r['site_id'] %}selected{% endif %}>בחר אתר</option>{% for s in sites_kw %}<option value="{{ s['id'] }}" {% if s['id']==r['site_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select>
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
-<button name="mode" value="open" class="primary">פתח ובדוק</button>
-<button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
-<button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
+<p style="margin:8px 0 4px"><button name="mode" value="open" class="primary">פתח ובדוק</button>
+<button formaction="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" formnovalidate class="secondary">התעלם</button></p>
+<details><summary class="note" style="cursor:pointer">עוד אפשרויות</summary>
+<p style="margin:6px 0"><button name="mode" value="keep_both" class="secondary">קלוט</button> <span class="note">שמירה כטיוטה בלי לפתוח אותה</span></p>
+<p style="margin:6px 0"><button name="mode" value="replace" class="secondary">קלוט והחלף טיוטה קיימת</button> <span class="note">גרסה מתוקנת: מחליפה טיוטה קודמת של אותו תאריך</span></p></details>
 </form>
-<form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" style="margin-top:4px"><button>התעלם</button></form>
 </div>
 {% else %}<p class="note">אין פריטים הממתינים לבדיקה.</p>{% endfor %}
 <h4>מיילים אחרונים</h4>
@@ -7444,10 +7446,55 @@ def review_table_headers(r):
     return cells
 
 
+NO_DATE_REASON = "לא נמצא תאריך פגישה"
+LOOSE_FILE_DATE = re.compile(r"(\d+)\.(\d{1,2})\.(\d{4}|\d{2})(?!\d)")
+
+
+def suggest_day(name):
+    """A meeting date guessed from a file name, as dd/mm/yy for a date box, or ''. Looser than date_from_filename:
+    '204.11.25' gives 04/11/25 (a number written right before the date). Only ever offered, never applied."""
+    for m in LOOSE_FILE_DATE.finditer(name or ""):
+        day, month, year = int(m.group(1)[-2:]), int(m.group(2)), int(m.group(3)[-2:])
+        try:
+            return dt.date(2000 + year, month, day).strftime("%d/%m/%y")
+        except ValueError:
+            continue
+    return ""
+
+
+# What to do with a held file, by why it was held (the reason's opening words).
+HELD_ADVICE = [
+    (NO_DATE_REASON, "כתבו את תאריך הפגישה ולחצו 'פתח ובדוק'. אם זה לא סיכום פגישה, לחצו 'התעלם'."),
+    ("קובץ זהה כבר נקלט", "הקובץ כבר במערכת. לחצו 'התעלם'."),
+    ("כבר יש סיכום אחר לאותו תאריך", "לחצו 'פתח ובדוק' כדי לראות אותו. אם זו גרסה מתוקנת של אותו סיכום, "
+                                      "בחרו ב'עוד אפשרויות' את 'קלוט והחלף טיוטה קיימת'."),
+    ("לא נמצאו שורות בקובץ", "נראה שזה לא פרוטוקול (אין בו טבלת משימות). לחצו 'התעלם'."),
+    ("תבנית טבלה לא מזוהה", "בחרו לכל עמודה מה היא מכילה, ואז לחצו 'פתח ובדוק'."),
+    ("התאריך בשם הקובץ שונה", "בחרו את התאריך הנכון ולחצו 'פתח ובדוק'."),
+    ("מייל בלי קובץ PDF", "אין כאן קובץ לקלוט. לחצו 'התעלם'."),
+]
+
+
+def held_advice(r):
+    """One line saying what to do with a held file."""
+    reason = r["reason"] or ""
+    for start, text in HELD_ADVICE:
+        if reason.startswith(start):
+            return text
+    return "בחרו אתר וסוג ולחצו 'פתח ובדוק'. אם זה לא סיכום פגישה, לחצו 'התעלם'."
+
+
+app.jinja_env.globals["held_advice"] = held_advice
+
+
 def review_date_field(r):
     """The date part of a review form. When the file's dates disagree: one choice per date found (file name
-    first) and a box for another date; otherwise a box for a date the file does not give."""
+    first) and a box for another date; when the file gives no date: a required box, filled with a date guessed
+    from the file name; otherwise a box for a date the file does not give."""
     options = json.loads(r["date_options"]) if r["date_options"] else []
+    if not options and (r["reason"] or "").startswith(NO_DATE_REASON):
+        return Markup(f'<label style="font-weight:600">תאריך הפגישה: <input name="date" required value="{escape(suggest_day(r["filename"]))}" '
+                      f'placeholder="dd/mm/yy" style="width:110px"></label>')
     if not options:
         return Markup('תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">')
     parts = ['<fieldset style="border:1px solid var(--red);border-radius:6px;padding:6px 10px;margin:6px 0">'
@@ -8705,6 +8752,10 @@ def mail_review_ingest(review_id):
         data = fh.read()
     meta = {"message_id": r["message_id"], "received": r["received"], "sender": r["sender"], "subject": r["subject"]}
     typed = (request.form.get("date_other") or "").strip() or (request.form.get("date") or "").strip()
+    if not typed and (r["reason"] or "").startswith(NO_DATE_REASON):
+        # taking it in without a date would only hold the file again: nothing is done, and the page says why
+        flash(f"{r['filename']}: כתבו את תאריך הפגישה ואז לחצו שוב.")
+        return redirect(back)
     fallback = _normalize_day(typed)
     if typed and not fallback:
         abort(400)
@@ -8727,6 +8778,21 @@ def mail_review_ingest(review_id):
     if open_after and ids:
         return redirect(url_for("meeting_review", meeting_id=ids[0]))
     return redirect(back)
+
+
+@app.route("/sites/<int:site_id>/held/dismiss", methods=["POST"])
+def site_held_dismiss(site_id):
+    """'Ignore' for several held files of one site at once (the site's task managers)."""
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()]
+    done = 0
+    for rid in ids:
+        done += db().execute("UPDATE mail_review SET status='נדחה' WHERE id=? AND site_id=? AND status='ממתין'",
+                             (rid, site_id)).rowcount
+    db().commit()
+    flash(f"{done} קבצים הוסרו מהרשימה." if done else "לא סומנו קבצים.")
+    return redirect(url_for("site_protocols", site_id=site_id))
 
 
 @app.route("/admin/mail-review/<int:review_id>/dismiss", methods=["POST"])
@@ -8965,18 +9031,24 @@ def site_protocols(site_id):
 <td data-label=""><a href="{{ url_for('meeting_view', meeting_id=i['m']['id']) }}">פתיחה</a></td></tr>
 {% else %}<tr><td colspan="6">{{ 'אין פרוטוקולים מפורסמים בחודש הנוכחי' if this_month else 'אין פרוטוקולים מפורסמים' }}</td></tr>{% endfor %}</table>
 {% if site_pending %}<h3>ממתין לבדיקה לאתר הזה ({{ site_pending|length }})</h3>
+{% if can_manage %}<form method="post" id="heldbulk" action="{{ url_for('site_held_dismiss', site_id=s['id']) }}" onsubmit="return confirm('להתעלם מכל הקבצים שסומנו? הם יורדו מהרשימה ולא ייקלטו.')"
+ style="position:sticky;top:0;z-index:5;background:#F5F6F8;padding:6px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+<label><input type="checkbox" onclick="document.querySelectorAll('input[form=heldbulk]').forEach(function(c){c.checked=this.checked}, this)"> סמן הכול</label>
+<button class="secondary">התעלם מהמסומנים</button><span class="note">לקבצים שאינם פרוטוקולים, או שכבר במערכת</span></form>{% endif %}
 {% for r in site_pending %}<div style="border:1px solid #ccc;padding:8px;margin:6px 0">
-<div><b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }}</div>
+<div>{% if can_manage %}<input type="checkbox" name="ids" value="{{ r['id'] }}" form="heldbulk" aria-label="סימון"> {% endif %}<b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }}</div>
 <div class="note">{{ r['reason'] }} · {{ r['received'] or '' }}</div>
+<div style="font-weight:600;color:#1B4F8C;margin:4px 0">← {{ held_advice(r) }}</div>
 {% if review_file_missing(r) %}<p style="color:#B71C1C;font-weight:600;margin:4px 0">הקובץ כבר לא שמור בשרת (נמחק בעדכון גרסה). יש להעלות אותו שוב וללחוץ "התעלם" כאן.</p>{% endif %}
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}">
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
-<button name="mode" value="open" class="primary">פתח ובדוק</button>
-<button name="mode" value="keep_both">הקלט והשאר את הקיים</button>
-<button name="mode" value="replace">הקלט והחלף טיוטה קיימת</button>
+<p style="margin:8px 0 4px"><button name="mode" value="open" class="primary">פתח ובדוק</button>
+<button formaction="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" formnovalidate class="secondary">התעלם</button></p>
+<details><summary class="note" style="cursor:pointer">עוד אפשרויות</summary>
+<p style="margin:6px 0"><button name="mode" value="keep_both" class="secondary">קלוט</button> <span class="note">שמירה כטיוטה בלי לפתוח אותה</span></p>
+<p style="margin:6px 0"><button name="mode" value="replace" class="secondary">קלוט והחלף טיוטה קיימת</button> <span class="note">גרסה מתוקנת: מחליפה טיוטה קודמת של אותו תאריך</span></p></details>
 </form>
-<form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" style="margin-top:4px"><input type="hidden" name="next" value="{{ request.full_path }}"><button>התעלם</button></form>
 </div>{% endfor %}{% endif %}
 <h3>הועלו ולא פורסמו (טיוטות)</h3>
 <form method="post" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">
