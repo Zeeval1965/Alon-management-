@@ -51,7 +51,7 @@ class SupervisorMenuTests(AppTestCase):
         hub = c.get("/sites/1/manage")
         self.assertEqual(hub.status_code, 200)
         html = hub.get_data(as_text=True)
-        for label in ("קליטת פרוטוקולים", "משימות שנרשמו פעמיים", "ממתינות לסגירה ותיקונים", "לוח התקדמות לפי נושא"):
+        for label in ("קליטת פרוטוקולים", "כפילויות ואיחוד", "ממתינות לסגירה ותיקונים", "לוח התקדמות לפי נושא"):
             self.assertIn(label, html)
         self.assertNotIn("ניהול כללי", html)  # the app-admin page is admin only
         self.assertEqual(c.get("/admin").status_code, 403)
@@ -71,7 +71,7 @@ class AdminMenuTests(AppTestCase):
     def test_site_hub_holds_the_site_tools_and_app_hub_holds_the_app_tools(self):
         c = self.login("admin@test")
         site = c.get("/sites/1/manage").get_data(as_text=True)
-        for label in ("בדיקת כללי משימות ואיחוד", "בדיקת המשכיות", "בדיקת Gmail של האתר", "הגדרות אתר"):
+        for label in ("כפילויות ואיחוד", "בדיקת Gmail של האתר", "הגדרות אתר"):  # the duplicate screens are its tabs
             self.assertIn(label, site)
         app_page = c.get("/admin").get_data(as_text=True)
         for label in ("יומן קליטה וסיכומי פרסום", "תור מנהל", "איחוד סוג פרוטוקול", "תיקון שיוכי תת-משימה", "ניהול אתר"):
