@@ -170,7 +170,7 @@ class SharedSearchPageTests(AppTestCase):
                       (tid, mid, "", "סקילייט עבר לטיפול הנציגות"))
             d.commit()
         html = self.login("sup@test").get("/sites/1/search?q=סקילייט").get_data(as_text=True)
-        self.assertIn(">H7<", html)
+        self.assertIn("· H7<", html)
 
     def test_task_search_applies_an_approved_word_pair(self):
         with A.app.app_context():
@@ -179,7 +179,7 @@ class SharedSearchPageTests(AppTestCase):
             d.execute("INSERT INTO equivalences(site_id, kind, variant, canonical, status) VALUES (1,'word','סקיליייט','סקילייט','מאושר')")
             d.commit()
         html = self.login("sup@test").get("/sites/1/search?q=סקילייט").get_data(as_text=True)
-        self.assertIn(">H8<", html)
+        self.assertIn("· H8<", html)
 
 
 class KeywordTimelinePageTests(AppTestCase):
@@ -250,7 +250,7 @@ class AllRecordsOrderingAndMetricsTests(AppTestCase):
         self.assertIn(">3</b>", html)
         self.assertIn("אזכורים של המילה", html)
         self.assertIn(">1</b>", html)
-        self.assertIn("מתוך 2 משימות הושלמו", html)  # "לידיעה" is not counted, as on the site page
+        self.assertIn("מתוך 2 משימות נסגרו", html)  # "לידיעה" is not counted, as on the site page
         self.assertIn("משימות פתוחות", html)
         self.assertIn("#2E7D32", html)
         self.assertIn("#F9A825", html)

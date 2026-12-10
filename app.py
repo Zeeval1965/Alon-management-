@@ -243,11 +243,58 @@ def _too_large(_):
 
 
 def short_no(value):
-    """How a task number is shown: the protocol date only. The stored number is unchanged."""
+    """The protocol date part of a stored task number ('2026-11-02#3' -> '2026-11-02')."""
     return (value or "").split("#")[0]
 
 
-app.jinja_env.filters["pubno"] = short_no
+def _seq_lookup():
+    """public_no -> {site_id: running number}, read once per request."""
+    if has_request_context() and "seq_by_no" in g:
+        return g.seq_by_no
+    out = {}
+    for no, site_id, seq in db().execute("SELECT public_no, site_id, seq FROM tasks WHERE seq IS NOT NULL"):
+        out.setdefault(no, {})[site_id] = seq
+    if has_request_context():
+        g.seq_by_no = out
+    return out
+
+
+def task_seq(value, site_id=None):
+    """The task's running number. A task row carries it; for a bare stored number it is looked up, on the
+    page's own site when two sites share the same stored number."""
+    try:
+        if value is not None and not isinstance(value, str) and "seq" in value.keys():
+            return value["seq"]
+    except (AttributeError, TypeError):
+        pass
+    no = value if isinstance(value, str) else (value["public_no"] if value is not None else None)
+    if site_id is None and value is not None and not isinstance(value, str):
+        try:
+            site_id = value["site_id"]
+        except (IndexError, KeyError):
+            pass
+    hits = _seq_lookup().get(no or "", {})
+    if len(hits) == 1:
+        return next(iter(hits.values()))
+    if site_id is None and has_request_context():
+        site_id = (request.view_args or {}).get("site_id") or session.get("last_site_id")
+    return hits.get(site_id)
+
+
+def task_label(value, site_id=None):
+    """How a task number is shown: its running number and the protocol date, e.g. '#214 · 02.11.26'."""
+    no = value if isinstance(value, str) or value is None else value["public_no"]
+    date = short_no(no)
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", date)
+    if m:
+        date = f"{m.group(3)}.{m.group(2)}.{m.group(1)[2:]}"
+    seq = task_seq(value, site_id)
+    if seq is None:
+        return date
+    return f"\u200e#{seq} · {date}" if date else f"\u200e#{seq}"
+
+
+app.jinja_env.filters["pubno"] = task_label
 app.jinja_env.finalize = lambda v: "" if v is None else v  # an empty value is blank, never "None"
 app.jinja_env.filters["dtfmt"] = lambda d: d.strftime("%d.%m.%y") if d else ""
 
@@ -395,6 +442,15 @@ def _seed_topic_equivalences(c):
                       "VALUES (?,?,?,?,'ממתין',?)", (row[0], kind, variant, canonical, now))
 
 
+def backfill_task_seq(c):
+    """Tasks from before the running number get one, per site, in the order they were recorded."""
+    for site_id, in c.execute("SELECT DISTINCT site_id FROM tasks WHERE seq IS NULL").fetchall():
+        nxt = c.execute("SELECT COALESCE(MAX(seq), 0) FROM tasks WHERE site_id=?", (site_id,)).fetchone()[0]
+        for tid, in c.execute("SELECT id FROM tasks WHERE site_id=? AND seq IS NULL ORDER BY id", (site_id,)).fetchall():
+            nxt += 1
+            c.execute("UPDATE tasks SET seq=? WHERE id=?", (nxt, tid))
+
+
 def init_db():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA)
@@ -461,12 +517,19 @@ def init_db():
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
                  "CREATE INDEX IF NOT EXISTS ix_task_occ_task ON task_occurrences(task_id)",
                  "CREATE INDEX IF NOT EXISTS ix_admin_queue_site_status ON admin_queue(site_id, status)",
-                 "CREATE INDEX IF NOT EXISTS ix_meetings_site_status ON meetings(site_id, status)"):
+                 "CREATE INDEX IF NOT EXISTS ix_meetings_site_status ON meetings(site_id, status)",
+                 # A running number per site (#1, #2, ...) that never changes, shown beside the protocol date.
+                 "ALTER TABLE tasks ADD COLUMN seq INTEGER",
+                 "CREATE UNIQUE INDEX IF NOT EXISTS ux_tasks_site_seq ON tasks(site_id, seq)",
+                 """CREATE TRIGGER IF NOT EXISTS tasks_seq AFTER INSERT ON tasks WHEN NEW.seq IS NULL BEGIN
+                      UPDATE tasks SET seq = (SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks WHERE site_id = NEW.site_id)
+                      WHERE id = NEW.id; END"""):
         try:
             c.execute(stmt)
         except sqlite3.OperationalError:
             pass  # column already exists
     backfill_dates(c)
+    backfill_task_seq(c)
     if not c.execute("SELECT 1 FROM app_settings WHERE key='all_users_admin'").fetchone():
         c.execute("UPDATE contacts SET is_admin=1 WHERE password_hash IS NOT NULL")
         c.execute("INSERT INTO app_settings(key, value) VALUES ('all_users_admin', ?)",
@@ -1065,7 +1128,7 @@ def notify_task_event(task, text):
 
 
 def notify_supervisors_task_handled(task, by_name, new_status):
-    text = (f"משימה {short_no(task['public_no'])} ({task['topic'] or 'ללא נושא'}): {task['text'][:120]} "
+    text = (f"משימה {task_label(task)} ({task['topic'] or 'ללא נושא'}): {task['text'][:120]} "
             f"- עודכנה לסטטוס '{new_status}' על ידי {by_name}.")
     notify_task_event(task, text)
 
@@ -1163,7 +1226,7 @@ def send_task_reminders(site_id, today=None):
            AND (target_date IS NOT NULL AND target_date <= ?)""", (site_id, limit)).fetchall()
     for t in tasks:
         when = "באיחור" if t["target_date"] < today.isoformat() else "תאריך היעד הוא מחר או היום"
-        text = (f"תזכורת: משימה {short_no(t['public_no'])} ({t['topic'] or 'ללא נושא'}): {t['text'][:120]} - {when}.")
+        text = (f"תזכורת: משימה {task_label(t)} ({t['topic'] or 'ללא נושא'}): {t['text'][:120]} - {when}.")
         # reminders go to the site's recipients (by their settings) and to the task's responsible
         # party only; other people on the task (view-only, or copied) keep their link but get no copy
         assignees = db().execute(
@@ -4528,7 +4591,7 @@ def cc_report(site_id):
         key = (r["first_name"], r["last_name"] or "")
         people.setdefault(key, {"name": f"{r['first_name']} {r['last_name'] or ''}".strip(),
                                 "role": r["role"] or "", "org": r["org"] or "", "tasks": []})
-        people[key]["tasks"].append(f"{short_no(r['public_no'])} ({r['topic'] or 'ללא נושא'})")
+        people[key]["tasks"].append(f"{task_label(r)} ({r['topic'] or 'ללא נושא'})")
     return page("דוח מכותבים - " + s["name"], """
 <p class="note">מספר המשימות שבהן איש הקשר סומן כמכותב. המכותבים לא מקבלים תזכורות.</p>
 <table><tr><th>איש קשר</th><th>תפקיד</th><th>ארגון</th><th>מספר פעמים</th><th>משימות</th></tr>
@@ -4659,8 +4722,10 @@ def site_search(site_id, embed=False):
             linked = {r[0] for r in db().execute(
                 "SELECT task_id FROM task_assignments WHERE contact_id=?", (contact_id,)).fetchall()}
         open_names = task_status_names("open")
+        closed_names = task_status_names("closed")
         for t in db().execute("SELECT * FROM tasks WHERE site_id=? ORDER BY public_no", (site_id,)).fetchall():
-            if view == "open" and t["status"] in CLOSED_STATUSES + INFO_STATUSES:
+            # 'open' and 'done' follow the status kinds, as the dashboard counts them (site_open_closed)
+            if view == "open" and t["status"] not in open_names:
                 continue
             if view == "awaiting" and t["status"] != "ממתינה לאישור":
                 continue
@@ -4668,7 +4733,7 @@ def site_search(site_id, embed=False):
                 continue
             if view == "repeat2" and not (t["status"] in open_names and task_repeat_count(t["id"]) >= 2):
                 continue
-            if view == "done" and t["status"] != "בוצע":
+            if view == "done" and t["status"] not in closed_names:
                 continue
             if view == "info" and t["status"] != "לידיעה":
                 continue
@@ -4681,6 +4746,8 @@ def site_search(site_id, embed=False):
             if contact_id and t["id"] not in linked:
                 continue
             parts = [t[k] for k in ("public_no", "topic", "text", "assignee_text", "status", "target_text")]
+            if t["seq"] is not None:
+                parts += [f"#{t['seq']}", str(t["seq"])]  # the running number finds its task
             for old_topic, old_text in history.get(t["id"], []):
                 parts += [old_topic, old_text]
             if search_engine.matches(terms, search_engine.haystack(parts, words), words):
@@ -4708,7 +4775,7 @@ def site_search(site_id, embed=False):
             first_dates[tid] = dates_list[0] if dates_list else None
         for t in tasks:
             everything.append({"type": "משימה", "date": first_dates.get(t["id"]), "topic": t["topic"] or "",
-                               "text": t["text"] or "", "status": t["status"], "no": short_no(t["public_no"])})
+                               "text": t["text"] or "", "status": t["status"], "no": task_label(t)})
         for d in decisions:
             everything.append({"type": "החלטה", "date": thread_engine.parse_date(d["decided_on"]), "topic": d["topic"] or "",
                                "text": d["text"] or "", "status": "", "no": ""})
@@ -4783,8 +4850,11 @@ def site_search(site_id, embed=False):
                           sorted(status_counts.items(), key=lambda kv: (block.get(led_color(kv[0]), 0), -kv[1], kv[0]))]
         most_repeated = sorted((g for g in task_groups if terms and g["mentions"] >= 2),
                                key=lambda g: (-g["mentions"], -g["count"]))[:10]
-        done_n = sum(1 for g in task_groups if g["dot"] == LED_DONE)
-        open_n = sum(1 for g in task_groups if g["dot"] == LED_OPEN)
+        # Counted by status kind, exactly as the dashboard counts them (site_open_closed): the dot colour
+        # is only a look, and 'החלטה' or a status added later must not be counted differently on each page.
+        open_kind, closed_kind = set(task_status_names("open")), set(task_status_names("closed"))
+        done_n = sum(1 for g in task_groups if g["current"] in closed_kind)
+        open_n = sum(1 for g in task_groups if g["current"] in open_kind)
 
     sort = request.args.get("sort", "")
     direction = "desc" if request.args.get("dir") == "desc" else "asc"
@@ -4867,7 +4937,7 @@ def site_search(site_id, embed=False):
 {% if kind == 'הכל' %}
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0">
 {% if terms %}<div style="background:#F7F9FC;border:1px solid #E3E8F0;border-top:4px solid #7B8BA5;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#5B6676">אזכורים</div><b style="display:block;font-size:40px;line-height:1.15;color:#4A5568">{{ mention_total }}</b><span style="font-size:14px;color:#5B6676">אזכורים של המילה</span></div>{% endif %}
-<div style="background:#F3FAF4;border:1px solid #DDEFE0;border-top:4px solid #2E7D32;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#2E7D32">הושלמו</div><b style="display:block;font-size:40px;line-height:1.15;color:#2E7D32">{{ done_n }}</b><span style="font-size:14px;color:#3C6E40">מתוך {{ done_n + open_n }} משימות הושלמו (בוצע)</span>
+<div style="background:#F3FAF4;border:1px solid #DDEFE0;border-top:4px solid #2E7D32;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#2E7D32">הושלמו</div><b style="display:block;font-size:40px;line-height:1.15;color:#2E7D32">{{ done_n }}</b><span style="font-size:14px;color:#3C6E40">מתוך {{ done_n + open_n }} משימות נסגרו (בוצע, החלטה או בוטלה)</span>
 <div style="height:8px;background:#DDEFE0;border-radius:4px;overflow:hidden;margin-top:10px"><div style="height:100%;width:{{ (done_n * 100 // (done_n + open_n)) if (done_n + open_n) else 0 }}%;background:#2E7D32;border-radius:4px"></div></div></div>
 <div style="background:#FFF9EE;border:1px solid #FBE7BE;border-top:4px solid #F9A825;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#8A4B00">פתוחות</div><b style="display:block;font-size:40px;line-height:1.15;color:#8A4B00">{{ open_n }}</b><span style="font-size:14px;color:#8A5A00">משימות פתוחות</span></div>
 </div>
@@ -5233,7 +5303,7 @@ def site_send_links(site_id):
             for it in items:
                 token = make_task_link(it["task_id"], contact_id)
                 links += 1
-                lines.append(f"{short_no(it['public_no'])} – {it['topic'] or ''}: {(it['text'] or '')[:120]}")
+                lines.append(f"{task_label(it)} – {it['topic'] or ''}: {(it['text'] or '')[:120]}")
                 lines.append(f"לעדכון: {base}/u/{token}")
             enqueue(site_id, c, "\n".join(lines), "מיידי", channel=ch)
             messages += 1
@@ -7059,7 +7129,7 @@ def site_view(site_id):
 {% else %}<p class="note">אין כרגע דבר שמחכה לטיפולך.</p>{% endif %}
 <h3 class="sshead">נתונים כלליים</h3>
 <a class="srow" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><span>משימות פתוחות</span><b data-live="open">{{ kp.open }}</b></a>
-<a class="srow sdone" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><span>הושלמו <b data-live="closed">{{ kp.closed }}</b> <small>מתוך {{ kp.open + kp.closed }} משימות הושלמו (בוצע)</small></span><span class="pbar"><span style="width:{{ pct }}%"></span></span></a>
+<a class="srow sdone" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><span>הושלמו <b data-live="closed">{{ kp.closed }}</b> <small>מתוך {{ kp.open + kp.closed }} משימות נסגרו (בוצע, החלטה או בוטלה)</small></span><span class="pbar"><span style="width:{{ pct }}%"></span></span></a>
 {% if months_strip %}<div class="srow smonth"><span>חודש ביצוע נוכחי: <b>{{ month_txt }}</b></span><span class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</span></div>{% endif %}
 <p class="note live-strip"><span class="live-dot"></span> עודכן <span id="live-time">{{ now_txt }}</span></p>
 </aside></div>
