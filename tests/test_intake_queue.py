@@ -70,10 +70,16 @@ class IntakeQueueTests(AppTestCase):
         self.assertIn(jobs[0]["status"], ("failed", "review"))
         self.assertEqual(jobs[1]["status"], "done")
 
-    def test_same_date_twice_goes_to_review(self):
+    def test_the_same_file_twice_goes_to_review(self):
+        c = self.login("admin@test")
+        self._upload(c, [("a 01.12.26.pdf", _pdf()), ("a 01.12.26.pdf", _pdf())])
+        self.assertEqual([j["status"] for j in self._jobs()], ["done", "review"])
+
+    def test_two_summaries_of_one_date_are_both_kept(self):
+        # several summaries of one date are normal (a planning meeting beside the site meeting)
         c = self.login("admin@test")
         self._upload(c, [("a 01.12.26.pdf", _pdf()), ("b 01.12.26.pdf", _pdf("other"))])
-        self.assertEqual([j["status"] for j in self._jobs()], ["done", "review"])
+        self.assertEqual([j["status"] for j in self._jobs()], ["done", "done"])
 
     def test_enqueue_one_file_at_a_time_answers_json(self):
         c = self.login("admin@test")
