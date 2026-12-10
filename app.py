@@ -7646,19 +7646,19 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
         # A date that already has a meeting of this site and kind is not decided here: the whole file
         # goes to the review queue, and the admin chooses (replace, keep both, or dismiss).
         for day, _group in groups:
-            same = db().execute(f"SELECT source_name FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ?",
-                                (site_id, *group, day)).fetchall()
+            # Several summaries of one date are normal (planning meetings): only the same file again is a duplicate.
+            same = db().execute(f"SELECT 1 FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ? AND source_name=?",
+                                (site_id, *group, day, filename)).fetchone()
             if same:
-                same_file = any(m["source_name"] == filename for m in same)
-                reason = "קובץ זהה כבר נקלט לאותו תאריך" if same_file else "כבר יש סיכום אחר לאותו תאריך (ייתכן עדכון)"
-                _save_review(meta, site_id, kind, reason, filename, pdf_bytes, recipients)
+                _save_review(meta, site_id, kind, "קובץ זהה כבר נקלט לאותו תאריך", filename, pdf_bytes, recipients)
                 return []
     ids = []
     for day, group in groups:
         if mode == "replace":
             # Only drafts are replaced. A published meeting is never changed by a mail.
-            db().execute(f"DELETE FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ? AND status='draft'",
-                         (site_id, *group, day))
+            # only the draft of this same file: other summaries of that day stay
+            db().execute(f"DELETE FROM meetings WHERE site_id=? AND kind IN ({kmarks}) AND meeting_date IS ? AND status='draft' AND source_name=?",
+                         (site_id, *group, day, filename))
         cur = db().execute(
             "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients, title) VALUES (?,?,?,?,?,?,?)",
             (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None,
@@ -9070,6 +9070,58 @@ def site_protocols_publish(site_id):
     return redirect(url_for("site_protocols", site_id=site_id))
 
 
+@app.route("/sites/<int:site_id>/protocol-desk")
+def protocol_desk(site_id):
+    """One screen for the site's protocols: held files to take in, drafts to check (inline) and publish or delete."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    held = db().execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id DESC", (site_id,)).fetchall()
+    drafts = [{"m": m, "rows": len([r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")])}
+              for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' "
+                                    "ORDER BY meeting_date IS NULL, meeting_date, id", (site_id,)).fetchall()]
+    return page("מסך הפרוטוקולים - " + s["name"], """
+<p><a href="{{ url_for('site_protocols', site_id=s['id']) }}">חזרה לכל הפרוטוקולים</a></p>
+<h2>לטיפול ({{ held|length }})</h2>
+<p class="note">קבצים שהמערכת לא זיהתה לבד. בחרו סוג ותאריך, ולחצו "פתח ובדוק": הקובץ יהפוך לטיוטה שמופיעה למטה.</p>
+{% for r in held %}
+<div class="desk-card" style="border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0;background:#fff">
+<div><b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }}</div>
+<div class="note">{{ r['reason'] }}</div>
+<form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="site_id" value="{{ s['id'] }}"><input type="hidden" name="next" value="{{ url_for('protocol_desk', site_id=s['id']) }}">
+{{ review_date_field(r) }}
+<label>סוג <select name="kind">{% for k in kinds %}<option>{{ k }}</option>{% endfor %}</select></label>
+<button name="mode" value="open" class="primary">פתח ובדוק</button>
+</form>
+<form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" style="margin-top:4px">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="next" value="{{ url_for('protocol_desk', site_id=s['id']) }}">
+<button class="secondary">התעלם</button></form>
+</div>
+{% else %}<p class="note">אין קבצים שממתינים לטיפול.</p>{% endfor %}
+
+<h2>טיוטות ({{ drafts|length }})</h2>
+<form method="post" id="desk-bulk" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p><button class="primary" name="all" value="1" onclick="return confirm('לפרסם את כל הטיוטות לפי סדר התאריכים?')">פרסם הכל</button>
+<button>פרסם את הנבחרים</button>
+<button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הנבחרים</button>
+<span class="note">הפרסום הולך לפי תאריך, מהישן לחדש.</span></p>
+</form>
+{% for d in drafts %}
+<div class="desk-card" style="border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0;background:#fff">
+<div><label><input type="checkbox" name="ids" value="{{ d['m']['id'] }}" form="desk-bulk"> <b>{{ protocol_title(d['m']) }}</b></label></div>
+<div class="note">{{ d['m']['kind'] }} · {{ d['m']['meeting_date'] or 'לא זוהה' }} · {{ d['rows'] }} שורות</div>
+<form method="post" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}" style="margin-top:4px">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="ids" value="{{ d['m']['id'] }}">
+<button class="primary">פרסם</button></form>
+<details style="margin-top:6px"><summary>עריכה ובדיקה</summary>
+<iframe src="{{ url_for('meeting_review', meeting_id=d['m']['id'], embed=1) }}" style="width:100%;height:600px;border:1px solid #ddd;background:#fff"></iframe></details>
+</div>
+{% else %}<p class="note">אין טיוטות.</p>{% endfor %}
+""", s=s, held=held, drafts=drafts, kinds=PROTOCOL_KINDS)
+
+
 @app.route("/sites/<int:site_id>/protocols")
 def site_protocols(site_id):
     """Published protocols, newest protocol date first; sort by publish time or filter to this month."""
@@ -9102,7 +9154,7 @@ def site_protocols(site_id):
         jobs = intake_jobs_of(site_id)
     return page("מאגר פרוטוקולים - " + s["name"], INTAKE_QUEUE_TPL + """
 <p>
-<a href="{{ url_for('site_protocols', site_id=s['id'], sort=sort) }}" {% if not this_month %}style="font-weight:bold"{% endif %}>כל הפרוטוקולים</a> · <a href="{{ url_for('site_images', site_id=s['id']) }}">תמונות לפי נושא</a> ·
+<a href="{{ url_for('site_protocols', site_id=s['id'], sort=sort) }}" {% if not this_month %}style="font-weight:bold"{% endif %}>כל הפרוטוקולים</a> · <a href="{{ url_for('protocol_desk', site_id=s['id']) }}"><b>מסך הפרוטוקולים (קליטה, תיקון, פרסום)</b></a> · <a href="{{ url_for('site_images', site_id=s['id']) }}">תמונות לפי נושא</a> ·
 <a href="{{ url_for('site_protocols', site_id=s['id'], sort=sort, month='current') }}" {% if this_month %}style="font-weight:bold"{% endif %}>החודש</a>
 </p>
 <form method="get" style="margin-bottom:8px">{% if this_month %}<input type="hidden" name="month" value="current">{% endif %}
