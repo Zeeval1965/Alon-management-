@@ -85,3 +85,9 @@ class HeldFilesTests(AppTestCase):
         a = self.held()
         self.assertEqual(self.login("owner@test").post("/sites/1/held/dismiss", data={"ids": [str(a)]}).status_code, 403)
         self.assertEqual(self.db_val("SELECT status FROM mail_review WHERE id=?", (a,)), "ממתין")
+
+    def test_advice_for_another_summary_on_the_same_date_offers_both(self):
+        self.held(reason="כבר יש סיכום אחר לאותו תאריך (ייתכן עדכון)", filename="תיאום 01.12.26.pdf")
+        html = self.page()
+        self.assertIn("פגישה נוספת באותו יום", html)
+        self.assertIn("קלוט והחלף טיוטה קיימת", html)
