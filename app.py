@@ -295,6 +295,73 @@ def task_label(value, site_id=None):
 
 
 app.jinja_env.filters["pubno"] = task_label
+
+
+def _merged_children():
+    """head task id -> the tasks merged into it (oldest first), read once per request."""
+    if has_request_context() and "merged_children" in g:
+        return g.merged_children
+    out = {}
+    for t in db().execute("SELECT * FROM tasks WHERE merged_into IS NOT NULL ORDER BY public_no, id"):
+        out.setdefault(t["merged_into"], []).append(t)
+    if has_request_context():
+        g.merged_children = out
+    return out
+
+
+def merged_branches(task_id, _seen=None):
+    """The tasks merged into this one, each with the tasks merged into it in turn (a branch and its
+    sub-branches). Their own status is history: the head task carries the status."""
+    seen = _seen if _seen is not None else {task_id}
+    nodes = []
+    for t in _merged_children().get(task_id, []):
+        if t["id"] in seen:
+            continue
+        seen.add(t["id"])
+        nodes.append({"task": t, "children": merged_branches(t["id"], seen)})
+    return nodes
+
+
+def merged_texts(task_id):
+    """The wording of every task merged into this one, at any depth, so a search for it finds the head."""
+    out = []
+
+    def walk(nodes):
+        for n in nodes:
+            out.extend([n["task"]["text"], n["task"]["topic"], n["task"]["public_no"], task_label(n["task"])])
+            if n["task"]["seq"] is not None:
+                out.append(f"#{n['task']['seq']}")
+            walk(n["children"])
+    walk(merged_branches(task_id))
+    return out
+
+
+def merged_tree(task_id):
+    """The merged tasks under their head: '↳ #47 · 08.07.25 · wording · assignee', nested."""
+    nodes = merged_branches(task_id)
+    if not nodes:
+        return Markup("")
+
+    def count(ns):
+        return sum(1 + count(n["children"]) for n in ns)
+
+    def render(ns):
+        html = Markup('<ul class="mtree-list">')
+        for n in ns:
+            t = n["task"]
+            line = escape(f"↳ {task_label(t)} · {t['text'] or ''}")
+            if t["assignee_text"]:
+                line += escape(f" · {t['assignee_text']}")
+            html += Markup("<li>") + line + (render(n["children"]) if n["children"] else Markup("")) + Markup("</li>")
+        return html + Markup("</ul>")
+
+    n = count(nodes)
+    title = "אוחדה אליה משימה קודמת" if n == 1 else f"אוחדו אליה {n} משימות קודמות"
+    return (Markup('<details class="mtree"><summary>') + escape(title) + Markup("</summary>")
+            + render(nodes) + Markup("</details>"))
+
+
+app.jinja_env.globals["merged_tree"] = merged_tree
 app.jinja_env.finalize = lambda v: "" if v is None else v  # an empty value is blank, never "None"
 app.jinja_env.filters["dtfmt"] = lambda d: d.strftime("%d.%m.%y") if d else ""
 
@@ -2891,7 +2958,8 @@ def site_open_closed(site_id):
     """Only how many tasks are open and closed: one count query, for pages that list every site."""
     open_names, closed_names = set(task_status_names("open")), set(task_status_names("closed"))
     out = {"open": 0, "closed": 0}
-    for status, n in db().execute("SELECT status, COUNT(*) FROM tasks WHERE site_id=? GROUP BY status", (site_id,)):
+    for status, n in db().execute("SELECT status, COUNT(*) FROM tasks WHERE site_id=? AND merged_into IS NULL GROUP BY status",
+                                  (site_id,)):
         if status in open_names:
             out["open"] += n
         elif status in closed_names:
@@ -2902,7 +2970,7 @@ def site_open_closed(site_id):
 def site_kpis(site_id):
     open_names = task_status_names("open")
     closed_names = task_status_names("closed")
-    tasks = db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
     today = dt.date.today()
     open_t = [t for t in tasks if t["status"] in open_names]
 
@@ -4737,6 +4805,8 @@ def site_search(site_id, embed=False):
         open_names = task_status_names("open")
         closed_names = task_status_names("closed")
         for t in db().execute("SELECT * FROM tasks WHERE site_id=? ORDER BY public_no", (site_id,)).fetchall():
+            if t["merged_into"]:
+                continue  # a merged task is a branch of its head task, not a result of its own
             # 'open' and 'done' follow the status kinds, as the dashboard counts them (site_open_closed)
             if view == "open" and t["status"] not in open_names:
                 continue
@@ -4759,6 +4829,7 @@ def site_search(site_id, embed=False):
             if contact_id and t["id"] not in linked:
                 continue
             parts = [t[k] for k in ("public_no", "topic", "text", "assignee_text", "status", "target_text")]
+            parts += merged_texts(t["id"])  # the wording of the tasks merged into it finds it too
             if t["seq"] is not None:
                 parts += [f"#{t['seq']}", str(t["seq"])]  # the running number finds its task
             for old_topic, old_text in history.get(t["id"], []):
@@ -4977,6 +5048,7 @@ def site_search(site_id, embed=False):
 {% if g.history|length > 1 %}<details style="margin-top:6px"><summary style="cursor:pointer;color:#5B2C91">עוד {{ g.history|length - 1 }} פרוטוקולים</summary>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
 {% for e in g.history[1:] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table></details>{% endif %}
+{{ merged_tree(g.id) }}
 <p class="acts"><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a>{% if can_manage %} · <a href="{{ url_for('task_edit', task_id=g.id, next=request.full_path) }}">עריכה</a>
  · <form method="post" action="{{ url_for('task_cancel', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button onclick="return confirm('למחוק את המשימה מהרשימה? אפשר לשחזר מהמסד.')" style="background:none;border:none;color:#B00020;cursor:pointer;padding:0;font:inherit">מחק</button></form>
 {% if g.parent and is_supervisor %} · <form method="post" action="{{ url_for('task_release', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#5B2C91;cursor:pointer;padding:0;font:inherit">שחרר מהמשימה הראשית</button></form>{% endif %}{% endif %}</p>
@@ -5005,7 +5077,7 @@ def site_search(site_id, embed=False):
 {% if kind == 'משימות' and (active or not q) %}
 <table id="rows-h"><tr>{% for h in task_heads %}<th><a href="{{ h['url'] }}">{{ h['label'] }} {{ h['arrow'] }}</a></th>{% endfor %}</tr>
 {% for t in task_rows.rows %}<tr><td>{{ hl(t['public_no']|pubno, terms) }}</td><td>{{ hl(t['topic'], terms) }}</td>
-<td>{{ hl(t['text'], terms) }}</td><td>{{ hl(t['assignee_text'], terms) }}</td>
+<td>{{ hl(t['text'], terms) }}{{ merged_tree(t['id']) }}</td><td>{{ hl(t['assignee_text'], terms) }}</td>
 <td>{{ hl(t['target_text'], terms) }}</td><td><span class="pill {{ sclass.get(t['status'], '') }}" role="button" tabindex="0" title="שינוי סטטוס" onclick="this.nextElementSibling.showModal()">{{ hl(t['status'], terms) }}</span><dialog style="text-align:right;min-width:260px">
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <p><b>{{ t['public_no']|pubno }}</b> {{ t['text'] }}</p>
@@ -7057,7 +7129,7 @@ WAITING_CARDS = [
 @app.route("/sites/<int:site_id>")
 def site_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    tasks = db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
     seen = task_appearances(site_id)  # protocols each task appeared in, first and last date
     today = dt.date.today().isoformat()
     sort = request.args.get("sort", "")
@@ -7279,7 +7351,7 @@ def site_view(site_id):
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in page_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="7" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 {% if can_manage or t['id'] in mine_ids %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in open_attachable %}<button type="button" class="more-btn" data-more="{{ t['id'] }}">צירוף קובץ…</button>{% endif %}</td>
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
 <input type="hidden" name="next" value="{{ request.full_path }}">
@@ -7490,6 +7562,11 @@ table.cards td,table.cards th,.dash td,.dash th{font-size:16px!important}
 table.cards td .pill,.dash td .pill{font-size:14px!important}
 table.cards td[data-label="משימה"] div{font-size:15px!important}
 .dash h3{font-size:21px!important}
+details.mtree{margin-top:6px;font-size:13px;color:#555}
+details.mtree>summary{cursor:pointer;color:#5B2C91;min-height:24px}
+.mtree-list{list-style:none;margin:4px 0 0;padding:0 10px 0 0;border-right:3px solid #E0E0E0}
+.mtree-list .mtree-list{margin-right:12px}
+.mtree-list li{margin:3px 0}
 details.more{background:#fff;border:1px solid var(--line);border-radius:10px;margin:10px 0;padding:0 14px}
 details.more>summary{cursor:pointer;font-weight:700;font-size:17px;padding:12px 0;min-height:24px}
 details.upd>summary{cursor:pointer;color:#1A56B8;font-weight:600;margin-top:6px;min-height:24px}
