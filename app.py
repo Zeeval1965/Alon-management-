@@ -6123,51 +6123,253 @@ def _pic_mark_maker(sid):
     return pic_mark
 
 
-PICK_SEARCH_SCRIPT = """<script>
+PICK_SEARCH_SCRIPT = r"""<style>
+.pk-native{position:absolute!important;opacity:0!important;width:1px!important;height:1px!important;min-height:0!important;padding:0!important;border:0!important;pointer-events:none!important;overflow:hidden}
+.pk-btn{display:inline-flex;align-items:center;gap:8px;box-sizing:border-box;min-height:40px;max-width:100%;min-width:120px;padding:6px 12px;border:1px solid var(--gray-line,#D5DAE1);border-radius:8px;background:#fff;color:var(--ink,#1F2328);font:inherit;font-size:16px;line-height:1.3;text-align:start;cursor:pointer;vertical-align:middle;user-select:none;-webkit-tap-highlight-color:transparent}
+.pk-btn:hover{border-color:#9AA3AF}.pk-btn:focus-visible{outline:2px solid #1A56B8;outline-offset:1px}
+.pk-btn .pk-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-btn .pk-txt small{color:var(--gray,#5B6470);font-size:13px;font-weight:400}
+.pk-btn::after{content:"";flex:0 0 auto;width:8px;height:8px;margin-top:-4px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);opacity:.55}
+.pk-btn.pk-empty .pk-txt{color:var(--gray,#5B6470)}
+.pk-btn.pk-bad{border-color:#C62828;box-shadow:0 0 0 2px #FDECEA}
+.pk-btn[aria-disabled=true]{opacity:.5;cursor:default}
+.pk-btn.qsel{min-height:36px;border-radius:999px;font-size:15px;font-weight:700;min-width:0}
+header.top form.switch .pk-btn{border:0;background:transparent;padding:2px 0;min-height:0;font-weight:700;max-width:300px}
+dialog.pk-sheet{padding:0;border:0;border-radius:14px;width:min(520px,calc(100vw - 24px));max-width:none;max-height:min(80vh,640px);box-shadow:0 12px 40px rgba(0,0,0,.25);color:var(--ink,#1F2328);overflow:hidden}
+dialog.pk-sheet[open]{display:flex;flex-direction:column}
+dialog.pk-sheet::backdrop{background:rgba(17,24,39,.45)}
+.pk-head{display:flex;align-items:center;gap:8px;padding:12px 16px 8px}
+.pk-head b{flex:1;font-size:17px}
+.pk-sheet button.pk-x{flex:0 0 auto;width:40px;height:40px;min-height:40px;padding:0;border:0;border-radius:50%;background:var(--gray-light,#F3F4F6);color:var(--ink,#1F2328);font-size:18px;line-height:1}
+.pk-sheet input.pk-q{display:block;box-sizing:border-box;width:calc(100% - 32px);max-width:none;margin:0 16px 8px;min-height:44px;padding:8px 12px;border:1px solid var(--gray-line,#D5DAE1);border-radius:10px;font-size:16px}
+.pk-list{flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;border-top:1px solid var(--line,#E3E6EB);padding-bottom:env(safe-area-inset-bottom)}
+.pk-sheet button.pk-opt{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;margin:0;padding:8px 16px;border:0;border-bottom:1px solid var(--line,#E3E6EB);border-radius:0;background:#fff;color:var(--ink,#1F2328);font:inherit;font-size:16px;text-align:start;cursor:pointer}
+.pk-sheet button.pk-opt:hover,.pk-sheet button.pk-opt:focus-visible{background:var(--gray-light,#F3F4F6);outline:none}
+.pk-sheet button.pk-opt[aria-selected=true]{background:#EEF4FF}
+.pk-sheet button.pk-opt[disabled]{color:#9AA3AF;cursor:default}
+.pk-opt .pk-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.pk-opt .pk-main b{font-weight:600;overflow-wrap:anywhere}
+.pk-opt .pk-main small{color:var(--gray,#5B6470);font-size:14px;overflow-wrap:anywhere}
+.pk-opt .pk-check{flex:0 0 auto;width:22px;color:#1A56B8;font-weight:700;font-size:18px;text-align:center}
+.pk-sheet [hidden]{display:none!important}
+.pk-grp{position:sticky;top:0;z-index:1;padding:6px 16px;background:var(--gray-light,#F3F4F6);color:var(--gray,#5B6470);font-size:13px;font-weight:700;border-bottom:1px solid var(--line,#E3E6EB)}
+.pk-none{padding:18px 16px;color:var(--gray,#5B6470)}
+@media (max-width:640px){
+  dialog.pk-sheet{width:100vw;max-width:100vw;max-height:85vh;max-height:85dvh;margin:auto 0 0;border-radius:16px 16px 0 0}
+  .pk-head::before{content:"";position:absolute;top:6px;left:50%;width:40px;height:4px;margin-left:-20px;border-radius:2px;background:#D5DAE1}
+  .pk-head{position:relative;padding-top:16px}
+  .pk-btn{min-height:44px}
+}
+</style>
+<script>
 (function(){
+  // Every drop-down on every page opens a large, searchable list instead of the phone's native wheel.
+  // The original select element stays in the form (hidden), so submitting, onchange handlers and "required" all keep working.
   if (window.__pickSearch) return;
   window.__pickSearch = true;
-  function enhance(sel){
-    if (sel.getAttribute('data-picker')) return;
-    sel.setAttribute('data-picker', '1');
-    var items = Array.prototype.map.call(sel.options, function(o){ return {value: o.value, text: o.text}; });
-    var box = document.createElement('input');
-    box.type = 'search';
-    box.placeholder = 'חיפוש לפי שם, ארגון או תפקיד';
-    box.setAttribute('aria-label', 'חיפוש אחראי');
-    box.autocomplete = 'off';
-    box.style.cssText = 'width:200px;margin-inline-end:4px;vertical-align:middle';
-    sel.parentNode.insertBefore(box, sel);
-    function show(q){
-      var words = q.trim().toLowerCase().split(/\\s+/).filter(Boolean);
-      var prev = sel.value;
-      var matches = items.filter(function(it){
-        if (it.value === '') return false;
-        var t = it.text.toLowerCase();
-        return words.every(function(w){ return t.indexOf(w) !== -1; });
-      });
-      var list = words.length ? matches : items;
-      sel.innerHTML = '';
-      list.forEach(function(it){
-        var o = document.createElement('option'); o.value = it.value; o.text = it.text; sel.appendChild(o);
-      });
-      if (words.length && !matches.length) {
-        var none = document.createElement('option'); none.value = ''; none.text = 'אין התאמה'; none.disabled = true;
-        sel.appendChild(none);
-      }
-      var kept = Array.prototype.some.call(sel.options, function(o){ return o.value === prev && !o.disabled; });
-      if (kept) sel.value = prev;
-      else if (words.length && matches.length) sel.value = matches[0].value;
-      else sel.selectedIndex = 0;
-    }
-    box.addEventListener('input', function(){ show(box.value); });
-    box.addEventListener('keydown', function(e){
-      if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); sel.focus(); }
-    });
+  if (typeof HTMLDialogElement === 'undefined') return;  // very old browser: keep the native control
+  var SEP = ' · ';
+  var proto = HTMLSelectElement.prototype;
+  // Scripts that set select.value directly also update the visible field.
+  ['value', 'selectedIndex'].forEach(function(p){
+    var d = Object.getOwnPropertyDescriptor(proto, p);
+    if (!d || !d.set) return;
+    Object.defineProperty(proto, p, {configurable: true, enumerable: d.enumerable, get: d.get,
+      set: function(v){ d.set.call(this, v); if (this._pkRefresh) this._pkRefresh(); }});
+  });
+  function norm(s){ return (s || '').toLowerCase().replace(/["'`׳״֑-ׇ]/g, '').replace(/\s+/g, ' ').trim(); }
+  function parts(text){
+    var p = (text || '').split(SEP);
+    return {main: p[0], sub: p.slice(1).join(SEP)};
   }
-  function run(){ Array.prototype.forEach.call(document.querySelectorAll('select[data-search]'), enhance); }
-  run();
-  new MutationObserver(run).observe(document.body, {childList: true, subtree: true});
+  function titleOf(sel){
+    var t = sel.getAttribute('aria-label');
+    if (t) return t;
+    var lab = sel.closest('label') || (sel.id && document.querySelector('label[for="' + sel.id + '"]'));
+    if (lab) {
+      var c = lab.cloneNode(true);
+      Array.prototype.forEach.call(c.querySelectorAll('select,.pk-btn,option'), function(e){ e.remove(); });
+      t = c.textContent.replace(/[:：]\s*$/, '').trim();
+      if (t) return t;
+    }
+    var n = sel.previousSibling;
+    while (n && n.nodeType === 3 && !n.textContent.trim()) n = n.previousSibling;
+    if (n && n.classList && n.classList.contains('pk-btn')) { n = n.previousSibling; while (n && n.nodeType === 3 && !n.textContent.trim()) n = n.previousSibling; }
+    if (n && n.nodeType === 3) { t = n.textContent.trim().split(/\n/).pop().replace(/[:：]\s*$/, '').trim(); if (t && t.length < 40) return t; }
+    var ph = sel.options[0];
+    if (ph && ph.value === '' && ph.text.trim()) return ph.text.replace(/[.…]+$/, '').trim();
+    return 'בחירה';
+  }
+  // A first option with no value is a prompt ("בחר", "בחירה מאנשי האתר…") when the field is required or the option is disabled.
+  function isPrompt(sel, o){ return o.index === 0 && o.value === '' && (sel.required || o.disabled); }
+
+  function enhance(sel){
+    if (sel._pk || sel.multiple || sel.size > 1 || sel.hasAttribute('data-native') || !sel.parentNode) return;
+    sel._pk = true;
+    var btn = document.createElement('span');
+    btn.className = 'pk-btn';
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.tabIndex = 0;
+    var txt = document.createElement('span'); txt.className = 'pk-txt'; btn.appendChild(txt);
+    sel.parentNode.insertBefore(btn, sel);
+    if (sel.style.width) btn.style.width = sel.style.width;
+    if (sel.style.minWidth) btn.style.minWidth = sel.style.minWidth;
+    sel.classList.add('pk-native');
+    sel.tabIndex = -1;
+    sel.setAttribute('aria-hidden', 'true');
+
+    function refresh(){
+      var cls = Array.prototype.filter.call(sel.classList, function(c){ return c !== 'pk-native'; });
+      var o = sel.options[sel.selectedIndex];
+      var empty = !o || (o.value === '' && isPrompt(sel, o));
+      btn.className = 'pk-btn' + (cls.length ? ' ' + cls.join(' ') : '') + (empty ? ' pk-empty' : '') + (btn._bad && empty ? ' pk-bad' : '');
+      if (!empty) btn._bad = false;
+      var label = o ? o.text : 'בחירה…';
+      var p = parts(label);
+      txt.textContent = p.main;
+      if (p.sub) { var s = document.createElement('small'); s.textContent = SEP + p.sub; txt.appendChild(s); }
+      btn.title = label;
+      btn.setAttribute('aria-label', titleOf(sel) + ': ' + label);
+      btn.setAttribute('aria-disabled', sel.disabled ? 'true' : 'false');
+      btn.tabIndex = sel.disabled ? -1 : 0;
+    }
+    sel._pkRefresh = refresh;
+    sel.addEventListener('change', refresh);
+    sel.addEventListener('invalid', function(){ btn._bad = true; refresh(); });
+    sel.addEventListener('focus', function(){ btn.focus(); });
+    if (sel.form) sel.form.addEventListener('reset', function(){ setTimeout(refresh, 0); });
+    new MutationObserver(refresh).observe(sel, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'class', 'required']});
+    btn.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); open(sel, btn); });
+    btn.addEventListener('keydown', function(e){
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); open(sel, btn); }
+    });
+    refresh();
+  }
+
+  function open(sel, btn){
+    if (sel.disabled) return;
+    var dlg = document.createElement('dialog');
+    dlg.className = 'pk-sheet';
+    dlg.setAttribute('dir', 'rtl');
+    var title = titleOf(sel);
+    dlg.setAttribute('aria-label', title);
+    var head = document.createElement('div'); head.className = 'pk-head';
+    var h = document.createElement('b'); h.textContent = title; head.appendChild(h);
+    var x = document.createElement('button'); x.type = 'button'; x.className = 'pk-x'; x.setAttribute('aria-label', 'סגירה'); x.textContent = '✕';
+    head.appendChild(x); dlg.appendChild(head);
+
+    var opts = Array.prototype.filter.call(sel.options, function(o){ return !isPrompt(sel, o) && !o.hidden; });
+    var q = null;
+    if (opts.length > 7 || sel.hasAttribute('data-search')) {
+      q = document.createElement('input');
+      q.type = 'search'; q.className = 'pk-q'; q.autocomplete = 'off';
+      q.placeholder = 'חיפוש לפי שם, חברה או תפקיד';
+      q.setAttribute('aria-label', 'חיפוש');
+      dlg.appendChild(q);
+    }
+    var list = document.createElement('div'); list.className = 'pk-list'; list.setAttribute('role', 'listbox'); list.tabIndex = -1;
+    dlg.appendChild(list);
+
+    var rows = [], lastGrp = null, current = null;
+    opts.forEach(function(o){
+      var g = o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode : null;
+      if (g && g !== lastGrp) {
+        var gh = document.createElement('div'); gh.className = 'pk-grp'; gh.textContent = g.label; list.appendChild(gh);
+        rows.push({head: gh, grp: g});
+      }
+      lastGrp = g;
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'pk-opt'; b.setAttribute('role', 'option');
+      var p = parts(o.text);
+      var m = document.createElement('span'); m.className = 'pk-main';
+      var mb = document.createElement('b'); mb.textContent = p.main; m.appendChild(mb);
+      if (p.sub) { var ms = document.createElement('small'); ms.textContent = p.sub; m.appendChild(ms); }
+      var ck = document.createElement('span'); ck.className = 'pk-check'; ck.setAttribute('aria-hidden', 'true');
+      var on = o.index === sel.selectedIndex;
+      ck.textContent = on ? '✓' : '';
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.appendChild(m); b.appendChild(ck);
+      if (o.disabled) b.disabled = true;
+      b.addEventListener('click', function(){ choose(o); });
+      list.appendChild(b);
+      var r = {btn: b, opt: o, grp: g, key: norm(o.text + ' ' + (g ? g.label : ''))};
+      rows.push(r);
+      if (on) current = b;
+    });
+    var none = document.createElement('div'); none.className = 'pk-none'; none.textContent = 'אין התאמה'; none.hidden = true;
+    list.appendChild(none);
+
+    function visible(){ return rows.filter(function(r){ return r.btn && !r.btn.hidden && !r.btn.disabled; }); }
+    function filter(){
+      var words = norm(q.value).split(' ').filter(Boolean);
+      var shownGrp = new Set();
+      rows.forEach(function(r){
+        if (!r.btn) return;
+        var ok = words.every(function(w){ return r.key.indexOf(w) !== -1; });
+        r.btn.hidden = !ok;
+        if (ok && r.grp) shownGrp.add(r.grp);
+      });
+      rows.forEach(function(r){ if (r.head) r.head.hidden = !shownGrp.has(r.grp); });
+      none.hidden = rows.some(function(r){ return r.btn && !r.btn.hidden; });
+      list.scrollTop = 0;
+    }
+    function choose(o){
+      var changed = sel.value !== o.value || sel.selectedIndex !== o.index;
+      dlg.close();
+      if (!changed) return;
+      sel.selectedIndex = o.index;
+      btn._bad = false; sel._pkRefresh();
+      sel.dispatchEvent(new Event('input', {bubbles: true}));
+      sel.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    if (q) {
+      q.addEventListener('input', filter);
+      q.addEventListener('keydown', function(e){
+        var v = visible();
+        if (e.key === 'Enter') { e.preventDefault(); if (v.length) choose(v[0].opt); }
+        else if (e.key === 'ArrowDown' && v.length) { e.preventDefault(); v[0].btn.focus(); }
+      });
+    }
+    list.addEventListener('keydown', function(e){
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      var v = visible().map(function(r){ return r.btn; });
+      var i = v.indexOf(document.activeElement);
+      e.preventDefault();
+      if (e.key === 'ArrowDown') { if (i < v.length - 1) v[i + 1].focus(); }
+      else if (i > 0) v[i - 1].focus(); else if (q) q.focus();
+    });
+    x.addEventListener('click', function(){ dlg.close(); });
+    // a tap on the dimmed area outside the sheet closes it
+    dlg.addEventListener('click', function(e){
+      if (e.target !== dlg) return;
+      var r = dlg.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close();
+    });
+    dlg.addEventListener('close', function(){
+      dlg.remove();
+      if (document.contains(btn)) btn.focus({preventScroll: true});
+    });
+    // inside an open <dialog> the sheet must sit in that dialog to stay clickable in every browser
+    var host = btn.closest('dialog[open]') || document.body;
+    host.appendChild(dlg);
+    dlg.showModal();
+    var fine = window.matchMedia && window.matchMedia('(pointer:fine)').matches;
+    if (current) { current.scrollIntoView({block: 'center'}); current.focus({preventScroll: true}); }
+    else if (q && fine) q.focus();
+    else list.focus({preventScroll: true});
+  }
+
+  function run(root){
+    var r = root && root.querySelectorAll ? root : document;
+    if (r.tagName === 'SELECT') { enhance(r); return; }
+    Array.prototype.forEach.call(r.querySelectorAll('select'), enhance);
+  }
+  run(document);
+  new MutationObserver(function(muts){
+    muts.forEach(function(m){
+      Array.prototype.forEach.call(m.addedNodes, function(n){ if (n.nodeType === 1 && !(n.classList && n.classList.contains('pk-sheet'))) run(n); });
+    });
+  }).observe(document.body, {childList: true, subtree: true});
 })();
 </script>"""
 
