@@ -59,7 +59,7 @@ class PageTests(AppTestCase):
         self.assertEqual((row[0], row[1]), ("", "נגרות שימור"))
         html = c.get("/sites/1").get_data(as_text=True)
         cards = html[html.index('id="topic-h"'):html.index('id="open-h"')]
-        self.assertIn('<span class="tname">נגרות שימור</span><b>2</b>', cards)  # both now count under it
+        self.assertIn('<span class="tname">נגרות שימור</span><small>2 פתוחות', cards)  # both now count under it
 
     def test_pair_and_new_task(self):
         c = self.login("sup@test")

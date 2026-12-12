@@ -215,9 +215,9 @@ class TopicCardTests(AppTestCase):
     def test_cards_count_mentions_and_open_tasks(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
         cards = html[html.index('id="topic-h"'):html.index('id="open-h"')]
-        self.assertIn('<span class="tname">היתר שינויים</span><b>3</b><small>אזכורים · 1 פתוחות</small>', cards)
-        self.assertIn('<span class="tname">מפרטים</span><b>1</b>', cards)
-        self.assertLess(cards.index("היתר שינויים"), cards.index("מפרטים"))  # most mentioned first
+        self.assertIn('<span class="tname">היתר שינויים</span><small>1 פתוחות · 3 אזכורים</small>', cards)
+        self.assertIn('<span class="tname">מפרטים</span><small>1 פתוחות · 1 אזכורים</small>', cards)
+        self.assertLess(cards.index("היתר שינויים"), cards.index("מפרטים"))  # same trouble: most mentioned first
 
     def test_a_card_filters_the_open_list(self):
         html = self.login("sup@test").get("/sites/1?topic=מפרטים").get_data(as_text=True)

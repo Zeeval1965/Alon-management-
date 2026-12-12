@@ -6418,6 +6418,16 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .topics{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin:0 0 14px}
 .topics a{display:flex;flex-direction:column;gap:2px;padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
 .topics a:hover{border-color:#9AA3AF}.topics a.on{border:2px solid var(--ink)}
+.wcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin:0 0 8px}
+.wcard{display:flex;flex-direction:column;gap:8px;padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none}
+.wcard:hover{border-color:#9AA3AF}.wcard.on{border:2px solid var(--ink)}
+.whead{display:flex;align-items:baseline;gap:8px}.whead .tname{font-weight:700;font-size:17px}.whead small{margin-inline-start:auto;color:var(--gray)}
+.wbar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:#E8ECF1}
+.b-late{background:#B71C1C}.b-unt{background:#E08A1E}.b-rest{background:#9AA8BA}
+.wlegend span{display:inline-block;width:10px;height:10px;border-radius:2px;margin-inline-start:8px}
+.wchips{display:flex;flex-wrap:wrap;gap:6px}.wchip{border-radius:999px;padding:3px 10px;font-size:13px;font-weight:600;background:#EEF1F5;color:#36404D}
+.wchip.hot{background:#FDECEC;color:#9B1C1C}.wchip.warm{background:#FFF1DC;color:#8A4B00}.wchip.cool{background:#E3F0FF;color:#1B4F8C}
+.wworst{color:var(--gray);font-size:13px}
 .topics .tname{font-weight:700;font-size:16px;overflow-wrap:anywhere}.topics b{font-size:26px;line-height:1.1;color:#2F3B4C}.topics small{color:var(--gray);font-size:13px}
 .topicon{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .pager{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:12px 0;color:var(--gray);font-size:14px}
@@ -7715,6 +7725,58 @@ def pager(p):
 
 
 app.jinja_env.globals["pager"] = pager
+def topic_watch(site_id, tasks, open_t, topic_of, sched, late_ids, untreated_ids, returned_ids, topic_cards):
+    """The supervisor's topic cards, worst first: per topic, open tasks; late ones with their average days late and
+    the latest task; untreated; for information; back for handling; average days to close. Topics with nothing open
+    or for information are returned apart (quiet), with their mention counts as before."""
+    by_topic = {}
+    for t in tasks:
+        by_topic.setdefault(topic_of[t["id"]], []).append(t)
+    open_ids = {t["id"] for t in open_t}
+    cards, quiet = [], []
+    for c in topic_cards:
+        rows = by_topic.get(c["name"], [])
+        opened = [t for t in rows if t["id"] in open_ids]
+        late = [t for t in opened if t["id"] in late_ids]
+        unt = [t for t in opened if t["id"] in untreated_ids and t["id"] not in late_ids]
+        back = sum(1 for t in opened if t["id"] in returned_ids)
+        info = sum(1 for t in rows if t["status"] == "לידיעה")
+        if not opened and not info:
+            quiet.append(c)
+            continue
+        days = [-sched[t["id"]]["days"] for t in late if sched.get(t["id"], {}).get("days") is not None and sched[t["id"]]["days"] < 0]
+        closed_days = []
+        for t in rows:
+            if t["status"] in CLOSED_STATUSES and t["closed_at"] and t["created_at"]:
+                try:
+                    closed_days.append((dt.date.fromisoformat(t["closed_at"][:10]) - dt.date.fromisoformat(t["created_at"][:10])).days)
+                except ValueError:
+                    pass
+        worst = ""
+        if days:
+            wt = max(late, key=lambda t: -(sched[t["id"]]["days"] or 0))
+            moves = sched[wt["id"]]["moves"]
+            worst = f"{(wt['text'] or '')[:50]}, {-sched[wt['id']]['days']} ימים" + (f", נדחתה {moves} פעמים" if moves >= 2 else "")
+        chips = []
+        if late:
+            chips.append({"tone": "hot", "text": f"{len(late)} באיחור" + (f" · ממוצע {round(sum(days) / len(days))} ימים" if days else "")})
+        if unt:
+            chips.append({"tone": "warm", "text": f"{len(unt)} לא טופלו"})
+        if back:
+            chips.append({"tone": "cool", "text": f"{back} חוזרים לטיפול"})
+        if info:
+            chips.append({"tone": "", "text": f"{info} לידיעה"})
+        n = max(len(opened), 1)
+        cards.append({**c, "open": len(opened), "chips": chips, "worst": worst,
+                      "close_avg": round(sum(closed_days) / len(closed_days)) if len(closed_days) >= 3 else None,
+                      "w_late": round(100 * len(late) / n), "w_unt": round(100 * len(unt) / n),
+                      "w_rest": round(100 * max(len(opened) - len(late) - len(unt), 0) / n),
+                      "_key": (-len(late), -len(unt), -back, -len(opened), -info, -c["mentions"], c["name"])})
+    cards.sort(key=lambda c: c["_key"])
+    return cards, quiet
+
+
+WATCH_CARDS_SHOWN = 5  # the worst topics shown at once; the rest under "המשך"
 TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
 def raised_cards(site_id, untreated, returned_ids, open_t, n):
@@ -7910,6 +7972,8 @@ def site_view(site_id):
     topic_cards = [{"name": n, "mentions": c, "open": topic_open.get(n, 0), "on": n == topic,
                     "url": url_for("site_view", site_id=site_id, f=f, topic=n, sort=sort or None) + "#open-h"}
                    for n, c in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))]
+    watch_cards, quiet_cards = topic_watch(site_id, tasks, open_t, topic_of, sched, late_ids, set(untreated),
+                                           returned_ids, topic_cards)
     keep = dict((k, ids) for k, _, ids in filters)[f]
     shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)]
     # Tenant changes are never merged; inside the topic they are split by building and apartment.
@@ -7971,10 +8035,17 @@ def site_view(site_id):
 {% for d in published_notice %}<p class="protnote" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 14px;margin:0 0 8px">לידיעה: פרוטוקול {{ d }} פורסם באתר {{ s['name'] }}.</p>{% endfor %}
 {% set site_top %}<div class="sitetop"><div class="sitemain">
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
-{% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים <span class="note">לפי אזכורים בפרוטוקולים</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
+{% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים למעקב <span class="note">מהבעייתי ביותר</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
 {% macro tcard(c) %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}><span class="tname">{{ c.name }}</span><b>{{ c.mentions }}</b><small>אזכורים · {{ c.open }} פתוחות</small></a>{% endmacro %}
-<div class="topics">{% for c in topic_cards[:topic_more] %}{{ tcard(c) }}{% endfor %}</div>
-{% if topic_cards|length > topic_more %}<details class="more"><summary>כל הנושאים ({{ topic_cards|length }})</summary><div class="topics">{% for c in topic_cards[topic_more:] %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
+{% macro wcard(c) %}<a class="wcard{% if c.on %} on{% endif %}" href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}><span class="whead"><span class="tname">{{ c.name }}</span><small>{{ c.open }} פתוחות · {{ c.mentions }} אזכורים</small></span>
+<span class="wbar" aria-hidden="true"><span class="b-late" style="width:{{ c.w_late }}%"></span><span class="b-unt" style="width:{{ c.w_unt }}%"></span><span class="b-rest" style="width:{{ c.w_rest }}%"></span></span>
+<span class="wchips">{% for ch in c.chips %}<span class="wchip {{ ch.tone }}">{{ ch.text }}</span>{% endfor %}</span>
+{% if c.worst %}<small class="wworst">המאחרת ביותר: {{ c.worst }}</small>{% endif %}{% if c.close_avg %}<small class="wworst">זמן סגירה ממוצע: {{ c.close_avg }} ימים</small>{% endif %}</a>{% endmacro %}
+{% if watch_cards %}<div class="wcards">{% for c in watch_cards[:watch_more] %}{{ wcard(c) }}{% endfor %}</div>
+{% if watch_cards|length > watch_more %}<details class="more"><summary>המשך: עוד {{ watch_cards|length - watch_more }} נושאים עם פתוחות</summary><div class="wcards">{% for c in watch_cards[watch_more:] %}{{ wcard(c) }}{% endfor %}</div></details>{% endif %}
+<p class="note wlegend"><span class="b-late"></span> באיחור <span class="b-unt"></span> לא טופלו <span class="b-rest"></span> שאר הפתוחות</p>
+{% else %}<p class="note">אין נושאים עם משימות פתוחות.</p>{% endif %}
+{% if quiet_cards %}<details class="more"><summary>נושאים בלי פתוחות ({{ quiet_cards|length }})</summary><div class="topics">{% for c in quiet_cards %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
 </section>{% endif %}
 </div>
 <aside class="sitestats" aria-labelledby="wait-h">
@@ -8288,7 +8359,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
-        topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
+        topic_cards=topic_cards, watch_cards=watch_cards, quiet_cards=quiet_cards, watch_more=WATCH_CARDS_SHOWN, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         page_url=lambda n: url_for("site_view", site_id=site_id, f=f, topic=topic or None, sort=sort or None, page=n))
 
