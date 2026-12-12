@@ -7725,8 +7725,10 @@ def site_view(site_id):
             c["on"] = (c["label"] == unit) or (unit == "-" and c["label"] == "בלי דירה")
         if unit:
             shown_t = [t for t in shown_t if tenant_unit(t["text"]) == ("" if unit == "-" else unit)]
+    # the counts are of the topic being looked at, so a chip never promises tasks the list will not show
+    in_topic = [t for t in open_t if not topic or topic_of[t["id"]] == topic]
     filter_links = [{"key": k, "label": lbl, "on": k == f,
-                     "n": len(open_t) if ids is None else sum(1 for t in open_t if t["id"] in ids),
+                     "n": len(in_topic) if ids is None else sum(1 for t in in_topic if t["id"] in ids),
                      "url": url_for("site_view", site_id=site_id, f=k, topic=topic or None, sort=sort or None)} for k, lbl, ids in filters]
     per_page = SITE_PAGE_SIZE
     pages = max(1, -(-len(shown_t) // per_page))
@@ -7830,9 +7832,9 @@ def site_view(site_id):
 {% if unit_links %}<nav class="chips" aria-label="לפי בניין ודירה"><a href="{{ url_for('site_view', site_id=s['id'], f=f, topic=topic, sort=sort or None) }}#open-h"{% if not unit %} class="on"{% endif %}>כל הדירות</a>{% for c in unit_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
 <div class="legend"><span><span class="led" style="background:#C62828"></span>באיחור או מיידי</span><span><span class="led" style="background:#F9A825"></span>יעד קרוב</span></div>
-{% if can_manage %}<form id="subitems-form" method="post" action="{{ url_for('task_subitems_link', site_id=s['id']) }}" style="margin:8px 0">
+{% if can_manage %}<form id="subitems-form" method="post" action="{{ url_for('task_subitems_link', site_id=s['id']) }}" hidden class="subtool">
 <input type="hidden" name="next" value="{{ request.full_path }}">
-סמן משימות בעמודה # ובחר משימה ראשית: <select name="main">{% for h in open_t %}<option value="{{ h['id'] }}">{{ h['public_no']|pubno }} · {{ (h['text'] or '')[:40] }}</option>{% endfor %}</select>
+<b>איחוד תחת משימה ראשית:</b> בחרו מבין המסומנות את המשימה הראשית, והשאר יהפכו לתת-משימות שלה. <select name="main" aria-label="המשימה הראשית">{% for h in page_t %}<option value="{{ h['id'] }}">{{ h['public_no']|pubno }} · {{ (h['text'] or '')[:40] }}</option>{% endfor %}</select>
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th style="min-width:230px">לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in page_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
@@ -7841,7 +7843,9 @@ def site_view(site_id):
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
 <input type="hidden" name="next" value="{{ request.full_path }}">
 <input type="checkbox" {% if t['print_flag'] %}checked{% endif %} onchange="this.form.submit()" title="סמן להדפסה" aria-label="סימון להדפסה"></form></td></tr>{% endfor %}</table>
-{% else %}<p class="note">אין משימות פתוחות בסינון הזה.</p>{% endif %}
+{% else %}<div class="empty-state">{% if topic and not topic_open_n %}<p><b>אין משימות פתוחות בנושא {{ topic }}.</b> כל המשימות בנושא סגורות או לידיעה.</p><p><a href="{{ clear_topic }}">הצגת כל הנושאים</a></p>
+{% elif f != 'all' %}<p><b>אין משימות "{{ f_label }}"{% if topic %} בנושא {{ topic }}{% endif %}.</b>{% if topic %} בנושא יש {{ topic_open_n }} משימות פתוחות.{% endif %}</p><p><a href="{{ all_url }}">הצגת כל הפתוחות{% if topic %} בנושא{% endif %}</a></p>
+{% else %}<p><b>אין משימות פתוחות{% if topic %} בנושא {{ topic }}{% endif %}.</b></p>{% endif %}</div>{% endif %}
 {% if pages > 1 %}<nav class="pager" aria-label="עמודים">{% if page_no > 1 %}<a href="{{ page_url(page_no - 1) }}">הקודם</a>{% endif %}<span>עמוד {{ page_no }} מתוך {{ pages }}</span>{% if page_no < pages %}<a href="{{ page_url(page_no + 1) }}">הבא</a>{% endif %}</nav>{% endif %}
 </section>
 {% if worker_first %}<details class="more site-about"><summary>על האתר: נושאים, נתונים כלליים ותמונה</summary>{{ site_top }}</details>{% endif %}
@@ -7865,6 +7869,8 @@ def site_view(site_id):
 .seg .more-btn,.more-btn{border-style:dashed}
 .bulk-bar{position:sticky;bottom:0;z-index:50;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;background:#1F2937;color:#fff;padding:10px 14px;border-radius:10px;margin:10px 0}
 .bulk-bar .seg{margin:0}.bulk-bar[hidden]{display:none}
+.subtool{margin:8px 0;padding:10px;border:1px solid #DADDE3;border-radius:10px;background:#fff;display:flex;flex-wrap:wrap;gap:8px;align-items:center}.subtool[hidden]{display:none}
+.empty-state{background:#fff;border:1px dashed #C9CED6;border-radius:10px;padding:12px 14px;margin:8px 0}.empty-state p{margin:4px 0}
 .fast-dlg{max-width:460px;width:calc(100% - 24px);text-align:right}
 .fd-sec{display:flex;flex-direction:column;gap:6px;border-top:1px solid #E5E7EB;padding:10px 0;margin:0}
 .fd-sec label{display:flex;flex-direction:column;gap:4px;font-weight:600}.fd-lbl{font-weight:600}
@@ -7884,7 +7890,12 @@ def site_view(site_id):
   function rowOf(id){ return document.querySelector('tr[data-task="' + id + '"]'); }
   function picked(){ return Array.prototype.map.call(document.querySelectorAll('input.pick:checked'), function(c){ return c.value; })
       .filter(function(id){ var r = rowOf(id); return r && r.style.display !== 'none'; }); }
-  function syncBar(){ if (!bar) return; var n = picked().length; bar.hidden = !n; document.getElementById('bulk-n').textContent = n; }
+  function syncBar(){
+    var ids = picked(), sub = document.getElementById('subitems-form');
+    if (sub) { sub.hidden = ids.length < 2; var sel = sub.querySelector('select[name=main]'), first = null;
+      Array.prototype.forEach.call(sel.options, function(o){ var on = ids.indexOf(o.value) >= 0; o.hidden = !on; o.disabled = !on; if (on && !first) first = o; });
+      if (first && (sel.selectedOptions[0] || {}).disabled !== false) sel.value = first.value; }
+    if (!bar) return; bar.hidden = !ids.length; document.getElementById('bulk-n').textContent = ids.length; }
   document.addEventListener('change', function(e){ if (e.target.classList && e.target.classList.contains('pick')) syncBar(); });
   var clr = document.getElementById('bulk-clear');
   if (clr) clr.addEventListener('click', function(){ document.querySelectorAll('input.pick:checked').forEach(function(c){ c.checked = false; }); syncBar(); });
@@ -8076,7 +8087,8 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         open_attachments=task_attachments_map([t["id"] for t in open_t]),
         open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
-        waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
+        waiting=waiting, filter_links=filter_links, f=f, topic_open_n=len(in_topic),
+        f_label=next(lbl for k, lbl, _ in filters if k == f), all_url=url_for("site_view", site_id=site_id, f="all", topic=topic or None, sort=sort or None) + "#open-h", page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
