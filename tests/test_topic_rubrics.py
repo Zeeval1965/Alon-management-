@@ -17,8 +17,8 @@ class TopicRubricTests(AppTestCase):
             d.commit()
         c = self.login("sup@test")
         html = c.get("/sites/1").get_data(as_text=True)
-        self.assertEqual(html.count('colspan="7" style="background:#EEEEEE;font-weight:700">קבלן<'), 1)
-        self.assertEqual(html.count('colspan="7" style="background:#EEEEEE;font-weight:700">ביצוע<'), 1)
+        self.assertEqual(html.count('colspan="8" style="background:#EEEEEE;font-weight:700">קבלן<'), 1)
+        self.assertEqual(html.count('colspan="8" style="background:#EEEEEE;font-weight:700">ביצוע<'), 1)
         # tasks of the first rubric come before the second rubric's header
         self.assertLess(html.index("משימה ראשונה לקבלן"), html.index("משימה לביצוע אחת"))
         self.assertLess(html.index("משימה שנייה לקבלן"), html.index("משימה לביצוע אחת"))
