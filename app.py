@@ -753,7 +753,12 @@ EDIT_ROLES = ("מפקח",)
 # Profession names that are designers or consultants: their site role is יועצים (the profession stays on the card).
 PROFESSION_WORDS = ("אדריכל", "קונסטרוקט", "יועץ", "יועצת", "מהנדס", "מתכנן", "מתכננת", "הידרולוג", "מודד",
                     "מעצב", "עיצוב פנים", "אגרונום", "שמאי")  # trades (חשמלאי, קבלן איטום…) stay as written
-PM_WORDS = ("מנהל פרויקט", "מנהלת פרויקט", "ניהול פרויקט", "מנהל הפרויקט", "מנהלת הפרויקט", "מנהל האתר", "מנהלת האתר")
+PM_WORDS = ("מנהל פרויקט", "מנהלת פרויקט", "ניהול פרויקט", "מנהל הפרויקט", "מנהלת הפרויקט", "מנהל האתר", "מנהלת האתר",
+            'מנה"פ', "מנהפ", 'מנ"פ', "ניהול תכנון", "מנהל תכנון", "מנהלת תכנון")
+SUPERVISOR_WORDS = ("פיקוח", "מפקח", "מפקחת")  # proposed only: becoming a supervisor always needs the administrator's approval
+CONTRACTOR_WORDS = ("מהנדס ביצוע", "מהנדסת ביצוע", "שינוי דיירים", "שינויי דיירים", "שינויים לדיירים")
+# designers and coordinators who are not written as consultants
+DESIGN_WORDS = ("פיתוח", "נוף", "אדריכלות", "תיאום מערכות", "מתאם מערכות", "בים", "BIM")
 FOREMAN_WORDS = ("מנהל עבודה", "מנהלת עבודה", "מנהל העבודה", "מנהל עבודות")
 
 
@@ -767,6 +772,8 @@ def fixed_role(name):
         return ROLE_ALIASES[text], False
     if any(w in text for w in FOREMAN_WORDS):
         return FOREMAN, False
+    if any(w in text for w in CONTRACTOR_WORDS):  # the contractor's engineers and tenant-changes staff
+        return "קבלן", False
     if any(w in text for w in PM_WORDS):
         if "קבלן" in text or "ביצוע" in text:
             return PM_CON, False
@@ -775,6 +782,10 @@ def fixed_role(name):
         return PM_DEV, True
     if "קבלן" not in text and any(w in text for w in PROFESSION_WORDS):
         return "יועצים", False
+    if "קבלן" not in text and any(re.search(rf"(^|[\s\-–]){re.escape(w)}($|[\s\-–])", text) for w in DESIGN_WORDS):
+        return "יועצים", False
+    if any(text == w or text.startswith(w + " ") for w in SUPERVISOR_WORDS):
+        return "מפקח", False
     return None, False
 
 
@@ -786,8 +797,8 @@ def _site_role_of(value):
     normalised through ROLE_ALIASES. Returns None for empty text or recipient-type words."""
     text = ROLE_ALIASES.get(value or "", (value or "").strip())
     fixed, ambiguous = fixed_role(text)
-    if fixed and not ambiguous:  # a profession or a project manager whose side is written: its fixed role
-        text = fixed
+    if fixed and not ambiguous and fixed not in EDIT_ROLES:  # a profession or a project manager whose side is written
+        text = fixed  # (a supervisor is never made by an import: the role map proposes it for approval)
     return None if not text or text in NOT_A_ROLE else text
 
 
@@ -4818,9 +4829,15 @@ def role_map_plan():
             """SELECT m.id, m.site_id, m.contact_id, m.site_role, c.first_name, c.last_name, c.org, c.role
                FROM memberships m JOIN contacts c ON c.id = m.contact_id ORDER BY m.site_id, c.first_name, c.last_name""").fetchall():
         fixed, ambiguous = fixed_role(r["site_role"])
-        if not fixed:
+        from_card = False
+        if not fixed and r["site_role"] not in EDIT_ROLES:
+            # the role written on the person's contact card (the contacts list) when the site role says nothing more
+            card = ROLE_ALIASES.get((r["role"] or "").strip(), (r["role"] or "").strip())
+            fixed, ambiguous = fixed_role(card) if card not in ROLE_READ else (card, False)
+            from_card = bool(fixed)
+        if not fixed or fixed == r["site_role"]:
             continue
-        out.append({"id": r["id"], "site": names.get(r["site_id"], ""), "site_id": r["site_id"], "contact_id": r["contact_id"],
+        out.append({"id": r["id"], "from_card": from_card, "edit": fixed in EDIT_ROLES, "site": names.get(r["site_id"], ""), "site_id": r["site_id"], "contact_id": r["contact_id"],
                     "name": f"{r['first_name'] or ''} {r['last_name'] or ''}".strip(), "org": r["org"] or "",
                     "card_role": r["role"] or "", "current": r["site_role"], "to": fixed, "ambiguous": ambiguous,
                     "gets": sorted(SECTION_NAMES[k] for k in ROLE_READ.get(fixed, set())),
@@ -4862,13 +4879,13 @@ def role_map_view():
         return redirect(url_for("role_map_view"))
     return page("מיפוי תפקידים לתפקידים קבועים", """
 <p class="note">שמות תפקיד שנכתבו בחופשיות (אדריכל, יועץ חשמל, מנהל פרויקט…) מקבלים היום רק צפייה במשימות. כאן רואים, בכל האתרים,
-לאיזה תפקיד קבוע כל אחד יעבור ומה ישתנה לו. זו תצוגה מקדימה: לא נשמר דבר עד האישור, ורק השורות המסומנות. שם המקצוע נשמר בכרטיס האיש.</p>
+לאיזה תפקיד קבוע כל אחד יעבור ומה ישתנה לו. ההצעה נלקחת מהתפקיד באתר, ואם הוא לא אומר יותר, מהתפקיד שבכרטיס איש הקשר (רשימת אנשי הקשר). זו תצוגה מקדימה: לא נשמר דבר עד האישור, ורק השורות המסומנות. שם המקצוע נשמר בכרטיס האיש.</p>
 <p class="note"><b>מנהל פרויקט (יזם)</b> רואה כמו המפקח, רק באתרים שבהם יש לו את התפקיד (בשלב הזה רק המפקח עורך ומאשר). <b>מנהל פרויקט (קבלן)</b> ו<b>מנהל עבודה</b> רואים כמו הקבלן. כשלא כתוב מטעם מי, יש לבחור.</p>
 {% if plan %}<form method="post"><table class="cards"><tr><th>עדכון</th><th>אתר</th><th>שם</th><th>תפקיד היום</th><th>יעבור ל</th><th>רואה היום</th><th>יראה</th></tr>
-{% for r in plan %}<tr><td data-label="עדכון"><input type="checkbox" name="pick" value="{{ r.id }}" checked aria-label="עדכון {{ r.name }}"></td>
+{% for r in plan %}<tr><td data-label="עדכון"><input type="checkbox" name="pick" value="{{ r.id }}"{% if not r.edit %} checked{% endif %} aria-label="עדכון {{ r.name }}"></td>
 <td data-label="אתר">{{ r.site }}</td><td data-label="שם">{{ r.name }}{% if r.org %}<div class="note">{{ r.org }}</div>{% endif %}</td>
-<td data-label="תפקיד היום">{{ r.current }}</td>
-<td data-label="יעבור ל">{% if r.ambiguous %}<select name="to_{{ r.id }}" aria-label="מטעם מי"><option>{{ pm_dev }}</option><option>{{ pm_con }}</option></select><div class="note raised">לא כתוב מטעם מי: בחר</div>{% else %}<b>{{ r.to }}</b>{% endif %}</td>
+<td data-label="תפקיד היום">{{ r.current }}{% if r.from_card %}<div class="note">בכרטיס: {{ r.card_role }}</div>{% endif %}</td>
+<td data-label="יעבור ל">{% if r.ambiguous %}<select name="to_{{ r.id }}" aria-label="מטעם מי"><option>{{ pm_dev }}</option><option>{{ pm_con }}</option></select><div class="note raised">לא כתוב מטעם מי: בחר</div>{% else %}<b>{{ r.to }}</b>{% endif %}{% if r.edit %}<div class="note raised">נותן הרשאת עריכה: לא מסומן מראש</div>{% endif %}</td>
 <td data-label="רואה היום">{{ r.had|join(', ') }}</td><td data-label="יראה">{{ r.gets|join(', ') }}</td></tr>{% endfor %}</table>
 <p><button class="primary">אישור ועדכון השורות המסומנות</button></p></form>
 {% else %}<p>כל התפקידים כבר קבועים. אין מה למפות.</p>{% endif %}
