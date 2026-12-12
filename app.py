@@ -6502,7 +6502,7 @@ def page(title, body, **ctx):
         embed_body = style + '<div dir="rtl" style="padding:4px 6px;background:#fff">' + body + "</div>" + PICK_SEARCH_SCRIPT
         return render_template_string(embed_body, pic_mark=_pic_mark_maker((request.view_args or {}).get("site_id")), **ctx)
     site = ctx.get("s")
-    brand = site["name"] if site is not None and "name" in site.keys() else "קבוצת הכרם"
+    brand = site["name"] if site is not None and "name" in site.keys() else "ניהול פרויקטים"
     crumbs = []
     sid = (request.view_args or {}).get("site_id") if has_request_context() else None
     if sid is not None:
@@ -6969,7 +6969,7 @@ STATUS_CLASS = {
     "לבדיקה חוזרת": "s-recheck", "ממתינה לבדיקה": "s-review", "מעוכבת": "s-hold",
     "לידיעה": "s-info", "בוצע": "s-done", "בוטלה": "s-cancel",
 }
-SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg", "קבוצת הכרם": "site-hilel14.jpg"}  # rendering shown in the site header
+SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg"}  # rendering shown in the site header
 
 
 def site_live_data(site_id):
