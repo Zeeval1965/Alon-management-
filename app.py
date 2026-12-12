@@ -577,6 +577,10 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN info_for TEXT",
                  "ALTER TABLE meetings ADD COLUMN date_confirmed INTEGER",
                  "ALTER TABLE meetings ADD COLUMN title TEXT",
+                 # the one protocol screen: decisions saved before approval, and who approved
+                 "ALTER TABLE meetings ADD COLUMN review_state TEXT",
+                 "ALTER TABLE meetings ADD COLUMN approved_by TEXT",
+                 "ALTER TABLE meetings ADD COLUMN approved_at TEXT",
                  # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
                  "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
@@ -923,6 +927,88 @@ def match_row(site_id, kind, r, used):
     return (hits[0] if hits else None), parent_id
 
 
+def resolve_row(site_id, kind, r, used):
+    """match_row, unless the person decided on the protocol screen (row 'link'): a new task, the
+    continuation of a chosen task, or a sub-task of a chosen task. Publishing and the preview both use it."""
+    link = r.get("link") or {}
+    mode = link.get("mode")
+    if mode == "new":
+        return None, None
+    if mode in ("task", "sub") and link.get("id"):
+        t = db().execute("SELECT * FROM tasks WHERE id=? AND site_id=?", (link["id"], site_id)).fetchone()
+        if t is not None:
+            if mode == "sub":
+                return None, _head_of(t["id"])
+            if (t["id"], r.get("meeting_date")) not in used:
+                return t, None
+    return match_row(site_id, kind, r, used)
+
+
+ROW_CHOICE_MIN = 0.3   # a task this similar is offered as a choice for a row
+ROW_DOUBT_MIN = 0.5    # a new row this similar to an existing task needs a decision
+
+
+def row_candidates(site_id, kind, rows, limit=3):
+    """For each row, up to `limit` tasks of the same kind of protocol that it may continue: (task, share %)."""
+    same_kind = _same_kind_task_ids(site_id, kind)
+    tasks = [t for t in db().execute(
+        "SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND status != 'בוטלה'", (site_id,)).fetchall()
+        if t["id"] in same_kind]
+    out = []
+    for r in rows:
+        text = r.get("task") or ""
+        if r.get("skip") or not text.strip():
+            out.append([])
+            continue
+        scored = sorted(((task_hygiene.similarity(t["text"] or "", text), t) for t in tasks),
+                        key=lambda x: (-x[0], -x[1]["id"]))
+        out.append([(t, round(100 * sc)) for sc, t in scored[:limit] if sc >= ROW_CHOICE_MIN])
+    return out
+
+
+GONE_KEEP_STATUSES = ("מעקב", "שוטף")  # ongoing items: dropping out of a protocol does not mean done
+
+
+def gone_preview(m, preview, history_only):
+    """Open tasks that publishing this full protocol would send to the closure check, each with a suggestion:
+    [(task, suggested action)]. The same rule publishing applies; empty for other kinds or an older protocol."""
+    if m["kind"] not in EXECUTION_KINDS or history_only:
+        return []
+    listed = {p["task"]["id"] for p in preview if p.get("task") is not None}
+    for r in json.loads(m["staged_rows"] or "[]"):
+        if r.get("flags") and not r.get("skip") and r.get("task"):
+            listed.update(t["id"] for t in db().execute(
+                "SELECT * FROM tasks WHERE site_id=?", (m["site_id"],)).fetchall() if same_task(t, r))
+    gone = db().execute(
+        """SELECT t.* FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
+           WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?
+           ORDER BY t.seq, t.id""", (m["site_id"], *EXECUTION_KINDS, m["id"])).fetchall()
+    return [(t, "keep" if t["status"] in GONE_KEEP_STATUSES else "done") for t in gone if t["id"] not in listed]
+
+
+GONE_ACTIONS = {"done": "בוצע", "keep": "נשארת פתוחה", "info": "לידיעה", "later": "להחליט אחר כך"}
+
+
+def apply_gone_decisions(meeting_id, decisions):
+    """The decisions taken on the protocol screen about tasks that dropped out of it ({task id: action})."""
+    m = db().execute("SELECT site_id FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+    today = dt.date.today().isoformat()
+    done = 0
+    for tid, action in (decisions or {}).items():
+        t = db().execute("SELECT id FROM tasks WHERE id=? AND site_id=?", (int(tid), m["site_id"])).fetchone()
+        if t is None or action not in ("done", "keep", "info"):
+            continue
+        db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (t["id"],))
+        if action == "done":
+            db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, t["id"]))
+            log_task_status(t["id"], "בוצע", "נסגרה באישור הפרוטוקול: לא הופיעה בו")
+        elif action == "info":
+            db().execute("UPDATE tasks SET status='לידיעה' WHERE id=?", (t["id"],))
+            log_task_status(t["id"], "לידיעה", "באישור הפרוטוקול: לא הופיעה בו")
+        done += 1
+    return done
+
+
 REVIEW_TAG_NAMES = {"new": "חדשה", "same": "ללא שינוי", "changed": "השתנה", "sub": "תת-משימה",
                     "yellow": "צהוב", "skip": "לא יפורסם"}
 
@@ -952,7 +1038,7 @@ def row_preview(m):
         if r.get("flags"):
             out[i]["tag"] = "yellow"
             continue
-        match, parent_id = match_row(m["site_id"], m["kind"], r, used)
+        match, parent_id = resolve_row(m["site_id"], m["kind"], r, used)
         if match is not None:
             used.add((match["id"], r.get("meeting_date")))
             diff = {}
@@ -999,6 +1085,8 @@ def publish_meeting(meeting_id):
 
     published, queued = [], []
     resp_changes = 0  # responsibility changes recorded by this publish
+    chosen = {}  # task id -> the contact chosen for it on the protocol screen
+    members = {r[0] for r in db().execute("SELECT contact_id FROM memberships WHERE site_id=?", (site_id,)).fetchall()}
     used = set()  # (task, protocol date): one task appears at most once per protocol
     for r in rows:
         number = str(r["number"]).strip()
@@ -1013,7 +1101,7 @@ def publish_meeting(meeting_id):
             continue
         # Numbers restart in every meeting, so identity comes from content, not from the number.
         day = r.get("meeting_date")
-        match, parent_id = match_row(site_id, m["kind"], r, used)
+        match, parent_id = resolve_row(site_id, m["kind"], r, used)
         target_date = current_target_date(r["target"])
         if match is None:
             base = f"{r.get('meeting_date') or m['id']}#{number}"
@@ -1069,6 +1157,8 @@ def publish_meeting(meeting_id):
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
         published.append(task_id)
         used.add((task_id, day))
+        if r.get("contact_id") in members:
+            chosen[task_id] = r["contact_id"]
 
     # Decisions written in a protocol ('החלטה') are stored by topic, once per text and date.
     for r in rows:
@@ -1099,8 +1189,19 @@ def publish_meeting(meeting_id):
         if not history_only:
             db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         suggest_assignees(task_id)
-    db().execute("UPDATE meetings SET status='published', published_at=?, meeting_date=COALESCE(meeting_date, ?) WHERE id=?",
-                 (dt.datetime.now().isoformat(timespec="minutes"), meeting_day(rows), meeting_id))
+    for task_id, cid in chosen.items():
+        _confirm_assignment(task_id, cid)
+    try:
+        gone_decisions = json.loads(m["review_state"] or "{}").get("gone", {})
+    except (ValueError, AttributeError):
+        gone_decisions = {}
+    decided = apply_gone_decisions(meeting_id, gone_decisions) if not history_only else 0
+    me = current_contact() if has_request_context() else None
+    approver = ((f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]) if me else None)
+    db().execute("UPDATE meetings SET status='published', published_at=?, meeting_date=COALESCE(meeting_date, ?), "
+                 "approved_by=?, approved_at=? WHERE id=?",
+                 (dt.datetime.now().isoformat(timespec="minutes"), meeting_day(rows), approver,
+                  dt.datetime.now().isoformat(timespec="minutes"), meeting_id))
     # Summary of this publish for the intake log.
     pub_ids = set(published)
     seen_elsewhere = {r[0] for r in db().execute(
@@ -1114,7 +1215,9 @@ def publish_meeting(meeting_id):
                 f"{kind_name} {day}: פורסמו {len(pub_ids)} משימות - {new_count} חדשות, "
                 f"{len(pub_ids) - new_count} חזרו מפרוטוקולים קודמים. שינויי אחראי: {resp_changes}. "
                 f"ממתינות לאישור סגירה: {pending_close}. לתור המנהל: {len(queued)}."
-                + (" פרוטוקול ישן מהאחרון שפורסם: נוסף להיסטוריה בלבד." if history_only else ""),
+                + (" פרוטוקול ישן מהאחרון שפורסם: נוסף להיסטוריה בלבד." if history_only else "")
+                + (f" הוכרעו {decided} משימות שלא הופיעו בו." if decided else "")
+                + (f" אושר על ידי {approver}." if approver else ""),
                 meeting_id)
     db().commit()
     return {"published": len(published), "queued": len(queued), "history_only": history_only}
@@ -2703,7 +2806,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
-    "yellow_view": "protocols", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
+    "yellow_view": "protocols", "protocol_desk": "protocols", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -3325,11 +3428,13 @@ def choose_site():
     cards = []
     for x in mine:
         kp = site_open_closed(x["id"])
-        cards.append({**x, "open": kp["open"], "closed": kp["closed"], "last": x["id"] == me["last_site_id"]})
+        cards.append({**x, "open": kp["open"], "closed": kp["closed"], "last": x["id"] == me["last_site_id"],
+                      "awaiting": protocols_waiting(x["id"]) if can_approve_protocols(me, x["id"]) else 0})
     return page("בחירת אתר", """
 {% if cards %}<p class="note">יש לך גישה ליותר מאתר אחד. בחר את האתר שברצונך לראות. אפשר לעבור אתר בכל רגע מהפס העליון.</p>
 <div class="sitepick">{% for c in cards %}<a href="{{ url_for('switch_site', to=c.id) }}"><b>{{ c.name }}</b>
 <span>{{ c.roles|join(', ') }}{% if c.manage %} · ניהול{% endif %}</span>
+{% if c.awaiting %}<span style="color:#C62828;font-weight:700">● {{ 'פרוטוקול חדש ממתין לאישור' if c.awaiting == 1 else c.awaiting ~ ' פרוטוקולים ממתינים לאישור' }}</span>{% endif %}
 <small>{{ c.open }} משימות פתוחות · {{ c.closed }} בוצעו{% if c.last %} · האתר האחרון שבו עבדת{% endif %}</small></a>{% endfor %}</div>
 {% else %}<p>עדיין לא שויכת לאף אתר. פנה למפקח האתר או למנהל המערכת.</p>{% endif %}
 <style>.sitepick{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:12px}
@@ -5950,6 +6055,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
 
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
+    ("משימות", "פרוטוקולים לאישור", "protocol_desk", "protocols"),  # those who approve protocols only
     ("משימות", "תיבת החלטות", "site_inbox", "tasks"),  # task managers only (see _side_menu)
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
@@ -6083,11 +6189,14 @@ def _side_menu():
             for group, label, endpoint, section in SIDE_SITE_ITEMS:
                 if endpoint == "site_inbox" and not is_task_manager(me, site_id):
                     continue
+                if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
+                    continue
                 if (me["is_admin"] or section in sections) and label not in seen_labels:
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint,
-                                 "count": inbox_count(site_id) if endpoint == "site_inbox" else 0})
+                                 "count": inbox_count(site_id) if endpoint == "site_inbox" else
+                                 protocols_waiting(site_id) if endpoint == "protocol_desk" else 0})
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
@@ -7120,7 +7229,7 @@ TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # ope
 WAITING_CARDS = [
     ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_warnings", "hot"),
     ("late", "משימות באיחור", "עבר תאריך היעד, או \"מיידי\"", "site_view", "hot"),
-    ("drafts", "טיוטות פרוטוקול לפרסום", "הגיעו ומחכות לבדיקה", "site_protocols", "warm"),
+    ("drafts", "פרוטוקולים ממתינים לאישור", "הגיעו ומחכים לטיפול במסך הפרוטוקולים", "protocol_desk", "warm"),
     ("yellow", "סעיפים צהובים", "שורות שלא נקלטו בוודאות", "yellow_view", "warm"),
     ("splits", "פרוטוקולים לתיקון", "חלקים לאיחוד ותאריכים לבדיקה", "site_split_repair", "warm"),
 ]
@@ -7282,7 +7391,18 @@ def site_view(site_id):
     # Someone who only carries out tasks (a contractor, a consultant) opens the site on their own tasks:
     # the list comes first, and the picture, topics and general numbers wait below, folded.
     worker_first = not can_manage and f == "mine" and any(t["id"] in mine_ids for t in open_t)
+    # A protocol that arrived: those who approve see a mark until it is handled; everyone else learns of it,
+    # for information only, once it is approved (for a week).
+    approver = can_approve_protocols(me, site_id)
+    awaiting = protocols_waiting(site_id) if approver else 0
+    week_ago = (dt.datetime.now() - dt.timedelta(days=PUBLISHED_NOTICE_DAYS)).isoformat(timespec="minutes")
+    published_notice = [] if approver else [
+        _ddmmyy_dot(r["meeting_date"]) for r in db().execute(
+            "SELECT meeting_date FROM meetings WHERE site_id=? AND status='published' AND published_at >= ? "
+            "ORDER BY meeting_date DESC, id DESC", (site_id, week_ago)).fetchall() if r["meeting_date"]]
     return page(s["name"], """
+{% if awaiting %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#C62828;color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:18px"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:15px">לטיפול ←</span></a>{% endif %}
+{% for d in published_notice %}<p class="protnote" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 14px;margin:0 0 8px">לידיעה: פרוטוקול {{ d }} פורסם באתר {{ s['name'] }}.</p>{% endfor %}
 {% set site_top %}<div class="sitetop"><div class="sitemain">
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים <span class="note">לפי אזכורים בפרוטוקולים</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
@@ -7585,7 +7705,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         attachable={t["id"] for t in latest_tasks if _can_use_task_files(current_contact(), t)},
         open_attachments=task_attachments_map([t["id"] for t in open_t]),
         open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
-        can_manage=can_manage, worker_first=worker_first, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
+        can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN,
@@ -9328,9 +9448,9 @@ def site_protocols_publish(site_id):
 
 @app.route("/sites/<int:site_id>/protocol-desk")
 def protocol_desk(site_id):
-    """One screen for the site's protocols: held files to take in, drafts to check (inline) and publish or delete."""
+    """The site's protocols waiting for approval: held files to take in, drafts to handle on the one protocol screen."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not can_approve_protocols(current_contact(), site_id):
         abort(403)
     held = db().execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id DESC", (site_id,)).fetchall()
     drafts = [{"m": m, "rows": len([r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")])}
@@ -9356,25 +9476,23 @@ def protocol_desk(site_id):
 </div>
 {% else %}<p class="note">אין קבצים שממתינים לטיפול.</p>{% endfor %}
 
-<h2>טיוטות ({{ drafts|length }})</h2>
-<form method="post" id="desk-bulk" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-<p><button class="primary" name="all" value="1" onclick="return confirm('לפרסם את כל הטיוטות לפי סדר התאריכים?')">פרסם הכל</button>
-<button>פרסם את הנבחרים</button>
-<button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הנבחרים</button>
-<span class="note">הפרסום הולך לפי תאריך, מהישן לחדש.</span></p>
-</form>
+<h2>ממתינים לאישור ({{ drafts|length }})</h2>
+<p class="note">כל פרוטוקול מטופל פעם אחת, במסך אחד: התאריך, השורות, השיוך למשימות קיימות, האחראים והמשימות שלא הופיעו בו. בסוף לוחצים "אשר פרוטוקול ומשימות". מומלץ לטפל מהישן לחדש.</p>
 {% for d in drafts %}
 <div class="desk-card" style="border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0;background:#fff">
 <div><label><input type="checkbox" name="ids" value="{{ d['m']['id'] }}" form="desk-bulk"> <b>{{ protocol_title(d['m']) }}</b></label></div>
 <div class="note">{{ d['m']['kind'] }} · {{ d['m']['meeting_date'] or 'לא זוהה' }} · {{ d['rows'] }} שורות</div>
-<form method="post" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}" style="margin-top:4px">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="ids" value="{{ d['m']['id'] }}">
-<button class="primary">פרסם</button></form>
-<details style="margin-top:6px"><summary>עריכה ובדיקה</summary>
-<iframe src="{{ url_for('meeting_review', meeting_id=d['m']['id'], embed=1) }}" style="width:100%;height:600px;border:1px solid #ddd;background:#fff"></iframe></details>
+<p style="margin:6px 0 0"><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}" style="display:inline-block;padding:8px 18px;min-height:44px;box-sizing:border-box;background:var(--ink);color:#fff;border-radius:8px;text-decoration:none;font-weight:700">טיפול בפרוטוקול</a></p>
 </div>
-{% else %}<p class="note">אין טיוטות.</p>{% endfor %}
+{% else %}<p class="note">אין פרוטוקולים שממתינים לאישור.</p>{% endfor %}
+{% if drafts %}<details style="margin-top:10px"><summary>עוד אפשרויות: פרסום או מחיקה של כמה יחד, בלי בדיקה</summary>
+<form method="post" id="desk-bulk" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p class="note">פרסום בלי המסך מקבל את כל ההצעות של המערכת, ומה שלא הוכרע עובר לתיבת ההחלטות.</p>
+<p><button name="all" value="1" onclick="return confirm('לפרסם את כל הטיוטות לפי סדר התאריכים, בלי בדיקה?')">פרסם הכל</button>
+<button>פרסם את הנבחרים</button>
+<button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הנבחרים</button></p>
+</form></details>{% endif %}
 """, s=s, held=held, drafts=drafts, kinds=PROTOCOL_KINDS)
 
 
@@ -9701,9 +9819,57 @@ def _ddmmyy_slash(iso):
         return ""
 
 
+PUBLISHED_NOTICE_DAYS = 7
+
+
+def _ddmmyy_dot(iso):
+    try:
+        return dt.date.fromisoformat(iso).strftime("%d.%m.%y")
+    except (TypeError, ValueError):
+        return iso or ""
+
+
+def can_approve_protocols(contact, site_id):
+    """Takes in and approves the site's protocols: an administrator, or a site role allowed to change
+    the protocols section (by default the supervisor; a site manager once given that permission)."""
+    if contact is None:
+        return False
+    if contact["is_admin"]:
+        return True
+    return any("protocols" in role_sections(role, write=True, site_id=site_id)
+               for role in roles_on_site(contact, site_id))
+
+
+def protocols_waiting(site_id):
+    """Protocols that arrived and wait for approval: drafts and held files."""
+    d = db()
+    return (d.execute("SELECT COUNT(*) FROM meetings WHERE site_id=? AND status!='published'", (site_id,)).fetchone()[0]
+            + d.execute("SELECT COUNT(*) FROM mail_review WHERE site_id=? AND status='ממתין'", (site_id,)).fetchone()[0])
+
+
+def _review_state(m):
+    try:
+        state = json.loads(m["review_state"] or "{}")
+    except ValueError:
+        state = {}
+    return state if isinstance(state, dict) else {}
+
+
+def _parse_link(value):
+    """A row's 'שיוך' choice: '' (the suggestion), 'new', 'task:<id>' or 'sub:<id>'."""
+    value = (value or "").strip()
+    if value == "new":
+        return {"mode": "new"}
+    mode, _, num = value.partition(":")
+    if mode in ("task", "sub") and num.isdigit():
+        return {"mode": mode, "id": int(num)}
+    return None
+
+
 @app.route("/meetings/<int:meeting_id>/review", methods=["GET", "POST"])
 def meeting_review(meeting_id):
-    """'Open and check' (פתח ובדוק): a draft protocol with its date, title line and original PDF; every row editable."""
+    """The one protocol screen: date, title line and original PDF; every row with what publishing will do,
+    which task it continues and who is responsible; the tasks that dropped out of it; one approval for all."""
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
     rows = json.loads(m["staged_rows"] or "[]")
     if request.method == "POST" and m["status"] == "published":
@@ -9717,6 +9883,8 @@ def meeting_review(meeting_id):
             if day is None:
                 flash(f"תאריך לא תקין: {typed}. לא נשמר דבר.")
                 return redirect(url_for("meeting_review", meeting_id=meeting_id))
+        members = {r[0] for r in db().execute("SELECT contact_id FROM memberships WHERE site_id=?",
+                                              (m["site_id"],)).fetchall()}
         for i, r in enumerate(rows):
             before = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
             r["number"] = request.form.get(f"number_{i}", r["number"])
@@ -9725,77 +9893,176 @@ def meeting_review(meeting_id):
             r["assignee"] = request.form.get(f"assignee_{i}", r["assignee"])
             r["target"] = request.form.get(f"target_{i}", r["target"])
             r["skip"] = bool(request.form.get(f"skip_{i}"))
+            if f"link_{i}" in request.form:
+                link = _parse_link(request.form.get(f"link_{i}"))
+                if link:
+                    r["link"] = link
+                else:
+                    r.pop("link", None)
+            if f"contact_{i}" in request.form:
+                cid = request.form.get(f"contact_{i}", type=int)
+                if cid in members:
+                    r["contact_id"] = cid
+                else:
+                    r.pop("contact_id", None)
             after = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
             # A yellow row is cleared when someone corrects it or releases it on purpose.
             if r.get("flags") and (before != after or request.form.get(f"release_{i}")):
                 r["flags"] = []
             if day:
                 r["meeting_date"] = day  # the whole protocol moves to the chosen date
-        db().execute("UPDATE meetings SET staged_rows=? WHERE id=?",
-                     (json.dumps(rows, ensure_ascii=False), meeting_id))
+        state = _review_state(m)
+        gone = {k[5:]: v for k, v in request.form.items() if k.startswith("gone_") and k[5:].isdigit() and v in GONE_ACTIONS}
+        if gone or "gone_shown" in request.form:
+            state["gone"] = gone
+        db().execute("UPDATE meetings SET staged_rows=?, review_state=? WHERE id=?",
+                     (json.dumps(rows, ensure_ascii=False), json.dumps(state, ensure_ascii=False), meeting_id))
         if day:
             db().execute("UPDATE meetings SET meeting_date=?, date_confirmed=1 WHERE id=?", (parse_date(day), meeting_id))
         if "title" in request.form:
             db().execute("UPDATE meetings SET title=? WHERE id=?", (request.form["title"].strip() or None, meeting_id))
         if request.form.get("action") == "publish":
-            publish_meeting(meeting_id)
+            res = publish_meeting(meeting_id)
+            flash(f"הפרוטוקול והמשימות שלו אושרו: {res['published']} משימות עודכנו."
+                  if not res.get("already") else "הפרוטוקול כבר פורסם")
+            nxt = db().execute("SELECT id FROM meetings WHERE site_id=? AND status!='published' "
+                               "ORDER BY meeting_date IS NULL, meeting_date, id LIMIT 1", (m["site_id"],)).fetchone()
+            if nxt is not None or db().execute("SELECT 1 FROM mail_review WHERE site_id=? AND status='ממתין'",
+                                               (m["site_id"],)).fetchone():
+                return redirect(url_for("protocol_desk", site_id=m["site_id"]))
             return redirect(url_for("site_view", site_id=m["site_id"]))
         db().commit()
-        flash("נשמר כטיוטה")
+        flash("נשמר. אפשר לחזור ולהמשיך מאותה נקודה.")
         return redirect(url_for("meeting_review", meeting_id=meeting_id))
     group = kind_group(m["kind"])
     same_day = db().execute(
         f"SELECT * FROM meetings WHERE site_id=? AND id!=? AND meeting_date IS ? AND kind IN ({','.join('?' * len(group))})",
         (m["site_id"], meeting_id, m["meeting_date"], *group)).fetchall() if m["meeting_date"] else []
     has_pdf = bool(m["original_path"] and os.path.exists(m["original_path"]))
-    preview, history_only = row_preview(m) if m["status"] != "published" else (None, False)
-    return page("פתח ובדוק", STEPPER_TPL + """
+    draft = m["status"] != "published"
+    preview, history_only = row_preview(m) if draft else (None, False)
+    cands = row_candidates(m["site_id"], m["kind"], rows) if draft else [[] for _ in rows]
+    gone = gone_preview(m, preview, history_only) if draft else []
+    state = _review_state(m)
+    gone_saved = state.get("gone", {})
+    people = site_people(m["site_id"])
+    names = {c["id"]: f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() for c in people}
+    extra = []  # per row: what to choose from, whether it needs a decision, the suggested person
+    for i, r in enumerate(rows):
+        pv = preview[i] if preview else None
+        options = []
+        for t, share in cands[i]:
+            options.append({"task": t, "share": share})
+        for t in ((pv or {}).get("task"), (pv or {}).get("parent")):
+            if t is not None and all(o["task"]["id"] != t["id"] for o in options):
+                options.insert(0, {"task": t, "share": None})
+        link = r.get("link") or {}
+        if link.get("id") and all(o["task"]["id"] != link["id"] for o in options):
+            t = db().execute("SELECT * FROM tasks WHERE id=? AND site_id=?", (link["id"], m["site_id"])).fetchone()
+            if t is not None:
+                options.insert(0, {"task": t, "share": None})
+        doubt = bool(pv and not link and not r.get("skip") and (
+            pv["tag"] == "sub" or (pv["tag"] == "new" and cands[i] and cands[i][0][1] >= 100 * ROW_DOUBT_MIN)))
+        cid = r.get("contact_id")
+        if cid is None and not r.get("skip"):
+            cid = inbox.match_contact(db(), m["site_id"], r.get("assignee"))
+        extra.append({"options": options, "doubt": doubt, "link": link, "cid": cid})
+    live = [i for i, r in enumerate(rows) if not r.get("skip")]
+    summary = {
+        "new": sum(1 for i in live if preview and preview[i]["tag"] == "new"),
+        "cont": sum(1 for i in live if preview and preview[i]["tag"] in ("same", "changed")),
+        "sub": sum(1 for i in live if preview and preview[i]["tag"] == "sub"),
+        "yellow": sum(1 for i in live if preview and preview[i]["tag"] == "yellow"),
+        "doubt": sum(1 for i in live if extra[i]["doubt"]),
+        "nobody": sum(1 for i in live if not extra[i]["cid"] and preview and preview[i]["tag"] not in ("yellow",)),
+        "close": sum(1 for t, sug in gone if gone_saved.get(str(t["id"]), sug) == "done"),
+        "gone": len(gone),
+    }
+    return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, rows=rows, m=m, day_txt=_ddmmyy_slash(m["meeting_date"]),
+                same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
+                tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"},
+                extra=extra, people=people, names=names, gone=gone, gone_saved=gone_saved, gone_actions=GONE_ACTIONS,
+                summary=summary, draft=draft, can_approve=can_approve_protocols(current_contact(), m["site_id"]))
+
+
+PROTOCOL_SCREEN_TPL = """
 <style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 62%;min-width:0;overflow-x:auto}
-.pc-rows td input:not([type=checkbox]),.pc-rows td textarea{width:100%;min-width:0;box-sizing:border-box}.pc-rows td.n{min-width:52px;width:52px}.pc-rows td.tp{min-width:110px}.pc-rows td.who{min-width:100px}.pc-rows td.t{width:40%}.pc-rows td.d{min-width:96px}.pc-pdf{flex:0 0 35%;position:sticky;top:8px}
+.pc-rows td input:not([type=checkbox]),.pc-rows td textarea,.pc-rows td select{width:100%;min-width:0;box-sizing:border-box}.pc-rows td.n{min-width:52px;width:52px}.pc-rows td.tp{min-width:110px}.pc-rows td.who{min-width:150px}.pc-rows td.t{width:36%}.pc-rows td.d{min-width:96px}.pc-pdf{flex:0 0 35%;position:sticky;top:8px}
 .pc-pdf iframe{width:100%;height:80vh;border:1px solid var(--gray-line);border-radius:6px}.pc-head{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:6px 0 12px}
 .pc-head label{display:flex;flex-direction:column;font-weight:600;gap:4px}.pc-head input[name=title]{min-width:320px}
 .pctag{display:inline-block;padding:2px 10px;border-radius:12px;font-size:14px;font-weight:700;white-space:nowrap}
 .pc-new{background:#DFF5E3;color:#1D6B33}.pc-same{background:#F0F0F0;color:#555}.pc-changed{background:#FDE7D2;color:#8A3F00}
 .pc-sub{background:#E3F0FF;color:#1B4F8C}.pc-yellow{background:#FFF59D;color:#5C4A00}.pc-skip{background:#fff;color:#999;border:1px dashed #ccc}
-.pcdiff{margin-top:4px}.pcdiff button{padding:2px 8px;font-size:13px}.pc-rows td.tagc{min-width:130px}
+.pc-doubt{background:#C62828;color:#fff}
+.pcdiff{margin-top:4px}.pcdiff button{padding:2px 8px;font-size:13px}.pc-rows td.tagc{min-width:190px}
+.pcstep{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 14px}
+.pcstep>h2{margin:0 0 8px;font-size:19px}.pcstep>h2 small{font-weight:400;color:var(--gray);font-size:14px}
+.pcsum{display:flex;flex-wrap:wrap;gap:8px 18px;margin:4px 0 10px}.pcsum b{font-size:18px}
+.gone-row{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:6px 0;border-top:1px solid #EEF0F3}.gone-row .gtx{flex:1;min-width:220px}
+.gone-row label{white-space:nowrap}
 @media (max-width:900px){.pc{display:block}.pc-pdf iframe{display:none}}</style>
-{% if m['status'] == 'published' %}<p class="flash">הפרוטוקול כבר פורסם. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
+{% if not draft %}<p class="flash">הפרוטוקול כבר פורסם{% if m['approved_by'] %} (אושר על ידי {{ m['approved_by'] }}){% endif %}. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
 {% for o in same_day %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">יש כבר פרוטוקול לאותו תאריך: <a href="{{ url_for('meeting_review', meeting_id=o['id']) if o['status'] != 'published' else url_for('meeting_view', meeting_id=o['id']) }}">{{ protocol_title(o) }}</a> ({{ 'פורסם' if o['status'] == 'published' else 'טיוטה' }}). אם זה אותו פרוטוקול, מחקו את הטיוטה הזו.</p>{% endfor %}
+<p><a href="{{ url_for('protocol_desk', site_id=m['site_id']) }}">חזרה למסך הפרוטוקולים</a></p>
 <form method="post" id="pcform">
+<section class="pcstep"><h2>1. פרטי הפרוטוקול</h2>
 <div class="pc-head"><label>תאריך הפרוטוקול<input name="meeting_date" value="{{ day_txt }}" placeholder="dd/mm/yy" style="width:110px"></label>
 <label>שורת נושא<input name="title" value="{{ protocol_title(m) }}"></label>
 <span class="note">סוג: {{ m['kind'] }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></span></div>
+{% if history_only %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">פרוטוקול ישן: יש פרוטוקול מאוחר יותר שכבר פורסם, ולכן האישור יוסיף רק היסטוריה ולא ישנה יעד, אחראי או סטטוס של משימות קיימות.</p>{% endif %}
+</section>
+<section class="pcstep"><h2>2. שורות ומשימות <small>לכל שורה: מה יקרה בפרסום, לאיזו משימה היא שייכת ומי אחראי</small></h2>
+{% if draft and summary.doubt %}<p class="flash" style="background:#FDECEA;color:#8E1B1B">{{ summary.doubt }} שורות מסומנות "צריך הכרעה": המערכת מצאה משימות דומות ולא בטוחה. בחרו בעמודה "בפרסום" אם זו משימה חדשה או המשך של משימה קיימת. אם לא תבחרו, תתקבל ההצעה.</p>{% endif %}
 <div class="pc"><div class="pc-rows">
-<p class="note">ערכו כל שורה לפני הפרסום. סמנו 'לא לפרסם' לשורות שחולצו בצורה שגויה.</p>
-{% if history_only %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">פרוטוקול ישן: יש פרוטוקול מאוחר יותר שכבר פורסם, ולכן הפרסום יוסיף רק היסטוריה ולא ישנה יעד, אחראי או סטטוס של משימות קיימות.</p>{% endif %}
-<table class="cards"><tr><th>בפרסום</th><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא לפרסם</th><th>צהוב</th></tr>
-{% for r in rows %}{% set i = loop.index0 %}{% set pv = preview[i] if preview else None %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
-<td data-label="בפרסום" class="tagc">{% if pv %}<span class="pctag pc-{{ pv.tag }}">{{ tag_names[pv.tag] }}</span>
-{% if pv.tag in ('same', 'changed') %}<div class="note">משימה {{ pv.task['public_no'] }}</div>{% endif %}
+<table class="cards"><tr><th>בפרסום</th><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא משימה</th><th>צהוב</th></tr>
+{% for r in rows %}{% set i = loop.index0 %}{% set pv = preview[i] if preview else None %}{% set x = extra[i] %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
+<td data-label="בפרסום" class="tagc">{% if pv %}<span class="pctag pc-{{ pv.tag }}">{{ tag_names[pv.tag] }}</span>{% if x.doubt %} <span class="pctag pc-doubt">צריך הכרעה</span>{% endif %}
+{% if pv.tag in ('same', 'changed') %}<div class="note">משימה {{ (pv.task)|pubno }}</div>{% endif %}
 {% if pv.tag == 'sub' and pv.parent %}<div class="note">תת-משימה של: {{ (pv.parent['text'] or '')[:60] }}</div>{% endif %}
-{% for f, (old, new) in pv.diff.items() %}<div class="pcdiff"><span class="note">{{ field_names[f] }} היה: {{ old }}</span> <button type="button" class="secondary" data-keep="{{ old }}" data-for="{{ f }}_{{ i }}">השאר הקודם</button></div>{% endfor %}{% endif %}</td>
+{% for f, (old, new) in pv.diff.items() %}<div class="pcdiff"><span class="note">{{ field_names[f] }} היה: {{ old }}</span> <button type="button" class="secondary" data-keep="{{ old }}" data-for="{{ f }}_{{ i }}">השאר הקודם</button></div>{% endfor %}
+{% if pv.tag != 'yellow' and pv.tag != 'skip' %}<select name="link_{{ i }}" aria-label="שיוך השורה" style="margin-top:4px">
+<option value="">לפי ההצעה</option>
+<option value="new" {% if x.link.mode == 'new' %}selected{% endif %}>משימה חדשה</option>
+{% for o in x.options %}<option value="task:{{ o.task['id'] }}" {% if x.link.mode == 'task' and x.link.id == o.task['id'] %}selected{% endif %}>המשך של {{ (o.task)|pubno }}{% if o.share %} ({{ o.share }}%){% endif %}: {{ (o.task['text'] or '')[:50] }}</option>
+<option value="sub:{{ o.task['id'] }}" {% if x.link.mode == 'sub' and x.link.id == o.task['id'] %}selected{% endif %}>תת-משימה של {{ (o.task)|pubno }}</option>{% endfor %}
+</select>{% endif %}{% endif %}</td>
 <td data-label="#" class="n"><input name="number_{{i}}" value="{{ r['number'] }}"></td>
 <td data-label="נושא" class="tp"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
 <td data-label="משימה" class="t"><textarea name="task_{{i}}" rows="3">{{ r['task'] }}</textarea></td>
-<td data-label="לטיפול" class="who"><input name="assignee_{{i}}" value="{{ r['assignee'] }}"></td>
+<td data-label="לטיפול" class="who"><input name="assignee_{{i}}" value="{{ r['assignee'] }}">
+{% if draft %}<select name="contact_{{ i }}" aria-label="אחראי מאנשי הקשר" data-search style="margin-top:4px"><option value="">{{ 'בלי אחראי מאושר' }}</option>{% for c in people %}<option value="{{ c['id'] }}" {% if c['id'] == x.cid %}selected{% endif %}>{{ c|person }}</option>{% endfor %}</select>{% endif %}</td>
 <td data-label="יעד" class="d"><input name="target_{{i}}" value="{{ r['target'] }}"></td>
-<td data-label="לא לפרסם"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
+<td data-label="לא משימה"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
 <td data-label="צהוב">{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
 </div>
 <div class="pc-pdf">{% if has_pdf %}<p><a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">פתיחת הקובץ המקורי בחלון נפרד</a></p>
 <iframe src="{{ url_for('meeting_original', meeting_id=m['id']) }}" title="הקובץ המקורי"></iframe>
 {% else %}<p class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה). השורות זמינות לעריכה.</p>{% endif %}</div></div>
-{% if m['status'] != 'published' %}<p><button name="action" value="save">שמירה</button> <button name="action" value="publish">אישור ופרסום</button></p>{% endif %}</form>
-{% if m['status'] != 'published' %}<form method="post" action="{{ url_for('site_drafts_delete', site_id=m['site_id']) }}" onsubmit="return confirm('למחוק את הטיוטה הזו? הפעולה אינה הפיכה.')">
+</section>
+{% if draft %}
+<section class="pcstep"><h2>3. משימות שלא הופיעו בפרוטוקול <small>פתוחות מפרוטוקול ביצוע קודם, ולא מופיעות בזה</small></h2>
+{% if gone %}<input type="hidden" name="gone_shown" value="1">
+<p class="note">ההצעה היא "בוצע", חוץ ממשימות "מעקב" ו"שוטף" שנשארות פתוחות. מה שתבחרו יבוצע באישור, ולא יחכה אחר כך בתיבת ההחלטות.</p>
+{% for t, sug in gone %}{% set cur = gone_saved.get(t['id']|string, sug) %}<div class="gone-row"><div class="gtx"><span class="note">{{ (t)|pubno }}</span> {% if t['topic'] %}<b>{{ t['topic'] }}:</b> {% endif %}{{ t['text'] }} <span class="note">· {{ t['status'] }}{% if t['assignee_text'] %} · {{ t['assignee_text'] }}{% endif %}</span></div>
+{% for a, lbl in gone_actions.items() %}<label><input type="radio" name="gone_{{ t['id'] }}" value="{{ a }}" {% if cur == a %}checked{% endif %}> {{ lbl }}</label>{% endfor %}</div>{% endfor %}
+{% elif history_only %}<p class="note">פרוטוקול ישן: האישור לא סוגר משימות.</p>
+{% else %}<p class="note">אין משימות כאלה.</p>{% endif %}
+</section>
+<section class="pcstep"><h2>4. אישור</h2>
+<div class="pcsum"><span><b>{{ summary.new }}</b> משימות חדשות</span><span><b>{{ summary.cont }}</b> ממשיכות משימה קיימת</span><span><b>{{ summary.sub }}</b> תתי-משימות</span>
+{% if summary.yellow %}<span><b>{{ summary.yellow }}</b> צהובות (יימחקו אם לא יתוקנו)</span>{% endif %}
+<span><b>{{ summary.close }}</b> ייסגרו כבוצע</span><span><b>{{ summary.nobody }}</b> בלי אחראי מאושר</span></div>
+<p class="note">הסיכום מתעדכן אחרי "שמירה". "אשר פרוטוקול ומשימות" שומר את כל מה שבמסך, מפרסם, ומבצע את כל ההכרעות בפעם אחת.</p>
+{% if can_approve %}<p><button name="action" value="save" class="secondary">שמירה</button> <button name="action" value="publish" class="primary" onclick="return confirm('לאשר את הפרוטוקול ואת כל המשימות שלו?')">אשר פרוטוקול ומשימות</button></p>{% endif %}
+</section>{% endif %}</form>
+{% if draft and can_approve %}<form method="post" action="{{ url_for('site_drafts_delete', site_id=m['site_id']) }}" onsubmit="return confirm('למחוק את הטיוטה הזו? הפעולה אינה הפיכה.')">
 <input type="hidden" name="ids" value="{{ m['id'] }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828">מחק טיוטה</button></form>{% endif %}
 <script>document.addEventListener('click', function(e){
   var b = e.target.closest('[data-keep]'); if (!b) return;
   var f = document.querySelector('[name="' + b.dataset.for + '"]'); if (!f) return;
   f.value = b.dataset.keep; f.style.outline = '2px solid #1D6B33'; b.disabled = true; b.textContent = 'הוחזר';
 });</script>
-""", rows=rows, m=m, active=4, step_names=PROTOCOL_STEPS, day_txt=_ddmmyy_slash(m["meeting_date"]),
-                same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
-                tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"})
+"""
 
 
 def _yellow_rows(site_id):
