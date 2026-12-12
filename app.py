@@ -579,6 +579,7 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
                  "ALTER TABLE tasks ADD COLUMN defer_until TEXT",
                  "ALTER TABLE tasks ADD COLUMN defer_stage TEXT",
+                 "ALTER TABLE tasks ADD COLUMN work_kind TEXT",
                  "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
                  "ALTER TABLE meetings ADD COLUMN original_path TEXT",
                  "ALTER TABLE meetings ADD COLUMN original_saved TEXT",
@@ -1049,6 +1050,29 @@ def protocol_already_has(task_id, iso_date):
 
 EXECUTION_KINDS = ("ביצוע", "שבועית")  # a weekly protocol is an execution protocol: one kind
 PROTOCOL_KINDS = ("ביצוע", "תכנון להיתר", "שימור", "סופרפוזיציה")  # the kinds a protocol is stored as
+
+
+WORK_KINDS = ("ביצוע", "תכנון")  # a task is execution or design work
+
+
+def task_work_kinds(site_id):
+    """task_id -> 'ביצוע' or 'תכנון': as set by hand, else by the kind of the first protocol the task appeared in
+    (execution protocols are ביצוע; permit design, conservation and superposition are תכנון). A task with no
+    protocol counts as ביצוע."""
+    first = {}
+    for tid, kind in db().execute(
+            """SELECT o.task_id, m.kind FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id
+               WHERE m.site_id=? ORDER BY m.meeting_date, m.id""", (site_id,)).fetchall():
+        first.setdefault(tid, kind)
+    out = {}
+    for r in db().execute("""SELECT t.id, t.work_kind, m.kind FROM tasks t LEFT JOIN meetings m ON m.id = t.last_meeting_id
+                             WHERE t.site_id=?""", (site_id,)).fetchall():
+        if r[1] in WORK_KINDS:
+            out[r[0]] = r[1]
+        else:
+            kind = first.get(r[0], r[2])
+            out[r[0]] = "ביצוע" if not kind or kind in EXECUTION_KINDS else "תכנון"
+    return out
 
 
 def norm_kind(kind):
@@ -3018,7 +3042,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
-    "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -4309,6 +4333,19 @@ def task_target(task_id):
     db().execute("UPDATE tasks SET target_text=?, target_date=? WHERE id=?", (target, current_target_date(target), task_id))
     db().commit()
     return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message="היעד עודכן.", target=target)
+
+
+@app.route("/tasks/<int:task_id>/kind", methods=["POST"])
+def task_kind(task_id):
+    """Correct by hand whether a task is execution or design work ('' returns it to the protocol's kind)."""
+    t = _guard_task(task_id)
+    kind = (request.form.get("work_kind") or "").strip()
+    if kind and kind not in WORK_KINDS:
+        abort(400)
+    db().execute("UPDATE tasks SET work_kind=? WHERE id=?", (kind or None, task_id))
+    db().commit()
+    shown = kind or task_work_kinds(t["site_id"]).get(task_id, "ביצוע")
+    return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message=f"המשימה סומנה: {shown}.")
 
 
 @app.route("/tasks/<int:task_id>/defer", methods=["POST"])
@@ -8037,6 +8074,20 @@ app.jinja_env.globals["tenant_unit"] = tenant_unit
 def site_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    # Execution or design: the switch is kept per site for the person until changed; everything on the page follows it.
+    work_kind = task_work_kinds(site_id)
+    kkey = f"work_kind:{site_id}"
+    if "k" in request.args:
+        session[kkey] = request.args["k"] if request.args["k"] in WORK_KINDS else ""
+    kind_on = session.get(kkey, "")
+    live_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
+    kind_n = Counter(work_kind.get(t["id"], "ביצוע") for t in live_t)
+    kind_links = [{"label": lbl, "n": n, "on": key == kind_on,
+                   "url": url_for("site_view", site_id=site_id, k=key or "all")}
+                  for key, lbl, n in (("", "הכל", len(live_t)), ("ביצוע", "ביצוע", kind_n["ביצוע"]),
+                                      ("תכנון", "תכנון", kind_n["תכנון"]))] if kind_n["תכנון"] or kind_on else []
+    if kind_on:
+        tasks = [t for t in tasks if work_kind.get(t["id"], "ביצוע") == kind_on]
     seen = task_appearances(site_id)  # protocols each task appeared in, first and last date
     today = dt.date.today().isoformat()
     sort = request.args.get("sort", "")
@@ -8247,6 +8298,7 @@ def site_view(site_id):
     return page(s["name"], """
 {% if awaiting %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#C62828;color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:18px"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:15px">לטיפול ←</span></a>{% endif %}
 {% for d in published_notice %}<p class="protnote" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 14px;margin:0 0 8px">לידיעה: פרוטוקול {{ d }} פורסם באתר {{ s['name'] }}.</p>{% endfor %}
+{% if kind_links %}<nav class="chips kindsw" aria-label="ביצוע או תכנון">{% for c in kind_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}<span class="note">פתוחות לפי סוג העבודה. הבחירה נשמרת לאתר הזה.</span></nav>{% endif %}
 {% set site_top %}<div class="sitetop"><div class="sitemain">
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים למעקב <span class="note">מהבעייתי ביותר</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
@@ -8354,7 +8406,8 @@ def site_view(site_id):
 <form method="post" action="{{ url_for('task_target', task_id=a0) }}" data-fast class="fd-sec" id="fd-target"><span class="fd-lbl">יעד</span><div class="quick"><button name="in_days" value="7">שבוע</button><button name="in_days" value="14">שבועיים</button><button name="in_days" value="30">חודש</button><button name="target_text" value="למעקב">למעקב</button></div>
 <div class="quick"><input type="date" name="target_day" aria-label="תאריך יעד"><button>קביעת תאריך</button></div></form>
 <form method="post" action="{{ url_for('task_defer', task_id=a0) }}" data-fast class="fd-sec" id="fd-defer"><span class="fd-lbl">לטיפול בהמשך</span><span class="note">המשימה נשארת פתוחה וחוזרת בתאריך או בשלב, המוקדם מביניהם.</span>
-<div class="quick"><input type="date" name="defer_until" aria-label="תאריך חזרה"><select name="defer_stage" aria-label="שלב בנייה"><option value="">שלב בנייה…</option>{% for st in site_stages %}<option>{{ st }}</option>{% endfor %}</select><button>סימון</button></div></form>{% endif %}
+<div class="quick"><input type="date" name="defer_until" aria-label="תאריך חזרה"><select name="defer_stage" aria-label="שלב בנייה"><option value="">שלב בנייה…</option>{% for st in site_stages %}<option>{{ st }}</option>{% endfor %}</select><button>סימון</button></div></form>
+<form method="post" action="{{ url_for('task_kind', task_id=a0) }}" data-fast class="fd-sec" id="fd-kind"><span class="fd-lbl">סוג העבודה</span><div class="quick"><button name="work_kind" value="ביצוע">ביצוע</button><button name="work_kind" value="תכנון">תכנון</button><button name="work_kind" value="" class="secondary">לפי הפרוטוקול</button></div></form>{% endif %}
 <form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=a0) }}" class="fd-sec" id="fd-attach"><input type="hidden" name="next" value="{{ request.full_path }}"><span class="fd-lbl">צירוף קובץ או תמונה</span><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt"><button>צירוף</button></form>
 <p style="margin:10px 0 0;display:flex;gap:12px;align-items:center">{% if can_manage %}<a id="fd-edit" data-href="{{ url_for('task_edit', task_id=a0, next=request.full_path) }}" href="#">עריכה מלאה</a>{% endif %}<button type="button" class="secondary" onclick="this.closest('dialog').close()">סגירה</button></p></dialog>
 <div id="fast-toast" class="fast-toast" role="status" hidden><span></span> <button type="button">ביטול</button></div>
@@ -8582,6 +8635,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
+        kind_links=kind_links, work_kind=work_kind, kind_on=kind_on,
         ball_cards=ball_cards, ball_more=BALL_CARDS_SHOWN, who=who, held=held, ball_led=BALL_LED,
         clear_who=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         topic_cards=topic_cards, watch_cards=watch_cards, quiet_cards=quiet_cards, watch_more=WATCH_CARDS_SHOWN, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
