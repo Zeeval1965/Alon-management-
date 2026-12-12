@@ -158,6 +158,14 @@ CREATE TABLE IF NOT EXISTS task_keywords (
   task_id INTEGER NOT NULL, keyword TEXT NOT NULL, PRIMARY KEY(task_id, keyword)
 );
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL, site_id INTEGER, actor TEXT, action TEXT NOT NULL, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS audit_log_site ON audit_log(site_id, at);
+CREATE TABLE IF NOT EXISTS contact_aliases (
+  site_id INTEGER NOT NULL, alias TEXT NOT NULL, contact_id INTEGER NOT NULL, created_at TEXT,
+  PRIMARY KEY(site_id, alias)
+);
 CREATE TABLE IF NOT EXISTS site_delete_requests (
   token_hash TEXT PRIMARY KEY, site_id INTEGER NOT NULL, requested_by TEXT, created_at TEXT, expires_at TEXT
 );
@@ -1144,6 +1152,11 @@ def publish_meeting(meeting_id):
             log_task_status(task_id, "לבדיקה חוזרת", "הופיעה שוב בפרוטוקול לאחר סגירה")
         db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
                      (task_id, r["target"], meeting_id))
+        if not history_only and not done_here and not (r.get("target") or "").strip():
+            # an open task with no target is followed up (TASK_MERGE_RULES §3); its last protocol date is kept
+            if db().execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()[0] == "פתוחה":
+                db().execute("UPDATE tasks SET status='מעקב', last_meeting_id=? WHERE id=?", (meeting_id, task_id))
+                log_task_status(task_id, "מעקב", "אין יעד בפרוטוקול")
         db().execute(
             "INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at) VALUES (?,?,?,?,?,?,?)",
             (task_id, meeting_id, number, r.get("topic"), r.get("task"), r.get("target"),
@@ -1159,6 +1172,7 @@ def publish_meeting(meeting_id):
         used.add((task_id, day))
         if r.get("contact_id") in members:
             chosen[task_id] = r["contact_id"]
+            remember_alias(site_id, r["contact_id"], r.get("assignee"))
 
     # Decisions written in a protocol ('החלטה') are stored by topic, once per text and date.
     for r in rows:
@@ -1202,6 +1216,9 @@ def publish_meeting(meeting_id):
                  "approved_by=?, approved_at=? WHERE id=?",
                  (dt.datetime.now().isoformat(timespec="minutes"), meeting_day(rows), approver,
                   dt.datetime.now().isoformat(timespec="minutes"), meeting_id))
+    audit(site_id, "פרסום פרוטוקול", f"{protocol_title(m)} ({m['kind']}, {meeting_day(rows) or ''}): "
+          f"{len(published)} משימות" + (f", {decided} הכרעות על משימות שנעלמו" if decided else "")
+          + (f", {sum(1 for r in rows if r.get('decided'))} הכרעות על סעיפים" if any(r.get('decided') for r in rows) else ""))
     # Summary of this publish for the intake log.
     pub_ids = set(published)
     seen_elsewhere = {r[0] for r in db().execute(
@@ -2133,6 +2150,12 @@ def move_task_records(head, member):
 
 
 def merge_tasks(head, members, note):
+    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (head,)).fetchone()
+    audit(t["site_id"] if t else None, "מיזוג משימות", f"משימות {', '.join(map(str, members))} אוחדו אל {head}: {note}")
+    return _merge_tasks(head, members, note)
+
+
+def _merge_tasks(head, members, note):
     """Members become part of head: their protocol history moves to it, sub-tasks hang under it, they are
     set to בוטלה with merged_into and leave the closure queue. Every step is logged."""
     for m in members:
@@ -2806,7 +2829,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
-    "yellow_view": "protocols", "protocol_desk": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
+    "yellow_view": "protocols", "protocol_desk": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -3137,7 +3160,7 @@ def log_task_status(task_id, status, handled_by=""):
 
 # Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
-MANAGER_PAGES = {"missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
+MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view"}
@@ -4055,6 +4078,7 @@ def assign_task(task_id):
     if not member:
         abort(400)
     _confirm_assignment(task_id, cid)
+    remember_alias(t["site_id"], cid, db().execute("SELECT assignee_text FROM tasks WHERE id=?", (task_id,)).fetchone()[0])
     db().commit()
     if request.form.get("stay") == "1":
         # from the site page: the task stays in its list and its "לטיפול" cell shows the new name
@@ -4550,6 +4574,75 @@ def task_attachment_file(task_id, att_id):
                                download_name=a["original_name"])
 
 
+AUDIT_KEEP_DAYS = 365
+# Actions kept in the audit log (TASK plan, stage 5): endpoint -> what was done. Publishing and merging log
+# themselves (publish_meeting, merge_tasks), so they are written whatever screen or job did them.
+AUDITED = {
+    "site_drafts_delete": "מחיקת טיוטות", "meeting_delete": "מחיקת פרוטוקול", "site_protocols_reset": "מחיקת כל הפרוטוקולים",
+    "meeting_row_delete": "מחיקת סעיף מטיוטה", "meeting_row_release": "שחרור סעיף צהוב", "task_release": "שחרור תת-משימה",
+    "task_hygiene_reject": "סימון לא לאחד", "inbox_queue_action": "הכרעה", "inbox_queue_complete": "הכרעה",
+    "inbox_accept": "הכרעה: קבלת כל ההצעות", "task_closure": "הכרעת סגירה", "closure_bulk": "הכרעת סגירה לכמה משימות",
+    "admin_queue_review_decide": "הכרעה", "contact_delete": "מחיקת איש קשר", "contacts_bulk_delete": "מחיקת אנשי קשר",
+    "mail_review_dismiss": "התעלמות מקובץ", "site_held_dismiss": "התעלמות מקבצים", "admin_site_delete_approve": "מחיקת אתר",
+}
+
+
+def audit(site_id, action, detail=""):
+    """One line in the audit log: who, when, what. Lines older than a year are dropped."""
+    me = current_contact() if has_request_context() and "cid" in session else None
+    actor = ((f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]) if me else "המערכת")
+    now = dt.datetime.now()
+    db().execute("INSERT INTO audit_log(at, site_id, actor, action, detail) VALUES (?,?,?,?,?)",
+                 (now.isoformat(timespec="minutes"), site_id, actor, action, (detail or "")[:500]))
+    db().execute("DELETE FROM audit_log WHERE at < ?", ((now - dt.timedelta(days=AUDIT_KEEP_DAYS)).isoformat(timespec="minutes"),))
+
+
+def _audit_site(args):
+    """The site an audited request acted on, from its URL."""
+    if "site_id" in args:
+        return args["site_id"]
+    for key, sql in (("meeting_id", "SELECT site_id FROM meetings WHERE id=?"), ("task_id", "SELECT site_id FROM tasks WHERE id=?"),
+                     ("review_id", "SELECT site_id FROM mail_review WHERE id=?"), ("qid", "SELECT site_id FROM admin_queue WHERE id=?")):
+        if key in args:
+            r = db().execute(sql, (args[key],)).fetchone()
+            return r[0] if r else None
+    return None
+
+
+@app.after_request
+def _audit_request(resp):
+    if request.method != "POST" or request.endpoint not in AUDITED or resp.status_code >= 400:
+        return resp
+    try:
+        args = dict(request.view_args or {})
+        form = "; ".join(f"{k}={','.join(v)}" for k, v in request.form.lists()
+                         if k not in ("csrf_token", "next", "confirm") and any(v))
+        what = ", ".join(f"{k} {v}" for k, v in args.items() if k != "site_id")
+        audit(_audit_site(args), AUDITED[request.endpoint], " · ".join(x for x in (what, form) if x))
+        db().commit()
+    except Exception:  # the log never breaks the action itself
+        app.logger.exception("audit log")
+    return resp
+
+
+FOLLOW_UP = "מעקב"
+
+
+def may_close_follow_up(me, t):
+    """A follow-up task ('מעקב') is closed only by the platform admin or by whoever approved the protocol
+    that last updated it (TASK_MERGE_RULES §3). Other tasks: anyone allowed to close them."""
+    if (t["status"] or "") != FOLLOW_UP or (me is not None and me["is_admin"]):
+        return True
+    if me is None or not t["last_meeting_id"]:
+        return False
+    by = db().execute("SELECT approved_by FROM meetings WHERE id=?", (t["last_meeting_id"],)).fetchone()
+    name = f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]
+    return bool(by and by[0] and by[0] in (name, me["email"]))
+
+
+FOLLOW_UP_HELD = "משימת מעקב נסגרת רק באישור מי שאישר את הפרוטוקול או מנהל המערכת. נשלחה אליהם בקשת סגירה."
+
+
 @app.route("/tasks/<int:task_id>/status", methods=["POST"])
 def task_status(task_id):
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
@@ -4570,6 +4663,12 @@ def task_status(task_id):
                                message="נשלחה בקשת סגירה למפקח לאישור.")
         if new_status in LINK_STATUSES_EXCLUDED:
             abort(400)
+    if new_status in CLOSED_STATUSES and not may_close_follow_up(me, t):
+        db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
+                     (task_id, t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
+        log_task_status(task_id, new_status, "בקשת סגירה של משימת מעקב, ממתינה לאישור")
+        db().commit()
+        return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message=FOLLOW_UP_HELD)
     # who handled it: what was typed, else the person signed in
     by_name = (request.form.get("by") or "").strip() or (
         f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() if me else "") or "לא צוין"
@@ -4604,6 +4703,39 @@ def person_label(c):
         if k in keys and c[k]:
             parts.append(str(c[k]).replace(",", ", "))
     return " · ".join(p for p in parts if p)
+
+
+def site_aliases(site_id):
+    """The names the site's people were written by in protocols and that someone tied to them by hand:
+    [(alias, contact row)], longest alias first."""
+    people = {p["id"]: p for p in site_people(site_id)}
+    rows = db().execute("SELECT alias, contact_id FROM contact_aliases WHERE site_id=?", (site_id,)).fetchall()
+    out = [(r["alias"], people[r["contact_id"]]) for r in rows if r["contact_id"] in people]
+    return sorted(out, key=lambda a: -len(a[0].split()))
+
+
+def alias_contacts(site_id, text):
+    """Contact ids whose remembered name appears in the text as whole words."""
+    clean = " " + " ".join(re.sub(r"[.…,/;]+", " ", text or "").split()) + " "
+    return [p["id"] for alias, p in site_aliases(site_id) if f" {alias} " in clean]
+
+
+def remember_alias(site_id, cid, text):
+    """A person was picked by hand for a 'לטיפול' text that did not name them: the words that named nobody
+    ('סאלח', 'מאיר ק') are kept as this person's name on the site, so the next protocol links them by itself.
+    Nothing is kept when the text already names the person, names nobody new, or is long (a sentence, not a name)."""
+    people = site_people(site_id)
+    named, left = written_people(text, people, site_aliases(site_id))
+    if any(p["id"] == cid for p in named):
+        return None
+    words = [w.strip("-–()\"'") for w in left.split()]
+    words = [w for w in words if w and not w.isdigit()]
+    if not words or len(words) > 3 or all(w in NOT_A_PERSON for w in words):
+        return None
+    alias = " ".join(words)
+    db().execute("INSERT OR REPLACE INTO contact_aliases(site_id, alias, contact_id, created_at) VALUES (?,?,?,?)",
+                 (site_id, alias, cid, dt.datetime.now().isoformat(timespec="minutes")))
+    return alias
 
 
 def _full_names(site_id):
@@ -4649,6 +4781,9 @@ def suggest_assignees(task_id):
             if re.search(rf"(?<!\w){re.escape(cand)}(?!\w)", text):
                 hits.append((c["id"], cand, first, kind))
                 break
+    for cid in alias_contacts(t["site_id"], text):
+        if all(h[0] != cid for h in hits):
+            hits.append((cid, "", "", "full"))
     # "ליאור י" fits a person with that initial; a bare "ליאור" must not also be suggested
     specific_firsts = {first for _, _, first, kind in hits if kind != "first"}
     for cid, cand, first, kind in hits:
@@ -5351,6 +5486,8 @@ def task_closure(task_id, action):
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
     if not is_task_manager(current_contact(), t["site_id"]):
         abort(403)
+    if action == "approve" and not may_close_follow_up(current_contact(), t):
+        return _task_reply(task_id, url_for("site_inbox", site_id=t["site_id"]), message=FOLLOW_UP_HELD)
     if db().execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (task_id,)).fetchone():
         db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         if action == "approve":
@@ -5375,7 +5512,12 @@ def closure_bulk(site_id):
         f"""SELECT t.id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id
             WHERE t.site_id=? AND t.id IN ({",".join("?" * len(ids)) or "NULL"})""", (site_id, *ids)).fetchall()
     today = dt.date.today().isoformat()
+    me, held = current_contact(), 0
     for (tid,) in rows:
+        if action == "approve" and not may_close_follow_up(
+                me, db().execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()):
+            held += 1  # a follow-up task waits for the protocol's approver or the admin
+            continue
         db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (tid,))
         if action == "approve":
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, tid))
@@ -5385,7 +5527,7 @@ def closure_bulk(site_id):
             log_task_status(tid, "לידיעה")
     db().commit()
     word = {"approve": "נסגרו כבוצע", "keep": "נשארו פתוחות", "info": f"סומנו לידיעת {who}" if who else "סומנו לידיעה"}[action]
-    flash(f"{len(rows)} משימות {word}.")
+    flash(f"{len(rows) - held} משימות {word}." + (f" {held} משימות מעקב לא נסגרו: הן נסגרות רק באישור מי שאישר את הפרוטוקול או מנהל המערכת." if held else ""))
     return redirect(url_for("site_warnings", site_id=site_id))
 
 
@@ -6088,8 +6230,6 @@ SIDE_SITE_ITEMS = [
 SITE_HUB = [
     ("מחכה להחלטה", [
         ("החלטות שנשארו", "site_inbox", "מפרוטוקולים שפורסמו לפני המסך האחד, או שלא הוכרעו בו", "inbox"),
-        ("ממתינות לסגירה ותיקונים", "site_warnings", "לא הופיעו בפרוטוקול האחרון; סגירה של כמה יחד", "closure"),
-        ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
         ("כפילויות ואיחוד", "dedupe_hub", "משימות כפולות, המשכיות, כללי איחוד וצימודי מילים, בלשוניות", "dedupe"),
     ]),
@@ -6108,6 +6248,7 @@ SITE_HUB = [
     ]),
     ("משימות ואנשים", [
         ("לוח טיפול במשימות", "task_desk", "המשימות הפתוחות לעבודה", None),
+        ("יומן פעולות", "audit_log_view", "מי מחק, מיזג, שחרר, פרסם או הכריע, ומתי (נשמר שנה)", None),
         ("שיוך משימות", "assignments", "אחראים ומכותבים", None),
         ("אנשי קשר", "site_contacts", "", None),
         ("אחראים שחסרים באנשי הקשר", "missing_people_view", "שמות מעמודת \"לטיפול\" שאינם ברשימה: הוספה פעם אחת ושיוך המשימות", None),
@@ -6361,7 +6502,7 @@ def page(title, body, **ctx):
         embed_body = style + '<div dir="rtl" style="padding:4px 6px;background:#fff">' + body + "</div>" + PICK_SEARCH_SCRIPT
         return render_template_string(embed_body, pic_mark=_pic_mark_maker((request.view_args or {}).get("site_id")), **ctx)
     site = ctx.get("s")
-    brand = site["name"] if site is not None and "name" in site.keys() else "קבוצת הכרם"
+    brand = site["name"] if site is not None and "name" in site.keys() else "ניהול פרויקטים"
     crumbs = []
     sid = (request.view_args or {}).get("site_id") if has_request_context() else None
     if sid is not None:
@@ -6828,7 +6969,7 @@ STATUS_CLASS = {
     "לבדיקה חוזרת": "s-recheck", "ממתינה לבדיקה": "s-review", "מעוכבת": "s-hold",
     "לידיעה": "s-info", "בוצע": "s-done", "בוטלה": "s-cancel",
 }
-SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg", "קבוצת הכרם": "site-hilel14.jpg"}  # rendering shown in the site header
+SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg"}  # rendering shown in the site header
 
 
 def site_live_data(site_id):
@@ -7247,12 +7388,35 @@ app.jinja_env.globals["pager"] = pager
 TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
 WAITING_CARDS = [
-    ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_warnings", "hot"),
+    ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_inbox", "hot"),
     ("late", "משימות באיחור", "עבר תאריך היעד, או \"מיידי\"", "site_view", "hot"),
     ("drafts", "פרוטוקולים ממתינים לאישור", "הגיעו ומחכים לטיפול במסך הפרוטוקולים", "protocol_desk", "warm"),
-    ("yellow", "סעיפים צהובים", "שורות שלא נקלטו בוודאות", "yellow_view", "warm"),
     ("splits", "פרוטוקולים לתיקון", "חלקים לאיחוד ותאריכים לבדיקה", "site_split_repair", "warm"),
 ]
+
+
+TENANT_BUILDING = re.compile(r"(?:בניין|בנין|מבנה)\s*['\"׳]?\s*([א-ת](?![א-ת])|\d+|[A-Za-z](?![A-Za-z]))")
+TENANT_FLAT = re.compile(r"(?:דירה|דירת|דירות|דיר['׳])\s*(?:מס(?:פר|['׳.])?\s*)?(\d+[א-ת]?)")
+TENANT_PENTHOUSE = re.compile(r"פנטהאו[זס]")
+
+
+def tenant_unit(text):
+    """The building and apartment a tenant change is about, as a sub-category: 'בניין ב · דירה 12', 'דירה 4',
+    'פנטהאוז', or '' when the text names none (TASK_MERGE_RULES §6)."""
+    text = text or ""
+    parts = []
+    b = TENANT_BUILDING.search(text)
+    if b:
+        parts.append(f"בניין {b.group(1)}")
+    f = TENANT_FLAT.search(text)
+    if f:
+        parts.append(f"דירה {f.group(1)}")
+    elif TENANT_PENTHOUSE.search(text):
+        parts.append("פנטהאוז")
+    return " · ".join(parts)
+
+
+app.jinja_env.globals["tenant_unit"] = tenant_unit
 
 
 @app.route("/sites/<int:site_id>")
@@ -7384,6 +7548,17 @@ def site_view(site_id):
                    for n, c in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))]
     keep = dict((k, ids) for k, _, ids in filters)[f]
     shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)]
+    # Tenant changes are never merged; inside the topic they are split by building and apartment.
+    unit, unit_links = (request.args.get("unit") or "").strip(), []
+    if topic and task_hygiene.is_tenant({"topic": topic, "text": ""}):
+        units = Counter(tenant_unit(t["text"]) for t in shown_t)
+        unit_links = [{"label": u or "בלי דירה", "n": n, "on": u == unit and bool(unit),
+                       "url": url_for("site_view", site_id=site_id, f=f, topic=topic, unit=u or "-", sort=sort or None) + "#open-h"}
+                      for u, n in sorted(units.items(), key=lambda x: (x[0] == "", x[0]))]
+        for c in unit_links:
+            c["on"] = (c["label"] == unit) or (unit == "-" and c["label"] == "בלי דירה")
+        if unit:
+            shown_t = [t for t in shown_t if tenant_unit(t["text"]) == ("" if unit == "-" else unit)]
     filter_links = [{"key": k, "label": lbl, "on": k == f,
                      "n": len(open_t) if ids is None else sum(1 for t in open_t if t["id"] in ids),
                      "url": url_for("site_view", site_id=site_id, f=k, topic=topic or None, sort=sort or None)} for k, lbl, ids in filters]
@@ -7483,6 +7658,7 @@ def site_view(site_id):
 <option value="status" {% if sort == 'status' %}selected{% endif %}>סטטוס</option>
 </select> <button>מיין</button></form></div>
 {% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}
+{% if unit_links %}<nav class="chips" aria-label="לפי בניין ודירה"><a href="{{ url_for('site_view', site_id=s['id'], f=f, topic=topic, sort=sort or None) }}#open-h"{% if not unit %} class="on"{% endif %}>כל הדירות</a>{% for c in unit_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
 <div class="legend"><span><span class="led" style="background:#C62828"></span>באיחור או מיידי</span><span><span class="led" style="background:#F9A825"></span>יעד קרוב</span></div>
 {% if can_manage %}<form id="subitems-form" method="post" action="{{ url_for('task_subitems_link', site_id=s['id']) }}" style="margin:8px 0">
@@ -7728,7 +7904,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
-        topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN,
+        topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         page_url=lambda n: url_for("site_view", site_id=site_id, f=f, topic=topic or None, sort=sort or None, page=n))
 
@@ -10127,6 +10303,9 @@ def meeting_review(meeting_id):
         cid = r.get("contact_id")
         if cid is None and not r.get("skip"):
             cid = inbox.match_contact(db(), m["site_id"], r.get("assignee"))
+        if cid is None and not r.get("skip"):
+            by_alias = alias_contacts(m["site_id"], r.get("assignee"))
+            cid = by_alias[0] if len(by_alias) == 1 else None
         extra.append({"options": options, "doubt": doubt, "link": link, "cid": cid})
     live = [i for i, r in enumerate(rows) if not r.get("skip")]
     confirmed = {r[0] for r in db().execute(
@@ -10168,7 +10347,7 @@ def _person_line(t):
     return " · ".join(b for b in bits if b)
 
 
-def written_people(text, people):
+def written_people(text, people, aliases=()):
     """The site's people that a protocol's 'לטיפול' text names, in the order written, and the words left over
     that name nobody on the site yet ('סאלח אריק' with only אריק known -> [אריק], 'סאלח').
     A full name counts; a first name alone counts when only one person on the site has it."""
@@ -10178,9 +10357,17 @@ def written_people(text, people):
     for p in people:
         firsts[(p["first_name"] or "").strip()] = firsts.get((p["first_name"] or "").strip(), 0) + 1
     found = []
+    for alias, p in aliases:  # names tied to a person by hand earlier ('סאלח' is סאלח מוחמד)
+        a = alias.split()
+        for k in range(len(words) - len(a) + 1):
+            if words[k:k + len(a)] == a and not any(used[k:k + len(a)]):
+                used[k:k + len(a)] = [True] * len(a)
+                if all(p["id"] != q["id"] for _, q in found):
+                    found.append((k, p))
+                break
     for p in people:
         first, last = (p["first_name"] or "").strip(), (p["last_name"] or "").strip()
-        if not first:
+        if not first or any(p["id"] == q["id"] for _, q in found):
             continue
         for k, w in enumerate(words):
             if used[k] or w != first:
@@ -10244,12 +10431,13 @@ def missing_people(site_id, texts=None):
     [{"first", "last", "tasks", "open", "sample", "likely"}], most open tasks first. 'likely' is False for words
     that name a role or a group ('קבלן', 'כולם'), which are shown but not picked by default."""
     people = site_people(site_id)
+    aliases = site_aliases(site_id)
     found = {}
     source = texts if texts is not None else db().execute(
         "SELECT id, assignee_text, status, text FROM tasks WHERE site_id=? AND merged_into IS NULL "
         "AND COALESCE(assignee_text,'') != ''", (site_id,)).fetchall()
     for t in source:
-        _, left = written_people(t["assignee_text"], people)
+        _, left = written_people(t["assignee_text"], people, aliases)
         names = []
         for w in left.split():
             w = w.strip("-–()\"'")
@@ -10294,6 +10482,26 @@ def picked_role(form, name):
     if value == NEW_ROLE:
         value = form.get(f"{name}_new") or ""
     return _site_role_of(" ".join(value.split())[:60])
+
+
+@app.route("/sites/<int:site_id>/audit-log")
+def audit_log_view(site_id):
+    """Who deleted, merged, released, published or decided what on the site, newest first (kept a year)."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    action = request.args.get("action", "")
+    rows = db().execute("SELECT * FROM audit_log WHERE site_id=?" + (" AND action=?" if action else "") +
+                        " ORDER BY at DESC, id DESC LIMIT 500", (site_id, action) if action else (site_id,)).fetchall()
+    actions = [r[0] for r in db().execute("SELECT DISTINCT action FROM audit_log WHERE site_id=? ORDER BY action", (site_id,)).fetchall()]
+    return page("יומן פעולות - " + s["name"], """
+<p class="note">כל מחיקה, מיזוג, שחרור, פרסום והכרעה באתר: מי, מתי ומה. נשמר שנה. מוצגות 500 השורות האחרונות.</p>
+{% if actions %}<div class="chips"><a href="{{ url_for('audit_log_view', site_id=s['id']) }}" {% if not action %}class="on"{% endif %}>הכול</a>
+{% for a in actions %}<a href="{{ url_for('audit_log_view', site_id=s['id'], action=a) }}" {% if a == action %}class="on"{% endif %}>{{ a }}</a>{% endfor %}</div>{% endif %}
+<table class="cards"><tr><th>מתי</th><th>מי</th><th>פעולה</th><th>פרטים</th></tr>
+{% for r in rows %}<tr><td data-label="מתי">{{ r['at'].replace('T', ' ') }}</td><td data-label="מי">{{ r['actor'] }}</td><td data-label="פעולה"><b>{{ r['action'] }}</b></td><td data-label="פרטים">{{ r['detail'] }}</td></tr>
+{% else %}<tr><td colspan="4">עוד לא נרשמו פעולות.</td></tr>{% endfor %}</table>
+""", s=s, rows=rows, actions=actions, action=action)
 
 
 @app.route("/sites/<int:site_id>/missing-people", methods=["GET", "POST"])
@@ -10376,6 +10584,7 @@ def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
     dropped out of it. Everything else (unchanged rows, clearly new rows with a responsible) is approved as is."""
     cards = []
     people = site_people(m["site_id"])
+    aliases = site_aliases(m["site_id"])
     for i, r in enumerate(rows):
         pv = preview[i] if preview else None
         if r.get("skip") and not r.get("decided"):
@@ -10421,7 +10630,7 @@ def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
                         question="מי אחראי לסעיף? השם שבפרוטוקול לא נמצא בוודאות באנשי הקשר של האתר.")
         else:
             continue
-        named, base["leftover"] = written_people(r.get("assignee"), people)
+        named, base["leftover"] = written_people(r.get("assignee"), people, aliases)
         base["sugg"] = [(p["id"], person_label(p)) for p in named]
         if base["other"] is not None:
             base["old_html"], base["new_html"] = word_diff(base["other"]["text"], r.get("task"))
@@ -10684,6 +10893,8 @@ def yellow_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     if not is_task_manager(current_contact(), site_id):
         abort(403)
+    # Old screen: yellow rows are decided on the one protocol screen, item by item.
+    return redirect(url_for("protocol_desk", site_id=site_id))
     items = _yellow_rows(site_id)
     return page("סעיפים צהובים - " + s["name"], """
 <p class="note">סעיף צהוב נשאר בקליטה עד שמתקנים אותו או משחררים את הסימון. סעיף שנשאר צהוב בזמן הפרסום נמחק, והמחיקה נרשמת.</p>
@@ -10708,7 +10919,8 @@ def meeting_row_release(meeting_id, idx):
     rows[idx]["flags"] = []
     db().execute("UPDATE meetings SET staged_rows=? WHERE id=?", (json.dumps(rows, ensure_ascii=False), meeting_id))
     db().commit()
-    return redirect(url_for("yellow_view", site_id=m["site_id"]))
+    return redirect(request.form.get("next") if (request.form.get("next") or "").startswith("/meetings/")
+                    else url_for("protocol_desk", site_id=m["site_id"]))
 
 
 @app.route("/meetings/<int:meeting_id>/rows/<int:idx>/delete", methods=["POST"])
@@ -10722,7 +10934,8 @@ def meeting_row_delete(meeting_id, idx):
     log_dropped_row(m["site_id"], meeting_id, row, "; ".join(row.get("flags") or []) or "נמחק ידנית", "נמחק ידנית")
     db().execute("UPDATE meetings SET staged_rows=? WHERE id=?", (json.dumps(rows, ensure_ascii=False), meeting_id))
     db().commit()
-    return redirect(url_for("yellow_view", site_id=m["site_id"]))
+    return redirect(request.form.get("next") if (request.form.get("next") or "").startswith("/meetings/")
+                    else url_for("protocol_desk", site_id=m["site_id"]))
 
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
