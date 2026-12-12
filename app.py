@@ -10353,9 +10353,12 @@ def written_people(text, people, aliases=()):
     A full name counts; a first name alone counts when only one person on the site has it."""
     words = " ".join(re.sub(r"[.…,/;]+", " ", text or "").split()).split()
     used = [False] * len(words)
-    firsts = {}
+    firsts, bare = {}, {}
     for p in people:
-        firsts[(p["first_name"] or "").strip()] = firsts.get((p["first_name"] or "").strip(), 0) + 1
+        first = (p["first_name"] or "").strip()
+        firsts[first] = firsts.get(first, 0) + 1
+        if not (p["last_name"] or "").strip():
+            bare[first] = bare.get(first, 0) + 1  # people known by a first name only, as added from a protocol
     found = []
     for alias, p in aliases:  # names tied to a person by hand earlier ('סאלח' is סאלח מוחמד)
         a = alias.split()
@@ -10375,7 +10378,8 @@ def written_people(text, people, aliases=()):
             nxt = words[k + 1] if k + 1 < len(words) else ""
             if last and nxt and not used[k + 1] and (nxt == last or (len(nxt) <= 2 and last.startswith(nxt[:1]))):
                 used[k] = used[k + 1] = True
-            elif firsts.get(first) == 1:
+            elif firsts.get(first) == 1 or (not last and bare.get(first) == 1 and not _last_of_other(first, nxt, people)):
+                # a first name alone: the only one on the site, or the one person added by exactly that name
                 used[k] = True
             else:
                 continue
@@ -10384,6 +10388,20 @@ def written_people(text, people, aliases=()):
     found.sort(key=lambda x: x[0])
     left = " ".join(w for k, w in enumerate(words) if not used[k])
     return [p for _, p in found], left
+
+
+def _last_of_other(first, word, people):
+    """Whether the word after a first name is the last name, or its initial, of another person with that first name."""
+    if not word:
+        return False
+    for q in people:
+        last = (q["last_name"] or "").strip()
+        if (q["first_name"] or "").strip() == first and last and (word == last or (len(word) <= 2 and last.startswith(word[:1]))):
+            return True
+    return False
+
+
+NAME_SEPARATORS = re.compile(r"[,/;+\n]|\s[-–]\s")
 
 
 def _site_role_choices(site_id):
@@ -10437,16 +10455,19 @@ def missing_people(site_id, texts=None):
         "SELECT id, assignee_text, status, text FROM tasks WHERE site_id=? AND merged_into IS NULL "
         "AND COALESCE(assignee_text,'') != ''", (site_id,)).fetchall()
     for t in source:
-        _, left = written_people(t["assignee_text"], people, aliases)
         names = []
-        for w in left.split():
-            w = w.strip("-–()\"'")
-            if not w or w.isdigit():
+        for part in NAME_SEPARATORS.split(t["assignee_text"] or ""):
+            _, left = written_people(part, people, aliases)
+            words = [w.strip("-–()\"'") for w in left.split()]
+            words = [w for w in words if w and not w.isdigit()]
+            if len(words) == 2 and not any(w in NOT_A_PERSON for w in words) and len(words[0]) > 1:
+                names.append((words[0], words[1]))  # 'מאיר קלימי': one person, first and last name
                 continue
-            if len(w) <= 2 and names and not names[-1][1] and w not in NOT_A_PERSON:
-                names[-1] = (names[-1][0], w)  # 'מאיר ק' : the initial of the last name
-            else:
-                names.append((w, ""))
+            for w in words:
+                if len(w) <= 2 and names and not names[-1][1] and w not in NOT_A_PERSON:
+                    names[-1] = (names[-1][0], w)  # 'מאיר ק' : the initial of the last name
+                else:
+                    names.append((w, ""))
         for first, last in names:
             f = found.setdefault((first, last), {"first": first, "last": last, "tasks": 0, "open": 0, "sample": t["text"] or "",
                                                  "likely": first not in NOT_A_PERSON and len(first) > 1})
@@ -10461,7 +10482,13 @@ NEW_ROLE = "__new__"
 ROLE_PICK_JS = Markup("""<script>(function(){if(window.__rolePick)return;window.__rolePick=true;
 function sync(sel){var box=sel.parentNode.querySelector('[data-role-new]');if(!box)return;var on=sel.value==='__new__';box.hidden=!on;if(on)box.focus();}
 document.addEventListener('change',function(e){if(e.target.matches&&e.target.matches('select[data-role]'))sync(e.target);});
-document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('select[data-role]').forEach(sync);});})();</script>""")
+document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('select[data-role]').forEach(sync);});
+document.addEventListener('submit',function(e){var f=e.target,all=f.querySelector&&f.querySelector('select[name=role_all]');if(!all)return;
+function val(sel){if(!sel||!sel.value)return '';if(sel.value!=='__new__')return sel.value;var b=sel.parentNode.querySelector('[data-role-new]');return b?b.value.trim():'';}
+var missing=[];f.querySelectorAll('input[name=pick]:checked').forEach(function(c){var k=c.value,sel=f.querySelector('select[name=role_'+k+']');
+if(!val(sel)&&!val(all)){var n=f.querySelector('[name=first_'+k+']');missing.push(n?n.value:k);}});
+if(missing.length){e.preventDefault();var m=f.querySelector('[data-role-msg]');if(!m){m=document.createElement('p');m.setAttribute('data-role-msg','');m.className='flash';all.closest('.allbar').appendChild(m);}
+m.textContent='לא נוסף אף אחד: בחרו תחום למעלה, לכל המסומנים ('+missing.join(', ')+').';all.focus();all.scrollIntoView({block:'center'});}});})();</script>""")
 
 
 def role_pick(name, roles, empty="בחרו תחום", label="תחום"):
@@ -10527,8 +10554,14 @@ def missing_people_view(site_id):
             picks.append((first, " ".join((request.form.get(f"last_{k}") or "").split())[:60],
                           " ".join((request.form.get(f"org_{k}") or "").split())[:80] or all_org, role))
         added = 0
-        for first, last, org, role in picks:
-            add_site_contact(site_id, first, last, org, role)
+        for k, (first, last, org, role) in zip([k for k in request.form.getlist("pick")
+                                                 if " ".join((request.form.get(f"first_{k}") or "").split())], picks):
+            cid = add_site_contact(site_id, first, last, org, role)
+            written = " ".join((request.form.get(f"written_{k}") or "").split())[:60]
+            if written and written != f"{first} {last}".strip():
+                # the name as the protocol wrote it, when it was corrected here: the next protocol links it by itself
+                db().execute("INSERT OR REPLACE INTO contact_aliases(site_id, alias, contact_id, created_at) VALUES (?,?,?,?)",
+                             (site_id, written, cid, dt.datetime.now().isoformat(timespec="minutes")))
             added += 1
         linked = _relink_site_tasks(site_id)
         db().commit()
@@ -10546,7 +10579,7 @@ def missing_people_view(site_id):
 <div style="overflow-x:auto"><table class="cards"><tr><th>להוסיף</th><th>שם פרטי</th><th>שם משפחה</th><th>ארגון</th><th>תחום</th><th>משימות</th></tr>
 {% for f in items %}{% set k = loop.index0 %}<tr>
 <td data-label="להוסיף"><input type="checkbox" name="pick" value="{{ k }}" {% if f.likely %}checked{% endif %} aria-label="להוסיף את {{ f.first }}"></td>
-<td data-label="שם פרטי"><input name="first_{{ k }}" value="{{ f.first }}" style="width:120px"></td>
+<td data-label="שם פרטי"><input type="hidden" name="written_{{ k }}" value="{{ (f.first ~ ' ' ~ f.last)|trim }}"><input name="first_{{ k }}" value="{{ f.first }}" style="width:120px"></td>
 <td data-label="שם משפחה"><input name="last_{{ k }}" value="{{ f.last }}" style="width:120px"></td>
 <td data-label="ארגון"><input name="org_{{ k }}" placeholder="כמו למעלה" style="width:140px"></td>
 <td data-label="תחום">{{ role_pick('role_' ~ k, roles, empty='כמו למעלה') }}</td>
@@ -10690,7 +10723,7 @@ PROTOCOL_SCREEN_TPL = """
 <span class="note" style="width:100%">אפשר לשנות לאדם מסוים בשורה שלו. שורה שנשארת "כמו למעלה" מקבלת את מה שנבחר כאן.</span></div>
 {% for f in new_people %}{% set k = loop.index0 %}<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 0;border-top:1px solid #F3E2C8">
 <input type="checkbox" name="pick" value="{{ k }}" checked aria-label="להוסיף את {{ f.first }}">
-<input name="first_{{ k }}" value="{{ f.first }}" aria-label="שם פרטי" style="width:110px"><input name="last_{{ k }}" value="{{ f.last }}" placeholder="שם משפחה" aria-label="שם משפחה" style="width:110px">
+<input type="hidden" name="written_{{ k }}" value="{{ (f.first ~ ' ' ~ f.last)|trim }}"><input name="first_{{ k }}" value="{{ f.first }}" aria-label="שם פרטי" style="width:110px"><input name="last_{{ k }}" value="{{ f.last }}" placeholder="שם משפחה" aria-label="שם משפחה" style="width:110px">
 <input name="org_{{ k }}" placeholder="ארגון: כמו למעלה" aria-label="ארגון" style="width:150px">{{ role_pick('role_' ~ k, roles, empty='תחום: כמו למעלה') }}
 <span class="note">{{ f.tasks }} סעיפים</span></div>{% endfor %}
 <p><button class="primary">הוספה לאנשי הקשר</button></p></form>{{ ROLE_PICK_JS }}</details>{% endif %}
