@@ -7395,6 +7395,30 @@ WAITING_CARDS = [
 ]
 
 
+TENANT_BUILDING = re.compile(r"(?:בניין|בנין|מבנה)\s*['\"׳]?\s*([א-ת](?![א-ת])|\d+|[A-Za-z](?![A-Za-z]))")
+TENANT_FLAT = re.compile(r"(?:דירה|דירת|דירות|דיר['׳])\s*(?:מס(?:פר|['׳.])?\s*)?(\d+[א-ת]?)")
+TENANT_PENTHOUSE = re.compile(r"פנטהאו[זס]")
+
+
+def tenant_unit(text):
+    """The building and apartment a tenant change is about, as a sub-category: 'בניין ב · דירה 12', 'דירה 4',
+    'פנטהאוז', or '' when the text names none (TASK_MERGE_RULES §6)."""
+    text = text or ""
+    parts = []
+    b = TENANT_BUILDING.search(text)
+    if b:
+        parts.append(f"בניין {b.group(1)}")
+    f = TENANT_FLAT.search(text)
+    if f:
+        parts.append(f"דירה {f.group(1)}")
+    elif TENANT_PENTHOUSE.search(text):
+        parts.append("פנטהאוז")
+    return " · ".join(parts)
+
+
+app.jinja_env.globals["tenant_unit"] = tenant_unit
+
+
 @app.route("/sites/<int:site_id>")
 def site_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
@@ -7524,6 +7548,17 @@ def site_view(site_id):
                    for n, c in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))]
     keep = dict((k, ids) for k, _, ids in filters)[f]
     shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)]
+    # Tenant changes are never merged; inside the topic they are split by building and apartment.
+    unit, unit_links = (request.args.get("unit") or "").strip(), []
+    if topic and task_hygiene.is_tenant({"topic": topic, "text": ""}):
+        units = Counter(tenant_unit(t["text"]) for t in shown_t)
+        unit_links = [{"label": u or "בלי דירה", "n": n, "on": u == unit and bool(unit),
+                       "url": url_for("site_view", site_id=site_id, f=f, topic=topic, unit=u or "-", sort=sort or None) + "#open-h"}
+                      for u, n in sorted(units.items(), key=lambda x: (x[0] == "", x[0]))]
+        for c in unit_links:
+            c["on"] = (c["label"] == unit) or (unit == "-" and c["label"] == "בלי דירה")
+        if unit:
+            shown_t = [t for t in shown_t if tenant_unit(t["text"]) == ("" if unit == "-" else unit)]
     filter_links = [{"key": k, "label": lbl, "on": k == f,
                      "n": len(open_t) if ids is None else sum(1 for t in open_t if t["id"] in ids),
                      "url": url_for("site_view", site_id=site_id, f=k, topic=topic or None, sort=sort or None)} for k, lbl, ids in filters]
@@ -7623,6 +7658,7 @@ def site_view(site_id):
 <option value="status" {% if sort == 'status' %}selected{% endif %}>סטטוס</option>
 </select> <button>מיין</button></form></div>
 {% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}
+{% if unit_links %}<nav class="chips" aria-label="לפי בניין ודירה"><a href="{{ url_for('site_view', site_id=s['id'], f=f, topic=topic, sort=sort or None) }}#open-h"{% if not unit %} class="on"{% endif %}>כל הדירות</a>{% for c in unit_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
 <div class="legend"><span><span class="led" style="background:#C62828"></span>באיחור או מיידי</span><span><span class="led" style="background:#F9A825"></span>יעד קרוב</span></div>
 {% if can_manage %}<form id="subitems-form" method="post" action="{{ url_for('task_subitems_link', site_id=s['id']) }}" style="margin:8px 0">
@@ -7868,7 +7904,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
-        topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN,
+        topic_cards=topic_cards, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         page_url=lambda n: url_for("site_view", site_id=site_id, f=f, topic=topic or None, sort=sort or None, page=n))
 
