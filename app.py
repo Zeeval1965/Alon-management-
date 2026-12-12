@@ -3048,7 +3048,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
-    "yellow_view": "protocols", "protocol_desk": "protocols", "catch_up_check": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
+    "yellow_view": "protocols", "protocol_desk": "protocols", "catch_up_check": "protocols", "catch_up": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -10301,7 +10301,8 @@ def catch_up_report(site_id):
         for r in d.execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id", (site_id,)).fetchall():
             kind = norm_kind(r["kind"] or "ביצוע")
             item = {"source": "קובץ שנעצר", "name": r["filename"], "reason": r["reason"] or "", "day": None,
-                    "what": "", "action": "", "others": [], "counts": None, "rid": r["id"]}
+                    "what": "", "action": "", "others": [], "counts": None, "rid": r["id"], "kind": kind,
+                    "group": "problem", "match": None}
             path = upload_file(r["file_path"]) if r["file_path"] else None
             if path is None:
                 item.update(what="הקובץ לא שמור בשרת", action="להעלות אותו שוב, ולהתעלם מהפריט הישן")
@@ -10339,14 +10340,15 @@ def catch_up_report(site_id):
                 if best is None or order[k] < order[best[0]]:
                     best = (k, m)
             if best is None:
-                item.update(what="אין עוד סיכום לתאריך הזה", action="לקלוט")
+                item.update(what="אין עוד סיכום לתאריך הזה", action="לקלוט", group="separate")
             elif best[0] == "זהה":
-                item.update(what="זהה לסיכום שכבר במערכת", action="להתעלם: כבר נקלט")
+                item.update(what="זהה לסיכום שכבר במערכת", action="להתעלם: כבר נקלט", group="same")
             elif best[0] == "גרסה מעודכנת":
-                item.update(what="גרסה מעודכנת של סיכום שכבר במערכת",
+                item.update(what="גרסה מעודכנת של סיכום שכבר במערכת", group="update",
+                            match={"id": best[1]["id"], "status": best[1]["status"], "title": protocol_title(best[1])},
                             action="להחליף את הטיוטה" if best[1]["status"] != "published" else "לקלוט: רק השינויים יעדכנו משימות")
             else:
-                item.update(what="פגישה נפרדת באותו יום", action="לקלוט ולשמור את שני הסיכומים")
+                item.update(what="פגישה נפרדת באותו יום", action="לקלוט ולשמור את שני הסיכומים", group="separate")
             if best is None or best[0] != "זהה":
                 item["counts"] = _preview_counts(site_id, kind, rows)
             items.append(item)
@@ -10362,6 +10364,113 @@ def catch_up_report(site_id):
         d.execute("RELEASE catch_up_check")
     items.sort(key=lambda i: (i["day"] is None, i["day"] or "", i["source"] != "טיוטה"))
     return items
+
+
+CATCH_UP_CHOICES = [("dismiss", "להתעלם: כבר נקלט"), ("replace", "להחליף את הסיכום הקיים"),
+                    ("both", "לקלוט כפגישה נוספת"), ("leave", "להשאיר לטיפול ידני")]
+CATCH_UP_DEFAULT = {"same": "dismiss", "update": "replace", "separate": "both"}
+
+
+def _catch_up_take(site_id, r, kind, day, replace_id=None):
+    """Take one held file in as a draft of its date; an updated version first removes the draft it replaces.
+    A published protocol is never removed: its update is taken in beside it and only adds what changed."""
+    path = upload_file(r["file_path"])
+    if path is None:
+        return []
+    if replace_id:
+        old = db().execute("SELECT * FROM meetings WHERE id=? AND site_id=?", (replace_id, site_id)).fetchone()
+        if old is not None and old["status"] != "published":
+            db().execute("DELETE FROM meetings WHERE id=?", (replace_id,))
+            audit(site_id, "החלפת טיוטה בקליטה מרוכזת", f"{protocol_title(old)} הוחלף ב-{r['filename']}")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    meta = {"message_id": r["message_id"], "received": r["received"], "sender": r["sender"], "subject": r["subject"]}
+    ids = _ingest_pdf(site_id, data, r["filename"], kind=kind, recipients=r["recipients"] or "", meta=meta,
+                      mode="keep_both", force_date=_ddmmyy(day) if day else None)
+    db().execute("UPDATE mail_review SET status=? WHERE id=?", ("טופל" if ids else "לא נקלט", r["id"]))
+    _log_intake(site_id, "קליטה מרוכזת", f"{r['filename']}: נוצרו {len(ids)} טיוטות")
+    return ids
+
+
+def _catch_up_run(site_id):
+    """Approve the site's drafts oldest first while nothing needs a person; stop at the first that does.
+    Returns (approved count, the draft that waits, or None)."""
+    approved = 0
+    while True:
+        m = db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' "
+                         "ORDER BY meeting_date IS NULL, meeting_date, id LIMIT 1", (site_id,)).fetchone()
+        if m is None:
+            return approved, None
+        if not m["meeting_date"] or other_site_named(site_id, m["title"], m["source_name"]) or review_cards(m):
+            return approved, m
+        publish_meeting(m["id"])
+        audit(site_id, "אישור בקליטה מרוכזת", protocol_title(m))
+        db().commit()
+        approved += 1
+
+
+@app.route("/sites/<int:site_id>/catch-up", methods=["GET", "POST"])
+def catch_up(site_id):
+    """The catch-up wizard: (1) sort the held files once, a whole group at a time; (2) take them in and approve
+    the drafts in date order, each continuing the tasks of the one before; (3) stop only where a person decides."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not can_approve_protocols(current_contact(), site_id) or not is_task_manager(current_contact(), site_id):
+        abort(403)
+    if request.method == "POST":
+        if request.form.get("action") == "sort":
+            items = {i["rid"]: i for i in catch_up_report(site_id) if i.get("rid") and i["group"] != "problem"}
+            taken = dismissed = 0
+            for rid, i in sorted(items.items(), key=lambda x: (x[1]["day"] or "", x[0])):
+                choice = request.form.get(f"do_{rid}", CATCH_UP_DEFAULT.get(i["group"], "leave"))
+                r = db().execute("SELECT * FROM mail_review WHERE id=? AND site_id=? AND status='ממתין'", (rid, site_id)).fetchone()
+                if r is None or choice == "leave":
+                    continue
+                if choice == "dismiss":
+                    db().execute("UPDATE mail_review SET status='נדחה' WHERE id=?", (rid,))
+                    dismissed += 1
+                elif choice in ("replace", "both"):
+                    replace_id = (i["match"] or {}).get("id") if choice == "replace" else None
+                    taken += bool(_catch_up_take(site_id, r, i["kind"], i["day"], replace_id))
+            audit(site_id, "מיון בקליטה מרוכזת", f"נקלטו {taken}, הוסרו {dismissed}")
+            db().commit()
+            flash(f"המיון בוצע: {taken} קבצים נקלטו כטיוטות, {dismissed} הוסרו ככפולים. עכשיו אפשר לקלוט לפי הסדר.")
+        elif request.form.get("action") == "run":
+            approved, waiting = _catch_up_run(site_id)
+            if waiting is not None:
+                session["catch_up_site"] = site_id
+                flash(f"אושרו {approved} פרוטוקולים לפי הסדר. {protocol_title(waiting)} צריך את ההכרעה שלך: "
+                      f"אחרי האישור תחזור לכאן ותמשיך.")
+                return redirect(url_for("meeting_review", meeting_id=waiting["id"]))
+            session.pop("catch_up_site", None)
+            flash(f"אושרו {approved} פרוטוקולים לפי הסדר. לא נשאר מה לקלוט.")
+        return redirect(url_for("catch_up", site_id=site_id))
+    report = catch_up_report(site_id)
+    held = [i for i in report if i.get("rid") and i["group"] != "problem"]
+    problems = [i for i in report if i.get("rid") and i["group"] == "problem"]
+    drafts = db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' "
+                          "ORDER BY meeting_date IS NULL, meeting_date, id", (site_id,)).fetchall()
+    groups = Counter(i["group"] for i in held)
+    return page("השלמת פרוטוקולים", """
+<style>.cstep{background:#fff;border:1px solid #DADDE3;border-radius:12px;padding:14px 16px;margin:0 0 14px}.cstep.off{opacity:.55}
+.cgrp{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.cgrp span{border-radius:999px;padding:6px 12px;font-weight:700}
+.cstep h2{margin:0 0 6px;font-size:19px}.cstep button.primary{min-height:48px;width:100%;font-size:17px}</style>
+<p class="note">קליטה מרוכזת: מיון הקבצים שנעצרו פעם אחת, קליטה לפי סדר התאריכים כך שכל פרוטוקול ממשיך ומאחד את המשימות של הקודם, ועצירה רק בפרוטוקול שיש בו הכרעה. <a href="{{ url_for('catch_up_check', site_id=s['id']) }}">הדוח המלא (בלי שינוי)</a></p>
+<section class="cstep{% if not held %} off{% endif %}"><h2>שלב 1: מה זה כל קובץ</h2>
+{% if held %}<div class="cgrp"><span style="background:#F3FAF4">זהים לקובץ שכבר נקלט: {{ groups['same'] }}</span><span style="background:#FFF8EE">גרסה מעודכנת: {{ groups['update'] }}</span><span style="background:#EEF4FF">פגישה נפרדת או תאריך חדש: {{ groups['separate'] }}</span></div>
+<form method="post"><input type="hidden" name="action" value="sort">
+<div style="overflow-x:auto"><table class="cards"><tr><th>תאריך</th><th>קובץ</th><th>מה זה</th><th>לעשות</th></tr>
+{% for i in held %}<tr><td data-label="תאריך">{{ i.day|ddmmyy if i.day else '—' }}</td><td data-label="קובץ">{{ i.name }}{% if i.match %}<div class="note">מול: {{ i.match.title }} ({{ 'פורסם' if i.match.status == 'published' else 'טיוטה' }})</div>{% endif %}</td>
+<td data-label="מה זה"><b>{{ i.what }}</b>{% for o in i.others %}<div class="note">{{ o.title }}: {{ o.share }}% שורות זהות</div>{% endfor %}</td>
+<td data-label="לעשות"><select name="do_{{ i.rid }}" aria-label="מה לעשות ב-{{ i.name }}">{% for v, label in choices %}{% if v != 'replace' or i.match %}<option value="{{ v }}" {% if v == defaults.get(i.group) %}selected{% endif %}>{{ label }}</option>{% endif %}{% endfor %}</select></td></tr>{% endfor %}</table></div>
+<p><button class="primary">אישור המיון: קליטה של מה שנבחר</button></p></form>
+{% else %}<p>אין קבצים שנעצרו למיון.</p>{% endif %}
+{% if problems %}<p class="note">{{ problems|length }} קבצים צריכים טיפול ידני (אין שורות, אין תאריך או שהקובץ לא שמור) ונשארים במסך הפרוטוקולים.</p>{% endif %}</section>
+<section class="cstep{% if held or not drafts %} off{% endif %}"><h2>שלב 2: קליטה לפי סדר התאריכים</h2>
+<p>{{ drafts|length }} טיוטות{% if drafts %}, מ-{{ drafts[0]['meeting_date']|ddmmyy }} עד {{ drafts[-1]['meeting_date']|ddmmyy }}{% endif %}. פרוטוקול שאין בו מה להכריע מאושר לבד, וכל אחד ממשיך את המשימות של הקודם.</p>
+{% if drafts and not held %}<form method="post"><input type="hidden" name="action" value="run"><button class="primary">קליטה לפי הסדר</button></form>{% elif held %}<p class="note">קודם מסיימים את שלב 1.</p>{% endif %}</section>
+<section class="cstep off"><h2>שלב 3: רק מה שצריך אותך</h2><p>הקליטה נעצרת בפרוטוקול שיש בו סעיף לא ברור, ופותחת אותו במסך הפרוטוקול. אחרי האישור חוזרים לכאן וממשיכים.</p></section>
+<p><a href="{{ url_for('protocol_desk', site_id=s['id']) }}">חזרה למסך הפרוטוקולים</a></p>
+""", s=s, held=held, problems=problems, drafts=drafts, groups=groups, choices=CATCH_UP_CHOICES, defaults=CATCH_UP_DEFAULT)
 
 
 @app.route("/sites/<int:site_id>/catch-up-check")
@@ -10687,7 +10796,7 @@ def protocol_desk(site_id):
 <b style="font-size:30px;color:var(--red)">{{ incoming|length }}</b>
 <span style="line-height:1.4">{{ 'פרוטוקולים מחכים לך' if incoming else 'אין פרוטוקולים שמחכים לך' }}<br><span class="note">{{ held|length }} קבצים שנעצרו · {{ drafts|length }} טיוטות</span></span>
 <a href="{{ url_for('meeting_upload', site_id=s['id']) }}" style="margin-inline-start:auto;padding:8px 12px;border:1px solid #DADDE3;border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">+ העלאה</a></div>
-{% if incoming|length > 1 %}<p style="margin:0 0 8px"><a href="{{ url_for('catch_up_check', site_id=s['id']) }}" style="display:inline-block;padding:10px 14px;border:1px solid var(--ink);border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">בדיקה לפני קליטה מרוכזת (בלי לשנות כלום)</a></p>{% endif %}
+{% if incoming|length > 1 %}<p style="margin:0 0 8px"><a href="{{ url_for('catch_up', site_id=s['id']) }}" style="display:inline-block;padding:10px 14px;border:1px solid var(--ink);border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">קליטה מרוכזת של כל הממתינים</a> <a href="{{ url_for('catch_up_check', site_id=s['id']) }}" class="note">בדיקה בלבד</a></p>{% endif %}
 {% if incoming %}<div id="desk-filter" style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px">
 <button type="button" data-f="" class="dchip on">הכול {{ incoming|length }}</button>
 {% if held %}<button type="button" data-f="held" class="dchip">חסר משהו {{ held|length }}</button>{% endif %}
@@ -11172,6 +11281,48 @@ def _parse_link(value):
     return None
 
 
+def _row_extras(m, rows, preview, cands):
+    """Per row of a draft: the tasks to choose from, whether it needs a decision, and the suggested person."""
+    extra = []
+    for i, r in enumerate(rows):
+        pv = preview[i] if preview else None
+        options = []
+        for t, share in cands[i]:
+            options.append({"task": t, "share": share})
+        for t in ((pv or {}).get("task"), (pv or {}).get("parent")):
+            if t is not None and all(o["task"]["id"] != t["id"] for o in options):
+                options.insert(0, {"task": t, "share": None})
+        link = r.get("link") or {}
+        if link.get("id") and all(o["task"]["id"] != link["id"] for o in options):
+            t = db().execute("SELECT * FROM tasks WHERE id=? AND site_id=?", (link["id"], m["site_id"])).fetchone()
+            if t is not None:
+                options.insert(0, {"task": t, "share": None})
+        doubt = bool(pv and not link and not r.get("skip") and (
+            pv["tag"] == "sub" or (pv["tag"] == "new" and cands[i] and cands[i][0][1] >= 100 * ROW_DOUBT_MIN)))
+        cid = r.get("contact_id")
+        if cid is None and not r.get("skip"):
+            cid = inbox.match_contact(db(), m["site_id"], r.get("assignee"))
+        if cid is None and not r.get("skip"):
+            by_alias = alias_contacts(m["site_id"], r.get("assignee"))
+            cid = by_alias[0] if len(by_alias) == 1 else None
+        extra.append({"options": options, "doubt": doubt, "link": link, "cid": cid})
+    return extra
+
+
+def review_cards(m):
+    """The decision cards a draft would show on the protocol screen (none: nothing for a person to decide)."""
+    rows = json.loads(m["staged_rows"] or "[]")
+    preview, history_only = row_preview(m)
+    cands = row_candidates(m["site_id"], m["kind"], rows)
+    gone = gone_preview(m, preview, history_only)
+    gone_saved = _review_state(m).get("gone", {})
+    extra = _row_extras(m, rows, preview, cands)
+    confirmed = {r[0] for r in db().execute(
+        "SELECT DISTINCT a.task_id FROM task_assignments a JOIN tasks t ON t.id = a.task_id "
+        "WHERE t.site_id=? AND a.confirmed=1", (m["site_id"],)).fetchall()}
+    return _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved)
+
+
 @app.route("/meetings/<int:meeting_id>/review", methods=["GET", "POST"])
 def meeting_review(meeting_id):
     """The one protocol screen: date, title line and original PDF; every row with what publishing will do,
@@ -11246,6 +11397,8 @@ def meeting_review(meeting_id):
             res = publish_meeting(meeting_id)
             flash(f"הפרוטוקול והמשימות שלו אושרו: {res['published']} משימות עודכנו."
                   if not res.get("already") else "הפרוטוקול כבר פורסם")
+            if session.get("catch_up_site") == m["site_id"]:
+                return redirect(url_for("catch_up", site_id=m["site_id"]))
             nxt = db().execute("SELECT id FROM meetings WHERE site_id=? AND status!='published' "
                                "ORDER BY meeting_date IS NULL, meeting_date, id LIMIT 1", (m["site_id"],)).fetchone()
             if nxt is not None or db().execute("SELECT 1 FROM mail_review WHERE site_id=? AND status='ממתין'",
@@ -11270,29 +11423,7 @@ def meeting_review(meeting_id):
         db().commit()
     people = site_people(m["site_id"])
     names = {c["id"]: f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() for c in people}
-    extra = []  # per row: what to choose from, whether it needs a decision, the suggested person
-    for i, r in enumerate(rows):
-        pv = preview[i] if preview else None
-        options = []
-        for t, share in cands[i]:
-            options.append({"task": t, "share": share})
-        for t in ((pv or {}).get("task"), (pv or {}).get("parent")):
-            if t is not None and all(o["task"]["id"] != t["id"] for o in options):
-                options.insert(0, {"task": t, "share": None})
-        link = r.get("link") or {}
-        if link.get("id") and all(o["task"]["id"] != link["id"] for o in options):
-            t = db().execute("SELECT * FROM tasks WHERE id=? AND site_id=?", (link["id"], m["site_id"])).fetchone()
-            if t is not None:
-                options.insert(0, {"task": t, "share": None})
-        doubt = bool(pv and not link and not r.get("skip") and (
-            pv["tag"] == "sub" or (pv["tag"] == "new" and cands[i] and cands[i][0][1] >= 100 * ROW_DOUBT_MIN)))
-        cid = r.get("contact_id")
-        if cid is None and not r.get("skip"):
-            cid = inbox.match_contact(db(), m["site_id"], r.get("assignee"))
-        if cid is None and not r.get("skip"):
-            by_alias = alias_contacts(m["site_id"], r.get("assignee"))
-            cid = by_alias[0] if len(by_alias) == 1 else None
-        extra.append({"options": options, "doubt": doubt, "link": link, "cid": cid})
+    extra = _row_extras(m, rows, preview, cands)
     live = [i for i, r in enumerate(rows) if not r.get("skip")]
     confirmed = {r[0] for r in db().execute(
         "SELECT DISTINCT a.task_id FROM task_assignments a JOIN tasks t ON t.id = a.task_id "
