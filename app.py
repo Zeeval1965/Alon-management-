@@ -158,6 +158,10 @@ CREATE TABLE IF NOT EXISTS task_keywords (
   task_id INTEGER NOT NULL, keyword TEXT NOT NULL, PRIMARY KEY(task_id, keyword)
 );
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS contact_aliases (
+  site_id INTEGER NOT NULL, alias TEXT NOT NULL, contact_id INTEGER NOT NULL, created_at TEXT,
+  PRIMARY KEY(site_id, alias)
+);
 CREATE TABLE IF NOT EXISTS site_delete_requests (
   token_hash TEXT PRIMARY KEY, site_id INTEGER NOT NULL, requested_by TEXT, created_at TEXT, expires_at TEXT
 );
@@ -1159,6 +1163,7 @@ def publish_meeting(meeting_id):
         used.add((task_id, day))
         if r.get("contact_id") in members:
             chosen[task_id] = r["contact_id"]
+            remember_alias(site_id, r["contact_id"], r.get("assignee"))
 
     # Decisions written in a protocol ('החלטה') are stored by topic, once per text and date.
     for r in rows:
@@ -4055,6 +4060,7 @@ def assign_task(task_id):
     if not member:
         abort(400)
     _confirm_assignment(task_id, cid)
+    remember_alias(t["site_id"], cid, db().execute("SELECT assignee_text FROM tasks WHERE id=?", (task_id,)).fetchone()[0])
     db().commit()
     if request.form.get("stay") == "1":
         # from the site page: the task stays in its list and its "לטיפול" cell shows the new name
@@ -4606,6 +4612,39 @@ def person_label(c):
     return " · ".join(p for p in parts if p)
 
 
+def site_aliases(site_id):
+    """The names the site's people were written by in protocols and that someone tied to them by hand:
+    [(alias, contact row)], longest alias first."""
+    people = {p["id"]: p for p in site_people(site_id)}
+    rows = db().execute("SELECT alias, contact_id FROM contact_aliases WHERE site_id=?", (site_id,)).fetchall()
+    out = [(r["alias"], people[r["contact_id"]]) for r in rows if r["contact_id"] in people]
+    return sorted(out, key=lambda a: -len(a[0].split()))
+
+
+def alias_contacts(site_id, text):
+    """Contact ids whose remembered name appears in the text as whole words."""
+    clean = " " + " ".join(re.sub(r"[.…,/;]+", " ", text or "").split()) + " "
+    return [p["id"] for alias, p in site_aliases(site_id) if f" {alias} " in clean]
+
+
+def remember_alias(site_id, cid, text):
+    """A person was picked by hand for a 'לטיפול' text that did not name them: the words that named nobody
+    ('סאלח', 'מאיר ק') are kept as this person's name on the site, so the next protocol links them by itself.
+    Nothing is kept when the text already names the person, names nobody new, or is long (a sentence, not a name)."""
+    people = site_people(site_id)
+    named, left = written_people(text, people, site_aliases(site_id))
+    if any(p["id"] == cid for p in named):
+        return None
+    words = [w.strip("-–()\"'") for w in left.split()]
+    words = [w for w in words if w and not w.isdigit()]
+    if not words or len(words) > 3 or all(w in NOT_A_PERSON for w in words):
+        return None
+    alias = " ".join(words)
+    db().execute("INSERT OR REPLACE INTO contact_aliases(site_id, alias, contact_id, created_at) VALUES (?,?,?,?)",
+                 (site_id, alias, cid, dt.datetime.now().isoformat(timespec="minutes")))
+    return alias
+
+
 def _full_names(site_id):
     rows = db().execute(
         """SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m
@@ -4649,6 +4688,9 @@ def suggest_assignees(task_id):
             if re.search(rf"(?<!\w){re.escape(cand)}(?!\w)", text):
                 hits.append((c["id"], cand, first, kind))
                 break
+    for cid in alias_contacts(t["site_id"], text):
+        if all(h[0] != cid for h in hits):
+            hits.append((cid, "", "", "full"))
     # "ליאור י" fits a person with that initial; a bare "ליאור" must not also be suggested
     specific_firsts = {first for _, _, first, kind in hits if kind != "first"}
     for cid, cand, first, kind in hits:
@@ -10127,6 +10169,9 @@ def meeting_review(meeting_id):
         cid = r.get("contact_id")
         if cid is None and not r.get("skip"):
             cid = inbox.match_contact(db(), m["site_id"], r.get("assignee"))
+        if cid is None and not r.get("skip"):
+            by_alias = alias_contacts(m["site_id"], r.get("assignee"))
+            cid = by_alias[0] if len(by_alias) == 1 else None
         extra.append({"options": options, "doubt": doubt, "link": link, "cid": cid})
     live = [i for i, r in enumerate(rows) if not r.get("skip")]
     confirmed = {r[0] for r in db().execute(
@@ -10168,7 +10213,7 @@ def _person_line(t):
     return " · ".join(b for b in bits if b)
 
 
-def written_people(text, people):
+def written_people(text, people, aliases=()):
     """The site's people that a protocol's 'לטיפול' text names, in the order written, and the words left over
     that name nobody on the site yet ('סאלח אריק' with only אריק known -> [אריק], 'סאלח').
     A full name counts; a first name alone counts when only one person on the site has it."""
@@ -10178,9 +10223,17 @@ def written_people(text, people):
     for p in people:
         firsts[(p["first_name"] or "").strip()] = firsts.get((p["first_name"] or "").strip(), 0) + 1
     found = []
+    for alias, p in aliases:  # names tied to a person by hand earlier ('סאלח' is סאלח מוחמד)
+        a = alias.split()
+        for k in range(len(words) - len(a) + 1):
+            if words[k:k + len(a)] == a and not any(used[k:k + len(a)]):
+                used[k:k + len(a)] = [True] * len(a)
+                if all(p["id"] != q["id"] for _, q in found):
+                    found.append((k, p))
+                break
     for p in people:
         first, last = (p["first_name"] or "").strip(), (p["last_name"] or "").strip()
-        if not first:
+        if not first or any(p["id"] == q["id"] for _, q in found):
             continue
         for k, w in enumerate(words):
             if used[k] or w != first:
@@ -10244,12 +10297,13 @@ def missing_people(site_id, texts=None):
     [{"first", "last", "tasks", "open", "sample", "likely"}], most open tasks first. 'likely' is False for words
     that name a role or a group ('קבלן', 'כולם'), which are shown but not picked by default."""
     people = site_people(site_id)
+    aliases = site_aliases(site_id)
     found = {}
     source = texts if texts is not None else db().execute(
         "SELECT id, assignee_text, status, text FROM tasks WHERE site_id=? AND merged_into IS NULL "
         "AND COALESCE(assignee_text,'') != ''", (site_id,)).fetchall()
     for t in source:
-        _, left = written_people(t["assignee_text"], people)
+        _, left = written_people(t["assignee_text"], people, aliases)
         names = []
         for w in left.split():
             w = w.strip("-–()\"'")
@@ -10376,6 +10430,7 @@ def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
     dropped out of it. Everything else (unchanged rows, clearly new rows with a responsible) is approved as is."""
     cards = []
     people = site_people(m["site_id"])
+    aliases = site_aliases(m["site_id"])
     for i, r in enumerate(rows):
         pv = preview[i] if preview else None
         if r.get("skip") and not r.get("decided"):
@@ -10421,7 +10476,7 @@ def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
                         question="מי אחראי לסעיף? השם שבפרוטוקול לא נמצא בוודאות באנשי הקשר של האתר.")
         else:
             continue
-        named, base["leftover"] = written_people(r.get("assignee"), people)
+        named, base["leftover"] = written_people(r.get("assignee"), people, aliases)
         base["sugg"] = [(p["id"], person_label(p)) for p in named]
         if base["other"] is not None:
             base["old_html"], base["new_html"] = word_diff(base["other"]["text"], r.get("task"))

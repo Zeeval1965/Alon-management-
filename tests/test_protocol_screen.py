@@ -404,3 +404,55 @@ class RolePickTests(MissingPeopleTests):
         ok = c.post("/sites/1/contacts/quick", data={"first_name": "ספיר", "role": "__new__", "role_new": "חשמלאי"}).get_json()
         self.assertEqual(self.db_val("SELECT site_role FROM memberships WHERE contact_id=? AND site_id=1", (ok["id"],)), "חשמלאי")
 
+
+class NameMemoryTests(AppTestCase):
+    """A person picked by hand for a name the protocol wrote differently: the name is kept for the next protocol."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('s@t', 'סאלח', 'מוחמד')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'קבלן')", (self.cid,))
+            d.commit()
+
+    def _publish(self, assignee, contact=None, text="בדיקת איטום מרפסות בכל הקומות"):
+        r = row(text, assignee=assignee)
+        if contact:
+            r["contact_id"] = contact
+        with A.app.app_context():
+            mid = A.db().execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'x.pdf', ?, '2026-12-08')",
+                                 (json.dumps([r], ensure_ascii=False),)).lastrowid
+            A.db().commit()
+            A.publish_meeting(mid)
+        return mid
+
+    def test_hand_pick_is_remembered_and_used_next_time(self):
+        self._publish("אבו חסן", contact=self.cid)
+        self.assertEqual(self.db_val("SELECT contact_id FROM contact_aliases WHERE site_id=1 AND alias='אבו חסן'"), self.cid)
+        self._publish("אבו חסן", text="הזמנת חלונות אלומיניום לכל הדירות")
+        tid = self.db_val("SELECT id FROM tasks WHERE text LIKE 'הזמנת חלונות%'")
+        self.assertEqual(self.db_val("SELECT confirmed FROM task_assignments WHERE task_id=? AND contact_id=?", (tid, self.cid)), 1)
+
+    def test_whole_name_kept_when_nothing_else_named(self):
+        self._publish("הקבלן הראשי ס.", contact=self.cid)
+        self.assertEqual(self.db_val("SELECT alias FROM contact_aliases WHERE site_id=1"), "הקבלן הראשי ס")
+
+    def test_nothing_kept_when_text_already_names_the_person_or_is_long(self):
+        self._publish("סאלח מוחמד", contact=self.cid)
+        self._publish("מי שיתאם עם המפקח והאדריכל לגבי", contact=self.cid, text="תיאום ביקור באתר עם כל היועצים")
+        self.assertIsNone(self.db_val("SELECT alias FROM contact_aliases"))
+
+    def test_remembered_name_is_not_listed_as_missing(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO contact_aliases(site_id, alias, contact_id) VALUES (1, 'אבו', ?)", (self.cid,))
+            A.db().commit()
+            names = [f["first"] for f in A.missing_people(1, texts=[{"assignee_text": "אבו", "status": "פתוחה", "text": "x"}])]
+        self.assertNotIn("אבו", names)
+
+    def test_names_are_kept_per_site(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO contact_aliases(site_id, alias, contact_id) VALUES (1, 'אבו', ?)", (self.cid,))
+            A.db().commit()
+            self.assertEqual(A.alias_contacts(1, "אבו"), [self.cid])
+            self.assertEqual(A.alias_contacts(2, "אבו"), [])
+
