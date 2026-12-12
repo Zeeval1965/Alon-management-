@@ -6428,6 +6428,14 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .wchips{display:flex;flex-wrap:wrap;gap:6px}.wchip{border-radius:999px;padding:3px 10px;font-size:13px;font-weight:600;background:#EEF1F5;color:#36404D}
 .wchip.hot{background:#FDECEC;color:#9B1C1C}.wchip.warm{background:#FFF1DC;color:#8A4B00}.wchip.cool{background:#E3F0FF;color:#1B4F8C}
 .wworst{color:var(--gray);font-size:13px}
+.bcard{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;color:var(--ink);text-decoration:none;background:#fff}
+.bhead{background:#2E7D32;color:#fff;padding:10px 14px}.bcard .bhead small,.brole{color:#fff;opacity:.88;font-size:13px}
+.bcard.t-hot .bhead{background:#C62828}.bcard.t-warm .bhead{background:#B85C00}.bcard.t-cool .bhead{background:#1565C0}.bcard.noone .bhead{background:#5B6B80}
+.bbody{display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px}
+.bcard:hover{border-color:#9AA3AF}.bcard.on{outline:2px solid var(--ink)}
+.leds{display:flex;flex-wrap:wrap;gap:3px}.bled{display:inline-block;width:9px;height:14px;border-radius:2px;background:#43A047}
+.l-late{background:#E53935}.l-unt{background:#FB8C00}.l-back{background:#1E88E5}.l-ok{background:#43A047}.l-def{background:#B0BEC5}
+.wlegend .bled{height:12px;margin-inline-start:8px}.held{display:block}
 .topics .tname{font-weight:700;font-size:16px;overflow-wrap:anywhere}.topics b{font-size:26px;line-height:1.1;color:#2F3B4C}.topics small{color:var(--gray);font-size:13px}
 .topicon{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .pager{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:12px 0;color:var(--gray);font-size:14px}
@@ -7776,6 +7784,100 @@ def topic_watch(site_id, tasks, open_t, topic_of, sched, late_ids, untreated_ids
     return cards, quiet
 
 
+BALL_NOONE = "בלי אחראי"
+BALL_CARDS_SHOWN = 5  # the parties holding the most shown at once; the rest under "המשך"
+BALL_LED = {"late": "באיחור", "unt": "לא טופלה", "back": "חוזרת לטיפול", "ok": "בזמן", "def": "נדחתה"}
+
+
+def ball_holders(site_id, open_t):
+    """task_id -> {"key", "name", "role"} for who must act now: the responsible person (or the first confirmed one),
+    grouped by their organisation when they have one, else by name; tasks with a written name only are grouped by
+    that name, and tasks with no one under "בלי אחראי"."""
+    ids = [t["id"] for t in open_t]
+    if not ids:
+        return {}
+    roles = {r[0]: r[1] for r in db().execute("SELECT contact_id, site_role FROM memberships WHERE site_id=?", (site_id,))}
+    who = {}
+    for r in db().execute(
+            f"""SELECT a.task_id, c.id, c.first_name, c.last_name, c.org, c.role FROM task_assignments a
+                JOIN contacts c ON c.id = a.contact_id
+                WHERE a.task_id IN ({",".join("?" * len(ids))}) AND (a.confirmed=1 OR a.is_responsible=1)
+                ORDER BY a.is_responsible DESC, a.confirmed DESC, a.id""", ids).fetchall():
+        if r[0] in who:
+            continue
+        name = f"{r[2] or ''} {r[3] or ''}".strip()
+        org = clean_topic(r[4] or "")
+        who[r[0]] = {"key": org or name or BALL_NOONE, "name": name, "role": roles.get(r[1]) or (r[5] or "")}
+    for t in open_t:
+        if t["id"] not in who:
+            written = clean_topic(t["assignee_text"] or "")
+            who[t["id"]] = {"key": written or BALL_NOONE, "name": "", "role": ""}
+    return who
+
+
+def ball_days(open_t):
+    """task_id -> whole days since the task last changed hands or status (or since it opened)."""
+    ids = [t["id"] for t in open_t]
+    if not ids:
+        return {}
+    since = {t["id"]: (t["created_at"] or "")[:10] for t in open_t}
+    for tid, at in db().execute(
+            f"SELECT task_id, MAX(changed_at) FROM task_status_log WHERE task_id IN ({','.join('?' * len(ids))}) GROUP BY task_id",
+            ids).fetchall():
+        if at and at[:10] > since.get(tid, ""):
+            since[tid] = at[:10]
+    today, out = dt.date.today(), {}
+    for tid, d in since.items():
+        try:
+            out[tid] = max((today - dt.date.fromisoformat(d)).days, 0)
+        except ValueError:
+            pass
+    return out
+
+
+def ball_court(site_id, open_t, holders, held, sched, late_ids, untreated_ids, returned_ids):
+    """Cards per party holding open tasks, worst first: one LED per open task by its state, counts, the average days
+    late, and the task they have held the longest."""
+    by = {}
+    for t in open_t:
+        by.setdefault(holders[t["id"]]["key"], []).append(t)
+    cards = []
+    for key, rows in by.items():
+        def state(t):
+            if t["id"] in late_ids:
+                return "late"
+            if t["id"] in untreated_ids:
+                return "unt"
+            if t["id"] in returned_ids:
+                return "back"
+            return "def" if t["status"] == DEFERRED_STATUS else "ok"
+        st = {t["id"]: state(t) for t in rows}
+        order = ["late", "unt", "back", "ok", "def"]
+        rows.sort(key=lambda t: (order.index(st[t["id"]]), -held.get(t["id"], 0)))
+        n = Counter(st.values())
+        days = [-sched[t["id"]]["days"] for t in rows if st[t["id"]] == "late"
+                and sched.get(t["id"], {}).get("days") is not None and sched[t["id"]]["days"] < 0]
+        oldest = max(rows, key=lambda t: held.get(t["id"], 0))
+        roles = Counter(holders[t["id"]]["role"] for t in rows if holders[t["id"]]["role"])
+        chips = []
+        if n["late"]:
+            chips.append({"tone": "hot", "text": f"{n['late']} באיחור" + (f" · ממוצע {round(sum(days) / len(days))} ימים" if days else "")})
+        if n["unt"]:
+            chips.append({"tone": "warm", "text": f"{n['unt']} לא טופלו"})
+        if n["back"]:
+            chips.append({"tone": "cool", "text": f"{n['back']} חוזרות לטיפול"})
+        if n["def"]:
+            chips.append({"tone": "", "text": f"{n['def']} נדחו לטיפול בהמשך"})
+        tone = "hot" if n["late"] else "warm" if n["unt"] else "cool" if n["back"] else "ok"
+        cards.append({"key": key, "role": roles.most_common(1)[0][0] if roles else "", "open": len(rows),
+                      "leds": [{"s": st[t["id"]], "title": f"{task_label(t['public_no'])} · {BALL_LED[st[t['id']]]}"} for t in rows],
+                      "chips": chips, "tone": tone, "noone": key == BALL_NOONE,
+                      "oldest": f"{(oldest['text'] or '')[:50]} · {held.get(oldest['id'], 0)} ימים" if held.get(oldest["id"]) else "",
+                      "_k": (key == BALL_NOONE, -n["late"], -n["unt"], -n["back"], -len(rows), key)})
+    cards.sort(key=lambda c: c["_k"])
+    return cards
+
+
 WATCH_CARDS_SHOWN = 5  # the worst topics shown at once; the rest under "המשך"
 TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
@@ -7974,8 +8076,16 @@ def site_view(site_id):
                    for n, c in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))]
     watch_cards, quiet_cards = topic_watch(site_id, tasks, open_t, topic_of, sched, late_ids, set(untreated),
                                            returned_ids, topic_cards)
+    # Who holds the ball: per party (organisation, else person), what is open with them and for how long.
+    holders, held = ball_holders(site_id, open_t), ball_days(open_t)
+    ball_cards = ball_court(site_id, open_t, holders, held, sched, late_ids, set(untreated), returned_ids) if can_manage else []
+    who = (request.args.get("who") or "").strip()
+    for c in ball_cards:
+        c["on"] = c["key"] == who
+        c["url"] = url_for("site_view", site_id=site_id, f="all", who=c["key"]) + "#open-h"
     keep = dict((k, ids) for k, _, ids in filters)[f]
-    shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)]
+    shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)
+               and (not who or holders[t["id"]]["key"] == who)]
     # Tenant changes are never merged; inside the topic they are split by building and apartment.
     unit, unit_links = (request.args.get("unit") or "").strip(), []
     if topic and task_hygiene.is_tenant({"topic": topic, "text": ""}):
@@ -8047,6 +8157,15 @@ def site_view(site_id):
 {% else %}<p class="note">אין נושאים עם משימות פתוחות.</p>{% endif %}
 {% if quiet_cards %}<details class="more"><summary>נושאים בלי פתוחות ({{ quiet_cards|length }})</summary><div class="topics">{% for c in quiet_cards %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
 </section>{% endif %}
+{% if ball_cards %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">נורה לכל משימה פתוחה, מהתקוע ביותר</span></h2>
+{% macro bcard(c) %}<a class="bcard t-{{ c.tone }}{% if c.noone %} noone{% endif %}{% if c.on %} on{% endif %}" href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}><span class="whead bhead"><span class="tname">{{ c.key }}</span>{% if c.role %}<span class="brole">{{ c.role }}</span>{% endif %}<small>{{ c.open }} פתוחות</small></span>
+<span class="bbody"><span class="leds" role="img" aria-label="{% for l in c.leds %}{{ l.title }}{% if not loop.last %}, {% endif %}{% endfor %}">{% for l in c.leds %}<span class="bled l-{{ l.s }}" title="{{ l.title }}"></span>{% endfor %}</span>
+{% if c.chips %}<span class="wchips">{% for ch in c.chips %}<span class="wchip {{ ch.tone }}">{{ ch.text }}</span>{% endfor %}</span>{% endif %}
+{% if c.oldest %}<small class="wworst">הכי ותיקה אצלו: {{ c.oldest }}</small>{% endif %}</span></a>{% endmacro %}
+<div class="wcards">{% for c in ball_cards[:ball_more] %}{{ bcard(c) }}{% endfor %}</div>
+{% if ball_cards|length > ball_more %}<details class="more"><summary>המשך: עוד {{ ball_cards|length - ball_more }} גורמים עם פתוחות</summary><div class="wcards">{% for c in ball_cards[ball_more:] %}{{ bcard(c) }}{% endfor %}</div></details>{% endif %}
+<p class="note wlegend">{% for k, v in ball_led.items() %}<span class="bled l-{{ k }}"></span> {{ v }} {% endfor %}</p>
+</section>{% endif %}
 </div>
 <aside class="sitestats" aria-labelledby="wait-h">
 <h2 id="wait-h">מחכה לטיפולך</h2>
@@ -8102,7 +8221,7 @@ def site_view(site_id):
 <option value="moves" {% if sort == 'moves' %}selected{% endif %}>מספר דחיות (הרבה קודם)</option>
 <option value="opened" {% if sort == 'opened' %}selected{% endif %}>תאריך פתיחה (הוותיקות קודם)</option>
 </select> <button>מיין</button></form></div>
-{% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}
+{% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}{% if who %}<p class="topicon">אצל: <b>{{ who }}</b> <a href="{{ clear_who }}">הצגת כולם ✕</a></p>{% endif %}
 {% if unit_links %}<nav class="chips" aria-label="לפי בניין ודירה"><a href="{{ url_for('site_view', site_id=s['id'], f=f, topic=topic, sort=sort or None) }}#open-h"{% if not unit %} class="on"{% endif %}>כל הדירות</a>{% for c in unit_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
 <div class="legend"><span><span class="led" style="background:#C62828"></span>באיחור או מיידי</span><span><span class="led" style="background:#F9A825"></span>יעד קרוב</span></div>
@@ -8112,7 +8231,7 @@ def site_view(site_id):
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th style="min-width:230px">לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in page_t %}{% if loop.changed(t['topic']|ctopic) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ t['topic']|ctopic or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}{% if held.get(t['id']) %}<span class="note held">{{ held[t['id']] }} ימים אצלו</span>{% endif %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 {% if can_manage or t['id'] in mine_ids %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in open_attachable %}<button type="button" class="more-btn" data-more="{{ t['id'] }}">צירוף קובץ…</button>{% endif %}</td>
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
 <input type="hidden" name="next" value="{{ request.full_path }}">
@@ -8359,6 +8478,8 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
+        ball_cards=ball_cards, ball_more=BALL_CARDS_SHOWN, who=who, held=held, ball_led=BALL_LED,
+        clear_who=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         topic_cards=topic_cards, watch_cards=watch_cards, quiet_cards=quiet_cards, watch_more=WATCH_CARDS_SHOWN, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         page_url=lambda n: url_for("site_view", site_id=site_id, f=f, topic=topic or None, sort=sort or None, page=n))
