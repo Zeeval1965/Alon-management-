@@ -3411,7 +3411,7 @@ def access_decision(me, endpoint, view_args, method):
         return None
     if me is None:
         return "login"
-    if me["is_admin"] or endpoint in ("switch_site", "choose_site"):  # both check the person's own sites themselves
+    if me["is_admin"] or endpoint in ("switch_site", "choose_site", "my_items"):  # they check the person's own sites themselves
         return None
     if endpoint in MANAGER_ENDPOINTS:
         return None if is_manager(me) else 403
@@ -3456,7 +3456,7 @@ def require_access():
 
 # The active site: the one this sign-in works on (session["last_site_id"]). Opening a page of another site asks
 # first, and a change sent from an old tab of another site is not saved, so nothing goes to the wrong site.
-SITE_LOCK_FREE = {"switch_site", "choose_site", "logout", "login", "static"}
+SITE_LOCK_FREE = {"switch_site", "choose_site", "logout", "login", "static", "my_items"}
 
 
 def _app_page_site(url):
@@ -3674,6 +3674,7 @@ def choose_site():
                       "awaiting": protocols_waiting(x["id"]) if can_approve_protocols(me, x["id"]) else 0})
     return page("בחירת אתר", """
 {% if cards %}<p class="note">יש לך גישה ליותר מאתר אחד. בחר את האתר שברצונך לראות. אפשר לעבור אתר בכל רגע מהפס העליון.</p>
+<p><a href="{{ url_for('my_items') }}">הפריטים שלי מכל האתרים ←</a></p>
 <div class="sitepick">{% for c in cards %}<a href="{{ url_for('switch_site', to=c.id) }}"><b>{{ c.name }}</b>
 <span>{{ c.roles|join(', ') }}{% if c.manage %} · ניהול{% endif %}</span>
 {% if c.awaiting %}<span style="color:#C62828;font-weight:700">● {{ 'פרוטוקול חדש ממתין לאישור' if c.awaiting == 1 else c.awaiting ~ ' פרוטוקולים ממתינים לאישור' }}</span>{% endif %}
@@ -3683,6 +3684,67 @@ def choose_site():
 .sitepick a{display:flex;flex-direction:column;gap:4px;padding:18px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
 .sitepick a:hover{border-color:#9AA3AF}.sitepick b{font-size:20px}.sitepick small{color:var(--gray)}</style>
 """, cards=cards)
+
+
+SITE_TAG_COLORS = ("#1565C0", "#6A1B9A", "#00695C", "#AD1457", "#4E342E", "#283593")
+MY_BUCKETS = (("late", "באיחור", "#C62828"), ("week", "השבוע", "#B85C00"), ("later", "בהמשך", "#5B6B80"))
+
+
+def my_items_of(me, today=None):
+    """The person's own open tasks on every site of theirs where they may see tasks, split into late, this week
+    (target within 7 days, or set aside for later and come back) and later. Only their sites, only what is theirs."""
+    today = today or dt.date.today().isoformat()
+    week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
+    out = {k: [] for k, _, _ in MY_BUCKETS}
+    sites = [x for x in my_sites(me) if me["is_admin"] or any("tasks" in role_sections(r, site_id=x["id"]) for r in x["roles"])]
+    for i, x in enumerate(sites):
+        color = SITE_TAG_COLORS[i % len(SITE_TAG_COLORS)]
+        stages = reached_stages(x["id"])
+        rows = db().execute(
+            """SELECT DISTINCT t.* FROM tasks t JOIN task_assignments a ON a.task_id = t.id
+               WHERE t.site_id=? AND a.contact_id=? AND (a.confirmed=1 OR a.is_responsible=1) AND t.merged_into IS NULL""",
+            (x["id"], me["id"])).fetchall()
+        for t in rows:
+            if t["status"] in CLOSED_STATUSES + INFO_STATUSES:
+                continue
+            sched = ""
+            if t["status"] == DEFERRED_STATUS:
+                back = deferred_due(t, today, stages)
+                key, sched = ("week", "חזרה לטיפול") if back else ("later", f"לטיפול בהמשך: {defer_label(t['defer_until'], t['defer_stage'])}")
+            elif priority_of(t, today) <= 1:
+                key = "late"
+                if t["target_date"]:
+                    sched = f"באיחור {(dt.date.fromisoformat(today) - dt.date.fromisoformat(t['target_date'])).days} ימים"
+                else:
+                    sched = "מיידי"
+            elif t["target_date"] and t["target_date"] <= week_end:
+                key, sched = "week", f"יעד: {_ddmmyy_dot(t['target_date'])}"
+            else:
+                key, sched = "later", (f"יעד: {_ddmmyy_dot(t['target_date'])}" if t["target_date"] else (t["target_text"] or "בלי יעד"))
+            out[key].append({"site": x["name"], "site_id": x["id"], "color": color, "text": t["text"] or "",
+                             "no": t["public_no"], "when": sched, "target": t["target_date"] or "9999",
+                             "url": url_for("switch_site", to=x["id"], next=url_for("site_view", site_id=x["id"], f="mine"))})
+    for k in out:
+        out[k].sort(key=lambda r: (r["target"], r["site"], r["no"] or ""))
+    return [{"key": k, "label": lbl, "color": col, "rows": out[k]} for k, lbl, col in MY_BUCKETS], sites
+
+
+@app.route("/my-items")
+def my_items():
+    """Option א: one list of the person's own items on all their sites, late, this week and later."""
+    me = current_contact()
+    buckets, sites = my_items_of(me)
+    return page("הפריטים שלי מכל האתרים", """
+<p class="note">המשימות שבאחריותך או שויכו אליך, בכל האתרים שלך{% if sites|length > 1 %} ({{ sites|map(attribute='name')|join(', ') }}){% endif %}. לחיצה פותחת את האתר על הפריטים שלך.</p>
+{% for b in buckets %}<section class="mybox" aria-labelledby="my-{{ b.key }}"><h2 id="my-{{ b.key }}" style="background:{{ b.color }}">{{ b.label }} <span>{{ b.rows|length }}</span></h2>
+{% for r in b.rows %}<a class="myrow" href="{{ r.url }}"><span class="mytop"><span class="sitetag" style="background:{{ r.color }}">{{ r.site }}</span><small>{{ r.when }}</small></span><span class="mytext">{{ r.text }}</span></a>
+{% else %}<p class="note" style="padding:8px 14px;margin:0">אין.</p>{% endfor %}</section>{% endfor %}
+<style>.mybox{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 14px}
+.mybox h2{color:#fff;margin:0;padding:9px 14px;font-size:17px;display:flex}.mybox h2 span{margin-inline-start:auto;font-size:14px;font-weight:400}
+.myrow{display:flex;flex-direction:column;gap:3px;padding:9px 14px;border-top:1px solid #EEF1F5;color:var(--ink);text-decoration:none;min-height:44px}
+.myrow:hover{background:var(--gray-light)}.mytop{display:flex;gap:8px;align-items:center}.mytop small{margin-inline-start:auto;color:#4A5260;font-size:13px}
+.sitetag{color:#fff;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;white-space:nowrap}.mytext{font-size:16px}</style>
+""", buckets=buckets, sites=sites)
 
 
 @app.route("/switch-site", methods=["GET", "POST"])
@@ -6811,6 +6873,9 @@ def _side_menu():
                                  "on": request.endpoint == endpoint,
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else 0})
+    if side and len(my_sites(me)) > 1:
+        side.append({"group": "", "label": "הפריטים שלי מכל האתרים", "url": url_for("my_items"),
+                     "on": request.endpoint == "my_items", "count": 0})
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
