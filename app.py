@@ -7366,9 +7366,25 @@ CONTINUITY_THRESHOLD = 0.4  # word overlap (Jaccard) used for ranking only; a pe
 CONTINUITY_EXCLUDED_TOPICS = {"שינוי דיירים", "שינויי דיירים"}
 
 
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\u00ad]")
+
+
+def clean_topic(topic):
+    """A topic as read from a protocol, without what makes two equal-looking names count apart: direction marks
+    and other invisible characters, non-breaking or repeated spaces, Hebrew quote variants, and a trailing
+    ':', '.' or '-'."""
+    t = _INVISIBLE.sub("", topic or "").replace("\u00a0", " ")
+    t = t.replace("״", '"').replace("׳", "'")
+    t = re.sub(r"\s+", " ", t).strip()
+    return re.sub(r"\s*[:.\-–]+$", "", t).strip()
+
+
+app.add_template_filter(clean_topic, "ctopic")
+
+
 def _topic_label(t):
     """Topic name as shown in the report: spelling variants of the same topic share one name."""
-    topic = (t["topic"] or "").strip()
+    topic = clean_topic(t["topic"])
     if topic in CONTINUITY_EXCLUDED_TOPICS:
         return "שינוי דיירים"
     return topic or "ללא נושא"
@@ -7795,8 +7811,8 @@ def site_view(site_id):
     # one rubric per topic: tasks of the same topic stay together, in their current order
     topic_order = {}
     for t in open_t:
-        topic_order.setdefault((t["topic"] or "").strip(), len(topic_order))
-    open_t.sort(key=lambda t: topic_order[(t["topic"] or "").strip()])
+        topic_order.setdefault(clean_topic(t["topic"]), len(topic_order))
+    open_t.sort(key=lambda t: topic_order[clean_topic(t["topic"])])
     info_t = sorted([t for t in tasks if t["status"] == "לידיעה"], key=lambda t: t["public_no"])
     done_t = [t for t in tasks if t["status"] == "בוצע"]
     month = db().execute("SELECT month_current, month_total, meeting_date FROM meetings WHERE site_id=? AND status='published' AND month_current IS NOT NULL ORDER BY id DESC LIMIT 1", (site_id,)).fetchone()
@@ -8024,7 +8040,7 @@ def site_view(site_id):
 סמן משימות בעמודה # ובחר משימה ראשית: <select name="main">{% for h in open_t %}<option value="{{ h['id'] }}">{{ h['public_no']|pubno }} · {{ (h['text'] or '')[:40] }}</option>{% endfor %}</select>
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th style="min-width:230px">לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
-{% for t in page_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
+{% for t in page_t %}{% if loop.changed(t['topic']|ctopic) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ t['topic']|ctopic or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
 <td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 {% if can_manage or t['id'] in mine_ids %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in open_attachable %}<button type="button" class="more-btn" data-more="{{ t['id'] }}">צירוף קובץ…</button>{% endif %}</td>
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
