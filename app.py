@@ -401,11 +401,13 @@ def _close(_):
 TASK_STATUS_SEED = [("פתוחה", "open"), ("בטיפול", "open"), ("ממתינה לאישור", "open"),
                     ("ממתין למפרט", "open"), ("לבדיקה חוזרת", "open"), ("ממתינה לבדיקה", "open"),
                     ("מעוכבת", "open"), ("לידיעה", "info"), ("בוצע", "closed"), ("בוטלה", "closed"),
-                    ("החלטה", "closed"), ("שוטף", "open"), ("מעקב", "open")]
+                    ("החלטה", "closed"), ("שוטף", "open"), ("מעקב", "open"), ("לטיפול בהמשך", "open")]
 SEVERITY_SEED = ["קריטי", "גבוה", "בינוני", "נמוך"]
 ITEM_TYPE_SEED = ["הערה", "אי-דיוק", "בקשה למפרט", "נושא חזית", "חניית יועץ", "ליקוי ביצוע", "פריט פתוח"]
 CLOSED_STATUSES = ("בוצע", "בוטלה", "החלטה")
 INFO_STATUSES = ("לידיעה",)
+DEFERRED_STATUS = "לטיפול בהמשך"  # set aside until a date or a construction stage; stays open, never closes by itself
+UNTREATED_AFTER_DEFAULT = 3  # protocols of its kind without a mention before an open task counts as untreated
 LED_DONE, LED_OPEN, LED_MUTED = "#2E7D32", "#F9A825", "#9E9E9E"
 LED_TINT = {LED_DONE: "#EAF6EC", LED_OPEN: "#FFF6E0", LED_MUTED: "#F2F2F2"}  # soft background per status block
 LED_INK = {LED_DONE: "#1D6B33", LED_OPEN: "#7A4F00", LED_MUTED: "#444444"}  # readable text on that background
@@ -575,6 +577,8 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN merged_into INTEGER",
                  "ALTER TABLE tasks ADD COLUMN parent_task_id INTEGER",
                  "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
+                 "ALTER TABLE tasks ADD COLUMN defer_until TEXT",
+                 "ALTER TABLE tasks ADD COLUMN defer_stage TEXT",
                  "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
                  "ALTER TABLE meetings ADD COLUMN original_path TEXT",
                  "ALTER TABLE meetings ADD COLUMN original_saved TEXT",
@@ -679,6 +683,9 @@ def task_schedules(site_id, today=None):
             days = None
             when = _ddmmyy(t["closed_at"])
             state, css = (f"{t['status']} {when}" if when else t["status"]), "s-done"
+        elif t["status"] == DEFERRED_STATUS:
+            days = None  # set aside for later: its date does not make it late
+            state, css = DEFERRED_STATUS, "s-hold"
         elif (t["target_text"] or "").strip() == "מיידי":
             state, css = "מיידי", "s-recheck"
         elif days is None:
@@ -701,6 +708,8 @@ def priority_of(task, today=None):
     """0 = top. Overdue or 'מיידי' tasks come first while still open."""
     if task["status"] == "בוצע":
         return 9
+    if task["status"] == DEFERRED_STATUS:
+        return 2  # set aside for later: it returns through "חוזרים לטיפול", not as late
     today = today or dt.date.today().isoformat()
     if task["target_date"] and task["target_date"] < today:
         return 0
@@ -1115,7 +1124,7 @@ def row_candidates(site_id, kind, rows, limit=3):
     return out
 
 
-GONE_KEEP_STATUSES = ("מעקב", "שוטף")  # ongoing items: dropping out of a protocol does not mean done
+GONE_KEEP_STATUSES = ("מעקב", "שוטף", DEFERRED_STATUS)  # ongoing items: dropping out of a protocol does not mean done
 
 
 def gone_preview(m, preview, history_only):
@@ -1594,6 +1603,11 @@ def site_schedule(site_id):
     if not _TIME.match(t) or d not in WEEKDAYS:
         abort(400)
     db().execute("UPDATE sites SET digest_time=?, weekly_day=? WHERE id=?", (t, d, site_id))
+    n = request.form.get("untreated_after", type=int)
+    if n is not None:
+        if not 1 <= n <= 12:
+            abort(400)
+        db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)", (f"untreated_after:{site_id}", str(n)))
     db().commit()
     return redirect(url_for("site_manage", site_id=site_id))
 
@@ -1642,6 +1656,7 @@ def site_manage(site_id):
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
 יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+<br>משימה פתוחה נחשבת "לא טופלה" אחרי <input type="number" name="untreated_after" min="1" max="12" value="{{ untreated_n }}" style="width:4em" aria-label="מספר פרוטוקולים"> פרוטוקולים מאותו סוג שלא הזכירו אותה
 <button>שמירה</button></form>
 <h3>לוח זמנים לבנייה</h3>
 <p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
@@ -1649,6 +1664,7 @@ def site_manage(site_id):
 """
     return page("ניהול אתר - " + s["name"], body, s=s, hub=hub, is_admin=bool(me and me["is_admin"]),
                 can_settings=access_decision(me, "site_schedule", {"site_id": site_id}, "POST") is None, weekdays=WEEKDAYS,
+                untreated_n=untreated_after(site_id),
                 land_txt=_dmy(s["land_date"]), delivery_txt=_dmy(s["delivery_date"]),
                 months_strip=construction_months_strip(s["land_date"], s["months_total"]),
                 month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
@@ -2964,7 +2980,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
-    "task_edit": "tasks", "task_cancel": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -4257,6 +4273,99 @@ def task_target(task_id):
     return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message="היעד עודכן.", target=target)
 
 
+@app.route("/tasks/<int:task_id>/defer", methods=["POST"])
+def task_defer(task_id):
+    """Set a task aside for later ('לטיפול בהמשך'): it stays open and returns by a date, by a construction stage
+    of the site, or by both, whichever comes first."""
+    t = _guard_task(task_id)
+    until = (request.form.get("defer_until") or "").strip()
+    stage = (request.form.get("defer_stage") or "").strip()
+    if until:
+        try:
+            until = dt.date.fromisoformat(until).isoformat()
+        except ValueError:
+            abort(400)
+    if stage:
+        site = db().execute("SELECT * FROM sites WHERE id=?", (t["site_id"],)).fetchone()
+        if stage not in site_levels_stages(site)[1]:
+            abort(400)
+    if not until and not stage:
+        if _wants_json():
+            return jsonify(ok=False, message="בחרו תאריך חזרה או שלב בנייה."), 400
+        abort(400)
+    db().execute("UPDATE tasks SET status=?, closed_at=NULL, defer_until=?, defer_stage=? WHERE id=?",
+                 (DEFERRED_STATUS, until or None, stage or None, task_id))
+    db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
+    me = current_contact()
+    who = f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() if me else ""
+    log_task_status(task_id, DEFERRED_STATUS, f"{defer_label(until, stage)}, על ידי {who or 'לא צוין'}")
+    db().commit()
+    return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]),
+                       message=f"המשימה סומנה לטיפול בהמשך ({defer_label(until, stage)}).")
+
+
+def defer_label(until, stage):
+    """'חוזרת ב-dd.mm.yy או בשלב X' for a task set aside for later."""
+    parts = []
+    if until:
+        parts.append("ב-" + _ddmmyy(until))
+    if stage:
+        parts.append("בשלב " + stage)
+    return "חוזרת " + " או ".join(parts) if parts else "בלי מועד חזרה"
+
+
+def reached_stages(site_id):
+    """Construction stages that have started somewhere on the site (any floor in progress or done)."""
+    return {r[0] for r in db().execute(
+        "SELECT DISTINCT stage FROM stage_status WHERE site_id=? AND status IN ('בביצוע', 'הושלם')", (site_id,))}
+
+
+def deferred_due(task, today, stages):
+    """A task set aside for later is due again when its date arrives or its stage starts, whichever first.
+    Set aside with neither (from the status list), it counts as due, so it is not forgotten."""
+    if task["status"] != DEFERRED_STATUS:
+        return False
+    until, stage = task["defer_until"], task["defer_stage"]
+    if not until and not stage:
+        return True
+    return bool((until and until <= today) or (stage and stage in stages))
+
+
+def untreated_after(site_id):
+    """How many protocols of a task's kind may pass without mentioning it before it counts as untreated."""
+    row = db().execute("SELECT value FROM app_settings WHERE key=?", (f"untreated_after:{site_id}",)).fetchone()
+    try:
+        n = int(row["value"]) if row else UNTREATED_AFTER_DEFAULT
+    except (TypeError, ValueError):
+        n = UNTREATED_AFTER_DEFAULT
+    return min(max(n, 1), 12)
+
+
+def untreated_since(site_id, tasks):
+    """{task_id: protocols since its last mention} for open tasks that the last N published protocols of their
+    kind did not mention. Such a task is never closed: it stays open, chained to its topic, and is raised."""
+    n = untreated_after(site_id)
+    meetings = db().execute("SELECT id, kind FROM meetings WHERE site_id=? AND status='published' "
+                            "ORDER BY meeting_date, published_at, id", (site_id,)).fetchall()
+    rank = {r["id"]: (i, norm_kind(r["kind"])) for i, r in enumerate(meetings)}
+    last = {}
+    for tid, mid in db().execute(
+            "SELECT o.task_id, o.meeting_id FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+            "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
+        if mid in rank and (tid not in last or rank[mid][0] > rank[last[tid]][0]):
+            last[tid] = mid
+    out = {}
+    for t in tasks:
+        mid = last.get(t["id"])
+        if mid is None:
+            continue  # never in a published protocol (added by hand): nothing to measure
+        i, kind = rank[mid]
+        since = sum(1 for j, k in rank.values() if k == kind and j > i)
+        if since >= n:
+            out[t["id"]] = since
+    return out
+
+
 def _guard_task(task_id):
     """The task's row, for a change only a task manager may make (404 if missing, 403 otherwise)."""
     t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
@@ -4860,6 +4969,8 @@ def task_status(task_id):
                      (new_status, dt.date.today().isoformat(), task_id))
     else:
         db().execute("UPDATE tasks SET status=?, closed_at=NULL WHERE id=?", (new_status, task_id))
+    if new_status != DEFERRED_STATUS:
+        db().execute("UPDATE tasks SET defer_until=NULL, defer_stage=NULL WHERE id=?", (task_id,))
     log_task_status(task_id, new_status, by_name)
     db().commit()
     if new_status != "פתוחה":
@@ -7170,7 +7281,7 @@ def _linked_people(site_id):
 STATUS_CLASS = {
     "פתוחה": "s-open", "בטיפול": "s-prog", "ממתינה לאישור": "s-appr", "ממתין למפרט": "s-spec",
     "לבדיקה חוזרת": "s-recheck", "ממתינה לבדיקה": "s-review", "מעוכבת": "s-hold",
-    "לידיעה": "s-info", "בוצע": "s-done", "בוטלה": "s-cancel",
+    "לידיעה": "s-info", "בוצע": "s-done", "בוטלה": "s-cancel", DEFERRED_STATUS: "s-hold",
 }
 SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg"}  # rendering shown in the site header
 
@@ -7590,6 +7701,22 @@ def pager(p):
 app.jinja_env.globals["pager"] = pager
 TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
+def raised_cards(site_id, untreated, returned_ids, open_t, n):
+    """The manager's cards for what must come back to the table: untreated tasks (with how many topics),
+    and tasks set aside for later whose date or stage has come."""
+    cards = []
+    if untreated:
+        topics = {(t["topic"] or "").strip() or "ללא נושא" for t in open_t if t["id"] in untreated}
+        cards.append({"n": len(untreated), "label": f"לא טופלו · {len(topics)} נושאים", "tone": "hot",
+                      "hint": f"פתוחות שלא הוזכרו ב-{n} הפרוטוקולים האחרונים מאותו סוג. לא נסגרות מעצמן.",
+                      "url": url_for("site_view", site_id=site_id, f="untreated", sort="topic") + "#open-h"})
+    if returned_ids:
+        cards.append({"n": len(returned_ids), "label": "חוזרים לטיפול", "tone": "warm",
+                      "hint": "סומנו לטיפול בהמשך, והגיע התאריך או השלב",
+                      "url": url_for("site_view", site_id=site_id, f="returned") + "#open-h"})
+    return cards
+
+
 WAITING_CARDS = [
     ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_inbox", "hot"),
     ("late", "משימות באיחור", "עבר תאריך היעד, או \"מיידי\"", "site_view", "hot"),
@@ -7647,13 +7774,24 @@ def site_view(site_id):
         if t["parent_task_id"] in open_ids:
             sub_of.setdefault(t["parent_task_id"], []).append(t)
     open_t = [t for t in open_t if t["parent_task_id"] not in open_ids]
+    # Set aside for later: waits quietly until its date or stage; then it returns and is raised.
+    stages_now = reached_stages(site_id)
+    returned_ids = {t["id"] for t in open_t if deferred_due(t, today, stages_now)}
+    parked_ids = {t["id"] for t in open_t if t["status"] == DEFERRED_STATUS} - returned_ids
+    # Untreated: open, chained to its topic, and not mentioned in the last N protocols of its kind. Raised, never closed.
+    untreated = {k: v for k, v in untreated_since(site_id, open_t).items() if k not in parked_ids}
+    untreated_n = untreated_after(site_id)
+
+    def urgency(t):
+        p = priority_of(t, today)
+        return 1 if p == 2 and (t["id"] in untreated or t["id"] in returned_ids) else p
     if sort == "added":  # newest first; tasks without a recorded date go last
         open_t.sort(key=lambda t: t["public_no"] or "")
         open_t.sort(key=lambda t: t["published_at"] or t["created_at"] or "", reverse=True)
     elif sort in sort_keys:
         open_t.sort(key=sort_keys[sort])
     else:
-        open_t.sort(key=lambda t: (priority_of(t, today), t["public_no"]))
+        open_t.sort(key=lambda t: (urgency(t), t["public_no"]))
     # one rubric per topic: tasks of the same topic stay together, in their current order
     topic_order = {}
     for t in open_t:
@@ -7727,13 +7865,15 @@ def site_view(site_id):
     mine_ids = {r[0] for r in db().execute(
         "SELECT a.task_id FROM task_assignments a JOIN tasks t ON t.id = a.task_id WHERE t.site_id=? AND a.contact_id=?",
         (site_id, me["id"])).fetchall()} if me else set()
-    late_ids = {t["id"] for t in open_t if priority_of(t, today) <= 1}  # overdue, or written "מיידי"
+    late_ids = {t["id"] for t in open_t if priority_of(t, today) <= 1} - parked_ids  # overdue, or written "מיידי"
     latest_ids = {t["id"] for t in latest_tasks}
     linked_map = _linked_people(site_id)
     noone_ids = {t["id"] for t in open_t if not linked_map.get(t["id"]) and not (t["assignee_text"] or "").strip()}
     notarget_ids = {t["id"] for t in open_t if not (t["target_text"] or "").strip()}
     filters = [("all", "כל הפתוחות", None), ("late", "באיחור ומיידי", late_ids),
                ("mine", "שלי", mine_ids), ("latest", "מהפרוטוקול האחרון", latest_ids),
+               ("untreated", "לא טופלו", set(untreated)), ("returned", "חוזרים לטיפול", returned_ids),
+               ("deferred", "לטיפול בהמשך", parked_ids),
                ("noone", "בלי אחראי", noone_ids), ("notarget", "בלי יעד", notarget_ids),
                ("moved", "נדחו פעמיים או יותר", {t["id"] for t in open_t if sched[t["id"]]["moves"] >= 2})]
     # someone who only carries out tasks starts on their own tasks
@@ -7782,6 +7922,8 @@ def site_view(site_id):
             if n and may_open(me, site_id, endpoint):
                 waiting.append({"n": n, "label": label, "hint": hint, "tone": tone,
                                 "url": url_for(endpoint, site_id=site_id, **({"f": "late"} if key == "late" else {}))})
+            if key == "late":
+                waiting.extend(raised_cards(site_id, untreated, returned_ids, open_t, untreated_n))
     else:
         mine_open = [t for t in open_t if t["id"] in mine_ids]
         if mine_open:
@@ -7791,6 +7933,11 @@ def site_view(site_id):
             if mine_late:
                 waiting.append({"n": mine_late, "label": "שלי באיחור", "hint": "עבר תאריך היעד", "tone": "hot",
                                 "url": url_for("site_view", site_id=site_id, f="mine")})
+            mine_untreated = sum(1 for t in mine_open if t["id"] in untreated)
+            if mine_untreated:
+                waiting.append({"n": mine_untreated, "label": "שלי שלא טופלו",
+                                "hint": f"לא הוזכרו ב-{untreated_n} הפרוטוקולים האחרונים", "tone": "hot",
+                                "url": url_for("site_view", site_id=site_id, f="untreated")})
     # Someone who only carries out tasks (a contractor, a consultant) opens the site on their own tasks:
     # the list comes first, and the picture, topics and general numbers wait below, folded.
     worker_first = not can_manage and f == "mine" and any(t["id"] in mine_ids for t in open_t)
@@ -7878,7 +8025,7 @@ def site_view(site_id):
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th style="min-width:230px">לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in page_t %}{% if loop.changed((t['topic'] or '').strip()) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ (t['topic'] or '').strip() or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
 {% if can_manage or t['id'] in mine_ids %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in open_attachable %}<button type="button" class="more-btn" data-more="{{ t['id'] }}">צירוף קובץ…</button>{% endif %}</td>
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
 <input type="hidden" name="next" value="{{ request.full_path }}">
@@ -7895,7 +8042,9 @@ def site_view(site_id):
 <input name="by" placeholder="מי טיפל (לא חובה)"><button>עדכון סטטוס</button></form>
 {% if can_manage %}<form method="post" action="{{ url_for('assign_task', task_id=a0) }}" data-fast class="fd-sec" id="fd-assign"><input type="hidden" name="stay" value="1"><label>הוספת אחראי לטיפול <select name="contact_id" required data-search><option value="">בחירה מאנשי האתר…</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select></label><button>הוספה</button></form>
 <form method="post" action="{{ url_for('task_target', task_id=a0) }}" data-fast class="fd-sec" id="fd-target"><span class="fd-lbl">יעד</span><div class="quick"><button name="in_days" value="7">שבוע</button><button name="in_days" value="14">שבועיים</button><button name="in_days" value="30">חודש</button><button name="target_text" value="למעקב">למעקב</button></div>
-<div class="quick"><input type="date" name="target_day" aria-label="תאריך יעד"><button>קביעת תאריך</button></div></form>{% endif %}
+<div class="quick"><input type="date" name="target_day" aria-label="תאריך יעד"><button>קביעת תאריך</button></div></form>
+<form method="post" action="{{ url_for('task_defer', task_id=a0) }}" data-fast class="fd-sec" id="fd-defer"><span class="fd-lbl">לטיפול בהמשך</span><span class="note">המשימה נשארת פתוחה וחוזרת בתאריך או בשלב, המוקדם מביניהם.</span>
+<div class="quick"><input type="date" name="defer_until" aria-label="תאריך חזרה"><select name="defer_stage" aria-label="שלב בנייה"><option value="">שלב בנייה…</option>{% for st in site_stages %}<option>{{ st }}</option>{% endfor %}</select><button>סימון</button></div></form>{% endif %}
 <form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=a0) }}" class="fd-sec" id="fd-attach"><input type="hidden" name="next" value="{{ request.full_path }}"><span class="fd-lbl">צירוף קובץ או תמונה</span><input name="caption" placeholder="כיתוב (לא חובה)" maxlength="200"><input type="file" name="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.doc,.docx,.xls,.xlsx,.dwg,.dxf,.txt"><button>צירוף</button></form>
 <p style="margin:10px 0 0;display:flex;gap:12px;align-items:center">{% if can_manage %}<a id="fd-edit" data-href="{{ url_for('task_edit', task_id=a0, next=request.full_path) }}" href="#">עריכה מלאה</a>{% endif %}<button type="button" class="secondary" onclick="this.closest('dialog').close()">סגירה</button></p></dialog>
 <div id="fast-toast" class="fast-toast" role="status" hidden><span></span> <button type="button">ביטול</button></div>
@@ -7909,6 +8058,7 @@ def site_view(site_id):
 .bulk-bar .seg{margin:0}.bulk-bar[hidden]{display:none}
 .fast-dlg{max-width:460px;width:calc(100% - 24px);text-align:right}
 .fd-sec{display:flex;flex-direction:column;gap:6px;border-top:1px solid #E5E7EB;padding:10px 0;margin:0}
+.note.raised{color:#B71C1C;font-weight:600}
 .fd-sec label{display:flex;flex-direction:column;gap:4px;font-weight:600}.fd-lbl{font-weight:600}
 .fd-sec .quick{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .fast-dlg.bulk #fd-attach,.fast-dlg.bulk #fd-edit,.fast-dlg:not(.can-attach) #fd-attach{display:none}
@@ -8108,7 +8258,9 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
 </style>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
         s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
-        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, sched=sched, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=linked_map, mine_ids=mine_ids, people=site_people(site_id) if can_manage else [], fast_main=FAST_STATUSES, rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(priority_of(t, today), ""),
+        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, sched=sched, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=linked_map, mine_ids=mine_ids, people=site_people(site_id) if can_manage else [], fast_main=FAST_STATUSES, rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(urgency(t), ""),
+        untreated=untreated, returned_ids=returned_ids, untreated_n=untreated_n, defer_label=defer_label,
+        site_stages=site_levels_stages(s)[1],
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
         month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
