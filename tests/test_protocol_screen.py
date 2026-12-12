@@ -198,7 +198,9 @@ class ProtocolMarkTests(AppTestCase):
     def test_desk_opens_each_draft_on_the_one_screen(self):
         self._draft()
         html = self.login("sup@test").get("/sites/1/protocol-desk").get_data(as_text=True)
-        self.assertIn("טיפול בפרוטוקול", html)
+        with A.app.app_context():
+            mid = A.db().execute("SELECT id FROM meetings").fetchone()[0]
+        self.assertIn(f'href="/meetings/{mid}/review"', html)
         self.assertNotIn("<iframe", html)
 
 
