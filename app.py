@@ -10268,6 +10268,34 @@ def missing_people(site_id, texts=None):
     return sorted(found.values(), key=lambda f: (not f["likely"], -f["open"], -f["tasks"], f["first"]))
 
 
+NEW_ROLE = "__new__"
+# A role (תחום) list with no role chosen in advance and a way to open a new one: picking "+ תחום חדש" shows a box.
+ROLE_PICK_JS = Markup("""<script>(function(){if(window.__rolePick)return;window.__rolePick=true;
+function sync(sel){var box=sel.parentNode.querySelector('[data-role-new]');if(!box)return;var on=sel.value==='__new__';box.hidden=!on;if(on)box.focus();}
+document.addEventListener('change',function(e){if(e.target.matches&&e.target.matches('select[data-role]'))sync(e.target);});
+document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('select[data-role]').forEach(sync);});})();</script>""")
+
+
+def role_pick(name, roles, empty="בחרו תחום", label="תחום"):
+    """A role select with an empty first choice and '+ תחום חדש', and the box for a new role's name."""
+    opts = "".join(f"<option>{escape(r)}</option>" for r in roles)
+    return Markup(f'<span class="rolepick" style="display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center">'
+                  f'<select name="{name}" data-role aria-label="{escape(label)}"><option value="">{escape(empty)}</option>{opts}'
+                  f'<option value="{NEW_ROLE}">+ תחום חדש…</option></select>'
+                  f'<input name="{name}_new" data-role-new hidden placeholder="שם התחום, למשל קבלן" aria-label="שם התחום החדש" style="width:170px"></span>')
+
+
+app.jinja_env.globals.update(role_pick=role_pick, ROLE_PICK_JS=ROLE_PICK_JS)
+
+
+def picked_role(form, name):
+    """The role chosen in a role_pick field: an existing one, or the new one typed in its box; None if none."""
+    value = form.get(name) or ""
+    if value == NEW_ROLE:
+        value = form.get(f"{name}_new") or ""
+    return _site_role_of(" ".join(value.split())[:60])
+
+
 @app.route("/sites/<int:site_id>/missing-people", methods=["GET", "POST"])
 def missing_people_view(site_id):
     """Responsible people named on the site's tasks who are not in its contacts: add them once, and their tasks
@@ -10276,38 +10304,49 @@ def missing_people_view(site_id):
     if not is_task_manager(current_contact(), site_id):
         abort(403)
     if request.method == "POST":
-        added = 0
+        back = request.form.get("next", "")
+        back = back if back.startswith("/meetings/") and "//" not in back else url_for("missing_people_view", site_id=site_id)
+        all_role, all_org = picked_role(request.form, "role_all"), " ".join((request.form.get("org_all") or "").split())[:80]
+        picks = []
         for k in request.form.getlist("pick"):
             first = " ".join((request.form.get(f"first_{k}") or "").split())[:60]
             if not first:
                 continue
-            add_site_contact(site_id, first, " ".join((request.form.get(f"last_{k}") or "").split())[:60],
-                             " ".join((request.form.get(f"org_{k}") or "").split())[:80],
-                             _site_role_of(request.form.get(f"role_{k}")) or "קבלן")
+            role = picked_role(request.form, f"role_{k}") or all_role
+            if not role:
+                flash(f"לא נבחר תחום ל{first}. בחרו תחום לכל המסומנים למעלה, או לכל אחד בשורה שלו.")
+                return redirect(back)
+            picks.append((first, " ".join((request.form.get(f"last_{k}") or "").split())[:60],
+                          " ".join((request.form.get(f"org_{k}") or "").split())[:80] or all_org, role))
+        added = 0
+        for first, last, org, role in picks:
+            add_site_contact(site_id, first, last, org, role)
             added += 1
         linked = _relink_site_tasks(site_id)
         db().commit()
         flash(f"נוספו {added} אנשים לאנשי הקשר, ונוספו {linked} שיוכים למשימות.")
-        back = request.form.get("next", "")
-        if back.startswith("/meetings/") and "//" not in back:
-            return redirect(back)
-        return redirect(url_for("missing_people_view", site_id=site_id))
+        return redirect(back)
     items = missing_people(site_id)
     return page("אחראים שחסרים באנשי הקשר - " + s["name"], """
 <p class="note">שמות שכתובים בעמודת "לטיפול" במשימות של האתר, ואינם באנשי הקשר. הוסיפו אותם פעם אחת: המשימות שלהם ישויכו אליהם, ובכרטיס של כל איש קשר יופיעו המשימות שלו, הפתוחות ובכל הסטטוסים. אפשר לתקן שם, להשלים שם משפחה, ארגון ותפקיד לפני ההוספה. אנשים שנוספו כך עדיין בלי דוא"ל, ואפשר להשלים אותו באנשי הקשר.</p>
 {% if not items %}<p class="flash" style="background:#DFF5E3;color:#1D6B33">כל האחראים שכתובים במשימות נמצאים באנשי הקשר.</p>{% else %}
 <form method="post">
-<div style="overflow-x:auto"><table class="cards"><tr><th>להוסיף</th><th>שם פרטי</th><th>שם משפחה</th><th>ארגון</th><th>תפקיד באתר</th><th>משימות</th></tr>
+<div class="allbar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff;border:1px solid #DADDE3;border-radius:10px;padding:10px;margin:8px 0">
+<b style="width:100%">לכל המסומנים</b>
+<input name="org_all" placeholder="ארגון, למשל שם הקבלן" aria-label="ארגון לכל המסומנים" style="width:170px">{{ role_pick('role_all', roles, label='תחום לכל המסומנים') }}
+<span class="note" style="width:100%">אפשר לשנות לאדם מסוים בשורה שלו. שורה שנשארת "כמו למעלה" מקבלת את מה שנבחר כאן.</span></div>
+<div style="overflow-x:auto"><table class="cards"><tr><th>להוסיף</th><th>שם פרטי</th><th>שם משפחה</th><th>ארגון</th><th>תחום</th><th>משימות</th></tr>
 {% for f in items %}{% set k = loop.index0 %}<tr>
 <td data-label="להוסיף"><input type="checkbox" name="pick" value="{{ k }}" {% if f.likely %}checked{% endif %} aria-label="להוסיף את {{ f.first }}"></td>
 <td data-label="שם פרטי"><input name="first_{{ k }}" value="{{ f.first }}" style="width:120px"></td>
 <td data-label="שם משפחה"><input name="last_{{ k }}" value="{{ f.last }}" style="width:120px"></td>
-<td data-label="ארגון"><input name="org_{{ k }}" style="width:140px"></td>
-<td data-label="תפקיד באתר"><select name="role_{{ k }}">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select></td>
+<td data-label="ארגון"><input name="org_{{ k }}" placeholder="כמו למעלה" style="width:140px"></td>
+<td data-label="תחום">{{ role_pick('role_' ~ k, roles, empty='כמו למעלה') }}</td>
 <td data-label="משימות">{{ f.open }} פתוחות · {{ f.tasks }} בסך הכול<div class="note">{{ f.sample[:80] }}</div></td></tr>{% endfor %}</table></div>
 <p><button class="primary">הוספת המסומנים ושיוך המשימות שלהם</button> <span class="note">מילים כמו "קבלן" או "כולם" לא מסומנות מראש.</span></p>
 </form>{% endif %}
 <p><a href="{{ url_for('site_contacts', site_id=s['id']) }}">לרשימת אנשי הקשר</a></p>
+{{ ROLE_PICK_JS }}
 """, s=s, items=items, roles=_site_role_choices(site_id))
 
 
@@ -10320,9 +10359,11 @@ def contact_quick_add(site_id):
     first = " ".join((request.form.get("first_name") or "").split())[:60]
     last = " ".join((request.form.get("last_name") or "").split())[:60]
     org = " ".join((request.form.get("org") or "").split())[:80]
-    role = _site_role_of(request.form.get("role")) or "קבלן"
+    role = picked_role(request.form, "role")
     if not first:
         return jsonify(ok=False, message="חסר שם"), 400
+    if not role:
+        return jsonify(ok=False, message="בחרו תחום, או פתחו תחום חדש"), 400
     cid = add_site_contact(site_id, first, last, org, role)
     _relink_site_tasks(site_id)
     db().commit()
@@ -10421,7 +10462,7 @@ PROTOCOL_SCREEN_TPL = """
 .pk-opt{display:block;width:100%;text-align:start;min-height:44px;background:#fff;color:var(--ink);border:1px solid var(--gray-line);border-radius:10px;padding:8px 12px;font-size:16px}
 .pk-opt:hover{background:var(--gray-light)}.pk-opt.sug{border-color:#2E7D32}.pk-opt.pk-add{border-style:dashed;color:#1B4F8C}
 .pk input[type=search]{min-height:44px;font-size:16px;width:100%}.pk-list{display:flex;flex-direction:column;gap:4px;max-height:260px;overflow-y:auto}
-.pk-new{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;background:#F7F8FA;border-radius:10px;padding:10px}.pk-new label{display:flex;flex-direction:column;gap:3px;font-size:13px;font-weight:700}.pk-new input,.pk-new select{min-height:44px;font-size:16px}.pk-new button{grid-column:1/-1;min-height:46px}.pk-new small,.pk-new [data-err]{grid-column:1/-1}
+.pk-new{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;background:#F7F8FA;border-radius:10px;padding:10px}.pk-new label{display:flex;flex-direction:column;gap:3px;font-size:13px;font-weight:700}.pk-new input,.pk-new select{min-height:44px;font-size:16px}.pk-new button{grid-column:1/-1;min-height:46px}.pk-new small,.pk-new [data-err]{grid-column:1/-1}.pk-new [hidden]{display:none}
 .dnav{display:flex;gap:8px;padding:10px 14px;border-top:1px solid #EEF0F3}.dnav button{flex:1;min-height:46px}
 .pdone{text-align:center}.pdone button.primary{width:100%;min-height:52px;font-size:18px}.pdone button:disabled{opacity:.45;cursor:not-allowed}
 .pall td input:not([type=checkbox]),.pall td textarea,.pall td select{width:100%;box-sizing:border-box}.pall td.t{min-width:240px}
@@ -10434,12 +10475,16 @@ PROTOCOL_SCREEN_TPL = """
 {% if new_people and can_approve %}<details class="pbox" open style="border-color:#F0C98A;background:#FFF8EE"><summary><b>{{ new_people|length }} אנשים בפרוטוקול הזה לא נמצאים באנשי הקשר</b></summary>
 <p class="note">כדאי להוסיף אותם עכשיו, פעם אחת: המשימות שלהם ישויכו אליהם, והכרטיסים בהמשך יציעו אותם. אפשר לתקן שם ולהשלים ארגון.</p>
 <form method="post" action="{{ url_for('missing_people_view', site_id=m['site_id']) }}"><input type="hidden" name="next" value="{{ url_for('meeting_review', meeting_id=m['id']) }}">
+<div class="allbar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff;border:1px solid #DADDE3;border-radius:10px;padding:10px;margin:8px 0">
+<b style="width:100%">לכל המסומנים</b>
+<input name="org_all" placeholder="ארגון, למשל שם הקבלן" aria-label="ארגון לכל המסומנים" style="width:170px">{{ role_pick('role_all', roles, label='תחום לכל המסומנים') }}
+<span class="note" style="width:100%">אפשר לשנות לאדם מסוים בשורה שלו. שורה שנשארת "כמו למעלה" מקבלת את מה שנבחר כאן.</span></div>
 {% for f in new_people %}{% set k = loop.index0 %}<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 0;border-top:1px solid #F3E2C8">
 <input type="checkbox" name="pick" value="{{ k }}" checked aria-label="להוסיף את {{ f.first }}">
 <input name="first_{{ k }}" value="{{ f.first }}" aria-label="שם פרטי" style="width:110px"><input name="last_{{ k }}" value="{{ f.last }}" placeholder="שם משפחה" aria-label="שם משפחה" style="width:110px">
-<input name="org_{{ k }}" placeholder="ארגון" aria-label="ארגון" style="width:130px"><select name="role_{{ k }}" aria-label="תפקיד באתר">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select>
+<input name="org_{{ k }}" placeholder="ארגון: כמו למעלה" aria-label="ארגון" style="width:150px">{{ role_pick('role_' ~ k, roles, empty='תחום: כמו למעלה') }}
 <span class="note">{{ f.tasks }} סעיפים</span></div>{% endfor %}
-<p><button class="primary">הוספה לאנשי הקשר</button></p></form></details>{% endif %}
+<p><button class="primary">הוספה לאנשי הקשר</button></p></form>{{ ROLE_PICK_JS }}</details>{% endif %}
 <form method="post" id="pcform">
 <section class="pbox"><h2>{{ protocol_title(m) }}</h2>
 <div style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:end">
@@ -10485,7 +10530,8 @@ PROTOCOL_SCREEN_TPL = """
 <div class="pk-new" data-newform hidden>
 <label>שם פרטי<input data-f="first_name"></label><label>שם משפחה<input data-f="last_name"></label>
 <label>ארגון / חברה<input data-f="org"></label>
-<label>תפקיד באתר<select data-f="role">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select></label>
+<label>תחום<select data-f="role"><option value="">בחרו תחום</option>{% for r in roles %}<option>{{ r }}</option>{% endfor %}<option value="__new__">+ תחום חדש…</option></select></label>
+<label data-rolebox hidden>שם התחום החדש<input data-f="role_new" placeholder="למשל קבלן"></label>
 <button type="button" class="primary" data-add>הוספה ושיוך</button> <span class="note" data-err></span>
 <small class="note">נוסף לאנשי הקשר של האתר בלי דוא"ל. אפשר להשלים דוא"ל וטלפון אחר כך באנשי הקשר.</small>
 </div></div>
@@ -10600,6 +10646,11 @@ PROTOCOL_SCREEN_TPL = """
         })
         .catch(function(){ err.textContent = 'לא נוסף, נסו שוב'; });
     }
+  });
+  document.addEventListener('change', function(e){
+    if (!e.target.matches || !e.target.matches('[data-newform] select[data-f=role]')) return;
+    var rb = e.target.closest('[data-newform]').querySelector('[data-rolebox]');
+    rb.hidden = e.target.value !== '__new__'; if (!rb.hidden) rb.querySelector('input').focus();
   });
   var first = cards.findIndex(function(c){ return !decided(c); });
   if (cards.length) { cur = first < 0 ? cards.length : first; cards.forEach(function(c, j){ c.hidden = j !== cur; }); done.hidden = cur < cards.length; }

@@ -365,3 +365,42 @@ class MissingPeopleTests(AppTestCase):
         html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
         self.assertIn("לא נמצאים באנשי הקשר", html)
         self.assertIn('name="first_0" value="גיל"', html)
+
+class RolePickTests(MissingPeopleTests):
+    """Adding people: no role is chosen in advance, a role can be set once for all, and a new one opened."""
+    def test_no_role_is_chosen_in_advance(self):
+        html = self.login("sup@test").get("/sites/1/missing-people").get_data(as_text=True)
+        self.assertIn('<option value="">בחרו תחום</option>', html)
+        self.assertIn("+ תחום חדש", html)
+        self.assertIn('name="role_all"', html)
+
+    def test_new_role_for_all_marked(self):
+        c = self.login("sup@test")
+        c.post("/sites/1/missing-people", data={"pick": ["0", "1"], "first_0": "סאלח", "first_1": "מאיר", "last_1": "קלימי",
+                                               "role_all": "__new__", "role_all_new": "קבלן ביצוע", "org_all": "א.ב. בנייה",
+                                               "role_0": "", "role_1": ""})
+        with A.app.app_context():
+            rows = A.db().execute("SELECT c.first_name, c.org, m.site_role FROM contacts c JOIN memberships m ON m.contact_id=c.id "
+                           "WHERE m.site_id=1 AND c.first_name IN ('סאלח','מאיר')").fetchall()
+        self.assertEqual(sorted(tuple(r) for r in rows), [("מאיר", "א.ב. בנייה", "קבלן ביצוע"), ("סאלח", "א.ב. בנייה", "קבלן ביצוע")])
+
+    def test_a_row_can_differ_from_all(self):
+        c = self.login("sup@test")
+        c.post("/sites/1/missing-people", data={"pick": ["0", "1"], "first_0": "סאלח", "first_1": "מאיר",
+                                               "role_all": "קבלן", "role_1": "יועצים"})
+        self.assertEqual(self.db_val("SELECT m.site_role FROM contacts c JOIN memberships m ON m.contact_id=c.id WHERE c.first_name='מאיר'"), "יועצים")
+        self.assertEqual(self.db_val("SELECT m.site_role FROM contacts c JOIN memberships m ON m.contact_id=c.id WHERE c.first_name='סאלח'"), "קבלן")
+
+    def test_nothing_added_without_a_role(self):
+        c = self.login("sup@test")
+        r = c.post("/sites/1/missing-people", data={"pick": ["0"], "first_0": "סאלח", "role_0": "", "role_all": ""})
+        self.assertEqual(r.status_code, 302)
+        self.assertIsNone(self.db_val("SELECT id FROM contacts WHERE first_name='סאלח'"))
+
+    def test_quick_add_opens_a_new_role_and_needs_one(self):
+        c = self.login("sup@test")
+        bad = c.post("/sites/1/contacts/quick", data={"first_name": "ספיר", "role": ""})
+        self.assertEqual(bad.status_code, 400)
+        ok = c.post("/sites/1/contacts/quick", data={"first_name": "ספיר", "role": "__new__", "role_new": "חשמלאי"}).get_json()
+        self.assertEqual(self.db_val("SELECT site_role FROM memberships WHERE contact_id=? AND site_id=1", (ok["id"],)), "חשמלאי")
+
