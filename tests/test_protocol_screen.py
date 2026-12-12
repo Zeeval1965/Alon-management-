@@ -272,3 +272,94 @@ class StepByStepTests(AppTestCase):
                                                 "assignee_0": "קבלן", "target_0": "20.12.26", "decide_0": "new",
                                                 "card_0": "changed", "cardtask_0": str(tid), "action": "save"})
         self.assertIn('value="new" checked', c.get(f"/meetings/{mid}/review").get_data(as_text=True))
+
+
+class PeoplePickTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            for first, last in (("אריק", "לוי"), ("מאיר", "קלימי"), ("מאיר", "כהן")):
+                cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES (?,?,?)",
+                                (f"{first}{last}@t", first, last)).lastrowid
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'קבלן')", (cid,))
+            d.commit()
+
+    def _names(self, text):
+        with A.app.app_context():
+            found, left = A.written_people(text, A.site_people(1))
+            return [f"{p['first_name']} {p['last_name']}" for p in found], left
+
+    def test_written_names_split_into_known_people_and_the_rest(self):
+        self.assertEqual(self._names("מאיר קלימי אריק סאלח"), (["מאיר קלימי", "אריק לוי"], "סאלח"))
+
+    def test_first_name_shared_by_two_needs_the_initial(self):
+        self.assertEqual(self._names("מאיר ק..."), (["מאיר קלימי"], ""))
+        self.assertEqual(self._names("מאיר"), ([], "מאיר"))
+
+    def test_card_offers_to_add_the_unknown_name(self):
+        with A.app.app_context():
+            mid = A.db().execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'x.pdf', ?, '2026-12-08')",
+                                 (json.dumps([row("בדיקת איטום מרפסות בכל הקומות", assignee="סאלח אריק")], ensure_ascii=False),)).lastrowid
+            A.db().commit()
+        html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
+        self.assertIn('data-new="סאלח"', html)
+        self.assertIn("אריק לוי", html)
+
+    def test_quick_add_creates_a_site_contact_once(self):
+        c = self.login("sup@test")
+        r = c.post("/sites/1/contacts/quick", data={"first_name": "סאלח", "last_name": "", "org": "קבלן ראשי בע\"מ", "role": "קבלן"})
+        self.assertTrue(r.get_json()["ok"])
+        again = c.post("/sites/1/contacts/quick", data={"first_name": "סאלח", "last_name": "", "role": "קבלן"}).get_json()
+        self.assertEqual(again["id"], r.get_json()["id"])
+        self.assertEqual(self.db_val("SELECT site_role FROM memberships WHERE contact_id=? AND site_id=1", (again["id"],)), "קבלן")
+
+    def test_quick_add_is_refused_to_others(self):
+        self.assertEqual(self.login("owner@test").post("/sites/1/contacts/quick", data={"first_name": "x"}).status_code, 403)
+
+
+class MissingPeopleTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('a@t', 'אריק', 'לוי')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'קבלן')", (cid,))
+            for i, who in enumerate(("סאלח אריק", "מאיר קלימי", "סאלח", "קבלן")):
+                d.execute("INSERT INTO tasks(site_id, public_no, text, assignee_text, status) VALUES (1, ?, ?, ?, ?)",
+                          (f"2026-12-01#{i}", f"משימה {i}", who, "פתוחה" if i < 3 else "בוצע"))
+            d.commit()
+
+    def test_lists_names_missing_from_contacts(self):
+        with A.app.app_context():
+            items = {(f["first"], f["last"]): f for f in A.missing_people(1)}
+        self.assertEqual(items[("סאלח", "")]["open"], 2)
+        self.assertIn(("מאיר", ""), items)
+        self.assertNotIn(("אריק", ""), items)  # already a contact
+        self.assertFalse(items[("קבלן", "")]["likely"])
+
+    def test_adding_links_their_tasks_and_card_filters(self):
+        c = self.login("sup@test")
+        html = c.get("/sites/1/missing-people").get_data(as_text=True)
+        self.assertIn('value="סאלח"', html)
+        with A.app.app_context():
+            items = A.missing_people(1)
+        k = next(i for i, f in enumerate(items) if f["first"] == "סאלח")
+        c.post("/sites/1/missing-people", data={"pick": str(k), f"first_{k}": "סאלח", f"last_{k}": "", f"org_{k}": "", f"role_{k}": "קבלן"})
+        cid = self.db_val("SELECT id FROM contacts WHERE first_name='סאלח'")
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_assignments WHERE contact_id=?", (cid,)), 2)
+        card = c.get(f"/sites/1/contacts/{cid}?f=all").get_data(as_text=True)
+        self.assertIn("כל הסטטוסים", card)
+        self.assertIn("משימה 0", card)
+
+    def test_contacts_page_says_who_is_missing(self):
+        self.assertIn("חסרים ברשימה", self.login("sup@test").get("/sites/1/contacts").get_data(as_text=True))
+
+    def test_protocol_screen_offers_to_add_new_people(self):
+        with A.app.app_context():
+            mid = A.db().execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'x.pdf', ?, '2026-12-08')",
+                                 (json.dumps([row("בדיקת איטום מרפסות בכל הקומות", assignee="גיל")], ensure_ascii=False),)).lastrowid
+            A.db().commit()
+        html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
+        self.assertIn("לא נמצאים באנשי הקשר", html)
+        self.assertIn('name="first_0" value="גיל"', html)

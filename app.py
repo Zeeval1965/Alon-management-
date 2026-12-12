@@ -2806,7 +2806,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
-    "yellow_view": "protocols", "protocol_desk": "protocols", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
+    "yellow_view": "protocols", "protocol_desk": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -3137,7 +3137,7 @@ def log_task_status(task_id, status, handled_by=""):
 
 # Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
-MANAGER_PAGES = {"dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
+MANAGER_PAGES = {"missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view"}
@@ -5795,6 +5795,15 @@ def contact_card(site_id, contact_id):
         """SELECT t.id, t.public_no, t.topic, t.text, t.target_text, t.status, a.confirmed, a.is_responsible, a.is_cc FROM task_assignments a
            JOIN tasks t ON t.id = a.task_id WHERE t.site_id=? AND a.contact_id=? ORDER BY t.public_no""",
         (site_id, contact_id)).fetchall()
+    f = request.args.get("f", "open")
+    closed = CLOSED_STATUSES + INFO_STATUSES
+    counts = {"open": sum(1 for t in tasks if t["status"] not in closed), "all": len(tasks)}
+    by_status = Counter(t["status"] for t in tasks)
+    st = request.args.get("status", "")
+    if st:
+        tasks = [t for t in tasks if t["status"] == st]
+    elif f == "open":
+        tasks = [t for t in tasks if t["status"] not in closed]
     name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
     return page(f"כרטיס איש קשר: {name}" if name else "כרטיס איש קשר", """
 <table>
@@ -5807,13 +5816,16 @@ def contact_card(site_id, contact_id):
 {% if c['address'] %}<tr><th>כתובת</th><td>{{ c['address'] }}</td></tr>{% endif %}
 </table>
 <h2>משימות ({{ tasks|length }})</h2>
+<div class="chips"><a href="{{ url_for('contact_card', site_id=s['id'], contact_id=c['id'], f='open') }}" {% if f == 'open' and not st %}class="on"{% endif %}>פתוחות <b>{{ counts.open }}</b></a>
+<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=c['id'], f='all') }}" {% if f == 'all' and not st %}class="on"{% endif %}>כל הסטטוסים <b>{{ counts.all }}</b></a>
+{% for k, n in by_status.most_common() %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=c['id'], status=k) }}" {% if st == k %}class="on"{% endif %}>{{ k }} <b>{{ n }}</b></a>{% endfor %}</div>
 <table class="cards"><tr><th>משימה</th><th>יעד</th><th>סטטוס</th><th>תפקיד בשיוך</th></tr>
 {% for t in tasks %}<tr><td data-label="משימה"><a href="{{ url_for('site_search', site_id=s['id'], kind='משימות', q=t['public_no'] or '') }}">{{ t['text'] }}</a><div class="note">{{ t['topic'] or '' }} · נפתחה {{ t['public_no']|pubno }}</div></td>
 <td data-label="יעד">{{ t['target_text'] or '' }}</td><td data-label="סטטוס">{{ t['status'] }}</td>
 <td>{% if not t['confirmed'] %}ממתין לאישור{% elif t['is_responsible'] %}אחראי לביצוע{% elif t['is_cc'] %}מכותב{% else %}לצפייה{% endif %}</td></tr>
 {% else %}<tr><td colspan="4">אין משימות משויכות</td></tr>{% endfor %}</table>
 <p><a href="{{ url_for('site_contacts', site_id=s['id']) }}">לכל אנשי הקשר</a></p>
-""", c=c, roles=roles, tasks=tasks, show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
+""", c=c, roles=roles, tasks=tasks, f=f, st=st, counts=counts, by_status=by_status, show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
         s=s, url_for=url_for)
 
 
@@ -5826,7 +5838,14 @@ def site_contacts(site_id):
                   GROUP_CONCAT(m.site_role, ', ') AS site_roles
            FROM contacts c JOIN memberships m ON m.contact_id = c.id
            WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
+    can_edit = is_task_manager(current_contact(), site_id)
+    missing = sum(1 for f in missing_people(site_id) if f["likely"]) if can_edit else 0
+    open_by = dict(db().execute(
+        f"""SELECT a.contact_id, COUNT(DISTINCT t.id) FROM task_assignments a JOIN tasks t ON t.id = a.task_id
+            WHERE t.site_id=? AND t.merged_into IS NULL AND t.status NOT IN ({",".join("?" * len(CLOSED_STATUSES + INFO_STATUSES))})
+            GROUP BY a.contact_id""", (site_id, *(CLOSED_STATUSES + INFO_STATUSES))).fetchall())
     return page("אנשי קשר - " + s["name"], """
+{% if missing %}<p class="flash" style="background:#FFF3E0;color:#8A4B00"><b>{{ missing }} אחראים שכתובים במשימות חסרים ברשימה.</b> <a href="{{ url_for('missing_people_view', site_id=s['id']) }}">הוספה ושיוך המשימות שלהם</a></p>{% endif %}
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import', site_id=s['id']) }}">ייבוא או עדכון רשימת אנשי הקשר של האתר מקובץ</a></p>
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
@@ -5834,13 +5853,13 @@ def site_contacts(site_id):
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
 <th>שם</th><th>ארגון</th><th>תפקיד באתר</th>{% if show_phone %}<th>טלפון</th><th>נייד</th>{% endif %}{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
-<td>{{ r['first_name'] }} {{ r['last_name'] or '' }}</td><td>{{ r['org'] or '' }}</td>
+<td><a href="{{ url_for('contact_card', site_id=s['id'], contact_id=r['id']) }}">{{ r['first_name'] }} {{ r['last_name'] or '' }}</a>{% if open_by.get(r['id']) %} <span class="note">· {{ open_by[r['id']] }} פתוחות</span>{% endif %}</td><td>{{ r['org'] or '' }}</td>
 <td>{{ r['site_roles'] }}</td>{% if show_phone %}<td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% endif %}{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
 {% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}
 {% if is_admin %}<button type="submit" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>{% else %}<form method="post" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" style="display:inline"><button>הסר מהאתר</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
 {% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>הסרת הנבחרים מהאתר</button> <span class="note">ההסרה חלה על האתר {{ s['name'] }} בלבד; האנשים נשארים באתרים האחרים שלהם. מנהל המערכת לא מוסר.</span></p>{% endif %}
 {% if is_admin %}</form>{% endif %}
-""", rows=rows, s=s, url_for=url_for, can_edit=is_task_manager(current_contact(), site_id),
+""", rows=rows, s=s, url_for=url_for, can_edit=can_edit, missing=missing, open_by=open_by,
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
         show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
         is_admin=bool(current_contact()["is_admin"]))
@@ -6091,6 +6110,7 @@ SITE_HUB = [
         ("לוח טיפול במשימות", "task_desk", "המשימות הפתוחות לעבודה", None),
         ("שיוך משימות", "assignments", "אחראים ומכותבים", None),
         ("אנשי קשר", "site_contacts", "", None),
+        ("אחראים שחסרים באנשי הקשר", "missing_people_view", "שמות מעמודת \"לטיפול\" שאינם ברשימה: הוספה פעם אחת ושיוך המשימות", None),
         ("דוח CC", "cc_report", "", None),
         ("שליחת קישורים", "site_send_links", "קישור אישי לכל אחראי", None),
         ("הרשאות לפי תפקיד", "site_role_permissions", "מה כל תפקיד רואה ומשנה באתר", None),
@@ -10050,9 +10070,13 @@ def meeting_review(meeting_id):
         "gone": len(gone),
     }
     cards = _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved) if draft else []
+    new_people = [f for f in missing_people(m["site_id"], [
+        {"assignee_text": r.get("assignee"), "status": "פתוחה", "text": r.get("task")} for r in rows
+        if not r.get("skip") and (r.get("assignee") or "").strip()]) if f["likely"]] if draft else []
     carded = {c["i"] for c in cards if c["i"] is not None}
     summary["plain"] = sum(1 for i in live if i not in carded)
-    return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, cards=cards, carded=carded, rows=rows, m=m, day_txt=_ddmmyy_slash(m["meeting_date"]),
+    return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, cards=cards, roles=_site_role_choices(m["site_id"]), new_people=new_people,
+                people_json=[{"id": p["id"], "label": person_label(p)} for p in people], carded=carded, rows=rows, m=m, day_txt=_ddmmyy_slash(m["meeting_date"]),
                 same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
                 tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"},
                 extra=extra, people=people, names=names, gone=gone, gone_saved=gone_saved, gone_actions=GONE_ACTIONS,
@@ -10069,10 +10093,173 @@ def _person_line(t):
     return " · ".join(b for b in bits if b)
 
 
+def written_people(text, people):
+    """The site's people that a protocol's 'לטיפול' text names, in the order written, and the words left over
+    that name nobody on the site yet ('סאלח אריק' with only אריק known -> [אריק], 'סאלח').
+    A full name counts; a first name alone counts when only one person on the site has it."""
+    words = " ".join(re.sub(r"[.…,/;]+", " ", text or "").split()).split()
+    used = [False] * len(words)
+    firsts = {}
+    for p in people:
+        firsts[(p["first_name"] or "").strip()] = firsts.get((p["first_name"] or "").strip(), 0) + 1
+    found = []
+    for p in people:
+        first, last = (p["first_name"] or "").strip(), (p["last_name"] or "").strip()
+        if not first:
+            continue
+        for k, w in enumerate(words):
+            if used[k] or w != first:
+                continue
+            nxt = words[k + 1] if k + 1 < len(words) else ""
+            if last and nxt and not used[k + 1] and (nxt == last or (len(nxt) <= 2 and last.startswith(nxt[:1]))):
+                used[k] = used[k + 1] = True
+            elif firsts.get(first) == 1:
+                used[k] = True
+            else:
+                continue
+            found.append((k, p))
+            break
+    found.sort(key=lambda x: x[0])
+    left = " ".join(w for k, w in enumerate(words) if not used[k])
+    return [p for _, p in found], left
+
+
+def _site_role_choices(site_id):
+    roles = [r[0] for r in db().execute(
+        "SELECT site_role FROM memberships WHERE site_id=? GROUP BY site_role ORDER BY COUNT(*) DESC", (site_id,)).fetchall() if r[0]]
+    for r in ("קבלן", "יועצים", "מפקח"):
+        if r not in roles:
+            roles.append(r)
+    return roles
+
+
+def add_site_contact(site_id, first, last, org, role):
+    """A person of the site known by name only (no email yet). The same name on the site is not added twice."""
+    same = db().execute(
+        """SELECT c.id FROM memberships m JOIN contacts c ON c.id = m.contact_id
+           WHERE m.site_id=? AND TRIM(COALESCE(c.first_name,''))=? AND TRIM(COALESCE(c.last_name,''))=?""",
+        (site_id, first, last)).fetchone()
+    if same is not None:
+        return same["id"]
+    cid = db().execute(
+        "INSERT INTO contacts(email, first_name, last_name, org, role) VALUES (?,?,?,?,?)",
+        (f"no-email-{secrets.token_hex(6)}@contact.invalid", first, last, org or None, role)).lastrowid
+    db().execute("INSERT OR IGNORE INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)", (site_id, cid, role))
+    return cid
+
+
+def _relink_site_tasks(site_id):
+    """Link every task of the site to the people its 'לטיפול' text names, by the usual rule (suggest_assignees).
+    Returns how many task links were added."""
+    before = db().execute("SELECT COUNT(*) FROM task_assignments a JOIN tasks t ON t.id = a.task_id WHERE t.site_id=?",
+                          (site_id,)).fetchone()[0]
+    for (tid,) in db().execute("SELECT id FROM tasks WHERE site_id=? AND COALESCE(assignee_text,'') != ''", (site_id,)).fetchall():
+        suggest_assignees(tid)
+    return db().execute("SELECT COUNT(*) FROM task_assignments a JOIN tasks t ON t.id = a.task_id WHERE t.site_id=?",
+                        (site_id,)).fetchone()[0] - before
+
+
+NOT_A_PERSON = {"קבלן", "הקבלן", "אדריכל", "האדריכל", "אדריכלית", "יועץ", "היועץ", "יועצת", "יועצים", "מפקח", "המפקח",
+                "פיקוח", "הפיקוח", "כולם", "כל", "הצוות", "צוות", "דיירים", "הדיירים", "נציגות", "הנציגות", "יזם", "היזם",
+                "מנהל", "מתכנן", "המתכנן", "מתכננים", "לידיעה", "ו", "וכל", "של", "עם", "את", "בעלי", "דירות", "חברת"}
+
+
+def missing_people(site_id, texts=None):
+    """Names written in the 'לטיפול' column of the site's tasks that match nobody in its contacts:
+    [{"first", "last", "tasks", "open", "sample", "likely"}], most open tasks first. 'likely' is False for words
+    that name a role or a group ('קבלן', 'כולם'), which are shown but not picked by default."""
+    people = site_people(site_id)
+    found = {}
+    source = texts if texts is not None else db().execute(
+        "SELECT id, assignee_text, status, text FROM tasks WHERE site_id=? AND merged_into IS NULL "
+        "AND COALESCE(assignee_text,'') != ''", (site_id,)).fetchall()
+    for t in source:
+        _, left = written_people(t["assignee_text"], people)
+        names = []
+        for w in left.split():
+            w = w.strip("-–()\"'")
+            if not w or w.isdigit():
+                continue
+            if len(w) <= 2 and names and not names[-1][1] and w not in NOT_A_PERSON:
+                names[-1] = (names[-1][0], w)  # 'מאיר ק' : the initial of the last name
+            else:
+                names.append((w, ""))
+        for first, last in names:
+            f = found.setdefault((first, last), {"first": first, "last": last, "tasks": 0, "open": 0, "sample": t["text"] or "",
+                                                 "likely": first not in NOT_A_PERSON and len(first) > 1})
+            f["tasks"] += 1
+            if t["status"] not in CLOSED_STATUSES + INFO_STATUSES:
+                f["open"] += 1
+    return sorted(found.values(), key=lambda f: (not f["likely"], -f["open"], -f["tasks"], f["first"]))
+
+
+@app.route("/sites/<int:site_id>/missing-people", methods=["GET", "POST"])
+def missing_people_view(site_id):
+    """Responsible people named on the site's tasks who are not in its contacts: add them once, and their tasks
+    are linked to them, so each person's tasks can be listed."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    if request.method == "POST":
+        added = 0
+        for k in request.form.getlist("pick"):
+            first = " ".join((request.form.get(f"first_{k}") or "").split())[:60]
+            if not first:
+                continue
+            add_site_contact(site_id, first, " ".join((request.form.get(f"last_{k}") or "").split())[:60],
+                             " ".join((request.form.get(f"org_{k}") or "").split())[:80],
+                             _site_role_of(request.form.get(f"role_{k}")) or "קבלן")
+            added += 1
+        linked = _relink_site_tasks(site_id)
+        db().commit()
+        flash(f"נוספו {added} אנשים לאנשי הקשר, ונוספו {linked} שיוכים למשימות.")
+        back = request.form.get("next", "")
+        if back.startswith("/meetings/") and "//" not in back:
+            return redirect(back)
+        return redirect(url_for("missing_people_view", site_id=site_id))
+    items = missing_people(site_id)
+    return page("אחראים שחסרים באנשי הקשר - " + s["name"], """
+<p class="note">שמות שכתובים בעמודת "לטיפול" במשימות של האתר, ואינם באנשי הקשר. הוסיפו אותם פעם אחת: המשימות שלהם ישויכו אליהם, ובכרטיס של כל איש קשר יופיעו המשימות שלו, הפתוחות ובכל הסטטוסים. אפשר לתקן שם, להשלים שם משפחה, ארגון ותפקיד לפני ההוספה. אנשים שנוספו כך עדיין בלי דוא"ל, ואפשר להשלים אותו באנשי הקשר.</p>
+{% if not items %}<p class="flash" style="background:#DFF5E3;color:#1D6B33">כל האחראים שכתובים במשימות נמצאים באנשי הקשר.</p>{% else %}
+<form method="post">
+<div style="overflow-x:auto"><table class="cards"><tr><th>להוסיף</th><th>שם פרטי</th><th>שם משפחה</th><th>ארגון</th><th>תפקיד באתר</th><th>משימות</th></tr>
+{% for f in items %}{% set k = loop.index0 %}<tr>
+<td data-label="להוסיף"><input type="checkbox" name="pick" value="{{ k }}" {% if f.likely %}checked{% endif %} aria-label="להוסיף את {{ f.first }}"></td>
+<td data-label="שם פרטי"><input name="first_{{ k }}" value="{{ f.first }}" style="width:120px"></td>
+<td data-label="שם משפחה"><input name="last_{{ k }}" value="{{ f.last }}" style="width:120px"></td>
+<td data-label="ארגון"><input name="org_{{ k }}" style="width:140px"></td>
+<td data-label="תפקיד באתר"><select name="role_{{ k }}">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select></td>
+<td data-label="משימות">{{ f.open }} פתוחות · {{ f.tasks }} בסך הכול<div class="note">{{ f.sample[:80] }}</div></td></tr>{% endfor %}</table></div>
+<p><button class="primary">הוספת המסומנים ושיוך המשימות שלהם</button> <span class="note">מילים כמו "קבלן" או "כולם" לא מסומנות מראש.</span></p>
+</form>{% endif %}
+<p><a href="{{ url_for('site_contacts', site_id=s['id']) }}">לרשימת אנשי הקשר</a></p>
+""", s=s, items=items, roles=_site_role_choices(site_id))
+
+
+@app.route("/sites/<int:site_id>/contacts/quick", methods=["POST"])
+def contact_quick_add(site_id):
+    """A responsible person named in a protocol who is not among the site's contacts: added from the protocol
+    screen with a name, organization and role. Without an email they cannot sign in until one is added."""
+    if not (is_task_manager(current_contact(), site_id) or can_approve_protocols(current_contact(), site_id)):
+        abort(403)
+    first = " ".join((request.form.get("first_name") or "").split())[:60]
+    last = " ".join((request.form.get("last_name") or "").split())[:60]
+    org = " ".join((request.form.get("org") or "").split())[:80]
+    role = _site_role_of(request.form.get("role")) or "קבלן"
+    if not first:
+        return jsonify(ok=False, message="חסר שם"), 400
+    cid = add_site_contact(site_id, first, last, org, role)
+    _relink_site_tasks(site_id)
+    db().commit()
+    label = person_label({"first_name": first, "last_name": last, "org": org, "roles": role})
+    return jsonify(ok=True, id=cid, label=label, message=f"{first} {last}".strip() + " נוסף לאנשי הקשר של האתר")
+
+
 def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
     """The items of a draft that need a person, one card each, in the protocol's order, then the tasks that
     dropped out of it. Everything else (unchanged rows, clearly new rows with a responsible) is approved as is."""
     cards = []
+    people = site_people(m["site_id"])
     for i, r in enumerate(rows):
         pv = preview[i] if preview else None
         if r.get("skip") and not r.get("decided"):
@@ -10118,6 +10305,8 @@ def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
                         question="מי אחראי לסעיף? השם שבפרוטוקול לא נמצא בוודאות באנשי הקשר של האתר.")
         else:
             continue
+        named, base["leftover"] = written_people(r.get("assignee"), people)
+        base["sugg"] = [(p["id"], person_label(p)) for p in named]
         if base["other"] is not None:
             base["old_html"], base["new_html"] = word_diff(base["other"]["text"], r.get("task"))
             base["history"] = task_history(base["other"]["id"])
@@ -10151,15 +10340,31 @@ PROTOCOL_SCREEN_TPL = """
 .dchoices label.sug{border-color:#2E7D32}.dchoices label.sug::after{content:"מוצע";margin-inline-start:auto;font-size:12px;color:#2E7D32;font-weight:700}
 .dchoices input{width:22px;height:22px;margin:0;flex:none}.dchoices label:has(input:checked){background:#E8F5E9;border-color:#2E7D32;font-weight:700}
 .dchoices small{display:block;font-weight:400;color:var(--gray);font-size:13px}
-.dwho{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:700}.dwho select{min-height:44px;font-size:16px}
+.dwho{display:flex;flex-direction:column;gap:8px;font-size:14px;font-weight:700}
+.pk-chosen{display:flex;gap:8px;align-items:center;background:#E8F5E9;border:1px solid #2E7D32;border-radius:10px;padding:8px 12px;font-size:16px}.pk-chosen[hidden],.pk-open[hidden],.pk-new[hidden]{display:none}.pk-chosen button{margin-inline-start:auto;min-height:40px}
+.pk-open{display:flex;flex-direction:column;gap:8px;font-weight:400}.pk-sugg{display:flex;flex-direction:column;gap:6px}.pk-sugg small{color:var(--gray)}
+.pk-opt{display:block;width:100%;text-align:start;min-height:44px;background:#fff;color:var(--ink);border:1px solid var(--gray-line);border-radius:10px;padding:8px 12px;font-size:16px}
+.pk-opt:hover{background:var(--gray-light)}.pk-opt.sug{border-color:#2E7D32}.pk-opt.pk-add{border-style:dashed;color:#1B4F8C}
+.pk input[type=search]{min-height:44px;font-size:16px;width:100%}.pk-list{display:flex;flex-direction:column;gap:4px;max-height:260px;overflow-y:auto}
+.pk-new{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;background:#F7F8FA;border-radius:10px;padding:10px}.pk-new label{display:flex;flex-direction:column;gap:3px;font-size:13px;font-weight:700}.pk-new input,.pk-new select{min-height:44px;font-size:16px}.pk-new button{grid-column:1/-1;min-height:46px}.pk-new small,.pk-new [data-err]{grid-column:1/-1}
 .dnav{display:flex;gap:8px;padding:10px 14px;border-top:1px solid #EEF0F3}.dnav button{flex:1;min-height:46px}
 .pdone{text-align:center}.pdone button.primary{width:100%;min-height:52px;font-size:18px}.pdone button:disabled{opacity:.45;cursor:not-allowed}
 .pall td input:not([type=checkbox]),.pall td textarea,.pall td select{width:100%;box-sizing:border-box}.pall td.t{min-width:240px}
 </style>
+<script type="application/json" id="people-json">{{ people_json|tojson }}</script>
 <div class="pw">
 {% if not draft %}<p class="flash">הפרוטוקול כבר פורסם{% if m['approved_by'] %} (אושר על ידי {{ m['approved_by'] }}){% endif %}. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
 {% for o in same_day %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">יש כבר פרוטוקול לאותו תאריך: <a href="{{ url_for('meeting_review', meeting_id=o['id']) if o['status'] != 'published' else url_for('meeting_view', meeting_id=o['id']) }}">{{ protocol_title(o) }}</a> ({{ 'פורסם' if o['status'] == 'published' else 'טיוטה' }}). אם זה אותו פרוטוקול, מחקו את הטיוטה הזו.</p>{% endfor %}
 <p><a href="{{ url_for('protocol_desk', site_id=m['site_id']) }}">חזרה למסך הפרוטוקולים</a>{% if has_pdf %} · <a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">הקובץ המקורי (PDF)</a>{% else %} · <span class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה)</span>{% endif %}</p>
+{% if new_people and can_approve %}<details class="pbox" open style="border-color:#F0C98A;background:#FFF8EE"><summary><b>{{ new_people|length }} אנשים בפרוטוקול הזה לא נמצאים באנשי הקשר</b></summary>
+<p class="note">כדאי להוסיף אותם עכשיו, פעם אחת: המשימות שלהם ישויכו אליהם, והכרטיסים בהמשך יציעו אותם. אפשר לתקן שם ולהשלים ארגון.</p>
+<form method="post" action="{{ url_for('missing_people_view', site_id=m['site_id']) }}"><input type="hidden" name="next" value="{{ url_for('meeting_review', meeting_id=m['id']) }}">
+{% for f in new_people %}{% set k = loop.index0 %}<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 0;border-top:1px solid #F3E2C8">
+<input type="checkbox" name="pick" value="{{ k }}" checked aria-label="להוסיף את {{ f.first }}">
+<input name="first_{{ k }}" value="{{ f.first }}" aria-label="שם פרטי" style="width:110px"><input name="last_{{ k }}" value="{{ f.last }}" placeholder="שם משפחה" aria-label="שם משפחה" style="width:110px">
+<input name="org_{{ k }}" placeholder="ארגון" aria-label="ארגון" style="width:130px"><select name="role_{{ k }}" aria-label="תפקיד באתר">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select>
+<span class="note">{{ f.tasks }} סעיפים</span></div>{% endfor %}
+<p><button class="primary">הוספה לאנשי הקשר</button></p></form></details>{% endif %}
 <form method="post" id="pcform">
 <section class="pbox"><h2>{{ protocol_title(m) }}</h2>
 <div style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:end">
@@ -10191,8 +10396,24 @@ PROTOCOL_SCREEN_TPL = """
 {% if c.history %}<details class="dhist"><summary>היסטוריה: הופיעה ב-{{ c.history|length }} פרוטוקולים</summary><ol>{% for d, tg in c.history %}<li>{{ d }}{% if tg %} · יעד: {{ tg }}{% endif %}</li>{% endfor %}</ol></details>{% endif %}
 {% if c.kind == 'gone' %}<div class="dchoices">{% for a, lbl in gone_actions.items() %}<label class="{{ 'sug' if a == c.sug }}"><input type="radio" name="gone_{{ c.task['id'] }}" value="{{ a }}" {% if c.picked == a %}checked{% endif %}> {{ lbl }}</label>{% endfor %}</div>
 {% elif c.choices %}<input type="hidden" name="card_{{ c.i }}" value="{{ c.kind }}"><input type="hidden" name="cardtask_{{ c.i }}" value="{{ c.other['id'] if c.other is not none else '' }}"><div class="dchoices">{% for v, lbl, sub, sug in c.choices %}<label class="{{ 'sug' if sug }}"><input type="radio" name="decide_{{ c.i }}" value="{{ v }}" {% if c.picked == v %}checked{% endif %}><span>{{ lbl }}{% if sub %}<small>{{ sub }}</small>{% endif %}</span></label>{% endfor %}</div>{% endif %}
-{% if c.i is not none %}<div class="dwho">אחראי מאושר
-<select name="contact_{{ c.i }}" data-search><option value="">בחר מאנשי הקשר…</option>{% for p in people %}<option value="{{ p['id'] }}" {% if p['id'] == c.x.cid %}selected{% endif %}>{{ p|person }}</option>{% endfor %}</select>
+{% if c.i is not none %}<div class="dwho pk" data-pick>
+<span>אחראי מאושר</span>
+<input type="hidden" name="contact_{{ c.i }}" value="{{ c.x.cid or '' }}" data-value>
+<div class="pk-chosen" data-chosen {% if not c.x.cid %}hidden{% endif %}><span>✓ <b data-chosen-label>{% for p in people if p['id'] == c.x.cid %}{{ p|person }}{% endfor %}</b></span><button type="button" class="secondary" data-clear>החלפה</button></div>
+<div class="pk-open" data-open {% if c.x.cid %}hidden{% endif %}>
+{% if c.sugg or c.leftover %}<div class="pk-sugg"><small>לפי מה שכתוב בפרוטוקול: "{{ c.row['assignee'] }}"</small>
+{% for pid, lbl in c.sugg %}<button type="button" class="pk-opt sug" data-id="{{ pid }}" data-label="{{ lbl }}">{{ lbl }}</button>{% endfor %}
+{% if c.leftover %}<button type="button" class="pk-opt pk-add" data-new="{{ c.leftover }}">+ להוסיף את "{{ c.leftover }}" לאנשי הקשר</button>{% endif %}</div>{% endif %}
+<input type="search" data-q placeholder="חיפוש לפי שם, ארגון או תפקיד" aria-label="חיפוש איש קשר" autocomplete="off">
+<div class="pk-list" data-list></div>
+<button type="button" class="secondary pk-newbtn" data-new="">+ איש קשר שלא ברשימה</button>
+<div class="pk-new" data-newform hidden>
+<label>שם פרטי<input data-f="first_name"></label><label>שם משפחה<input data-f="last_name"></label>
+<label>ארגון / חברה<input data-f="org"></label>
+<label>תפקיד באתר<select data-f="role">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select></label>
+<button type="button" class="primary" data-add>הוספה ושיוך</button> <span class="note" data-err></span>
+<small class="note">נוסף לאנשי הקשר של האתר בלי דוא"ל. אפשר להשלים דוא"ל וטלפון אחר כך באנשי הקשר.</small>
+</div></div>
 {% if c.kind == 'who' %}<label style="font-weight:400"><input type="checkbox" name="nobody_{{ c.i }}" {% if c.row.get('no_contact_ok') %}checked{% endif %}> אין צורך באחראי לסעיף הזה</label>{% endif %}</div>{% endif %}
 </div>
 <div class="dnav"><button type="button" class="secondary" data-prev {% if loop.first %}disabled{% endif %}>→ הקודם</button><button type="button" data-next>{{ 'הבא ←' if not loop.last else 'לסיום ←' }}</button></div>
@@ -10230,7 +10451,7 @@ PROTOCOL_SCREEN_TPL = """
   function decided(c){
     if (c.querySelector('input[type=radio]:checked')) return true;
     if (c.querySelector('input[type=radio]')) return false;
-    var sel = c.querySelector('select[name^=contact_]'), nb = c.querySelector('input[name^=nobody_]');
+    var sel = c.querySelector('[data-value]'), nb = c.querySelector('input[name^=nobody_]');
     return !!((sel && sel.value) || (nb && nb.checked));
   }
   function refresh(){
@@ -10258,6 +10479,52 @@ PROTOCOL_SCREEN_TPL = """
     refresh();
     var c = e.target.closest('[data-card]');
     if (c && e.target.type === 'radio') { setTimeout(function(){ var u = cards.findIndex(function(x, j){ return j > cur && !decided(x); }); show(u < 0 ? (cards.filter(decided).length === cards.length ? cards.length : cards.findIndex(function(x){ return !decided(x); })) : u); }, 250); }
+  });
+  var people = JSON.parse((document.getElementById('people-json') || {}).textContent || '[]');
+  function choose(box, id, label){
+    var v = box.querySelector('[data-value]'); v.value = id;
+    box.querySelector('[data-chosen-label]').textContent = label;
+    box.querySelector('[data-chosen]').hidden = !id; box.querySelector('[data-open]').hidden = !!id;
+    v.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  function list(box, q){
+    var out = box.querySelector('[data-list]'); out.innerHTML = '';
+    var words = q.trim().toLowerCase().split(/\\s+/).filter(Boolean);
+    if (!words.length) return;
+    people.filter(function(p){ var t = p.label.toLowerCase(); return words.every(function(w){ return t.indexOf(w) !== -1; }); })
+      .slice(0, 12).forEach(function(p){
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'pk-opt';
+        b.dataset.id = p.id; b.dataset.label = p.label; b.textContent = p.label; out.appendChild(b);
+      });
+    if (!out.children.length) { var n = document.createElement('span'); n.className = 'note'; n.textContent = 'לא נמצא. אפשר להוסיף איש קשר חדש.'; out.appendChild(n); }
+  }
+  document.addEventListener('input', function(e){ var b = e.target.closest('[data-pick]'); if (b && e.target.matches('[data-q]')) list(b, e.target.value); });
+  document.addEventListener('click', function(e){
+    var box = e.target.closest('[data-pick]'); if (!box) return;
+    var opt = e.target.closest('.pk-opt[data-id]');
+    if (opt) { choose(box, opt.dataset.id, opt.dataset.label); return; }
+    if (e.target.closest('[data-clear]')) { choose(box, '', ''); box.querySelector('[data-q]').focus(); return; }
+    var nw = e.target.closest('[data-new]');
+    if (nw) {
+      var f = box.querySelector('[data-newform]'); f.hidden = false;
+      var parts = (nw.dataset.new || box.querySelector('[data-q]').value || '').trim().split(/\\s+/);
+      f.querySelector('[data-f=first_name]').value = parts.shift() || '';
+      f.querySelector('[data-f=last_name]').value = parts.join(' ');
+      f.querySelector('[data-f=first_name]').focus(); return;
+    }
+    if (e.target.closest('[data-add]')) {
+      var form = box.querySelector('[data-newform]'), fd = new FormData();
+      form.querySelectorAll('[data-f]').forEach(function(i){ fd.append(i.dataset.f, i.value); });
+      var tok = document.querySelector('#pcform input[name=csrf_token]'); if (tok) fd.append('csrf_token', tok.value);
+      var err = form.querySelector('[data-err]'); err.textContent = '';
+      fetch({{ url_for('contact_quick_add', site_id=m['site_id'])|tojson }}, {method: 'POST', body: fd, credentials: 'same-origin', headers: {'Accept': 'application/json'}})
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          if (!d.ok) { err.textContent = d.message || 'לא נוסף'; return; }
+          people.push({id: d.id, label: d.label}); form.hidden = true; choose(box, String(d.id), d.label);
+        })
+        .catch(function(){ err.textContent = 'לא נוסף, נסו שוב'; });
+    }
   });
   var first = cards.findIndex(function(c){ return !decided(c); });
   if (cards.length) { cur = first < 0 ? cards.length : first; cards.forEach(function(c, j){ c.hidden = j !== cur; }); done.hidden = cur < cards.length; }
