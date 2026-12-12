@@ -201,3 +201,29 @@ class ProtocolMarkTests(AppTestCase):
         html = self.login("sup@test").get("/sites/1/protocol-desk").get_data(as_text=True)
         self.assertIn("טיפול בפרוטוקול", html)
         self.assertNotIn("<iframe", html)
+
+
+class OnePlaceTests(AppTestCase):
+    def test_nothing_left_after_approval_with_everything_decided(self):
+        with A.app.app_context():
+            d = A.db()
+            cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('k@test', 'דני', 'לוי')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'קבלן')", (cid,))
+            mid = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'x.pdf', ?, '2026-12-08')",
+                            (json.dumps([row("הזמנת חלונות לכל הדירות בבניין", assignee="דני לוי")], ensure_ascii=False),)).lastrowid
+            d.commit()
+        c = self.login("sup@test")
+        html = c.get(f"/meetings/{mid}/review").get_data(as_text=True)
+        self.assertNotIn("יישארו לטיפול", html)
+        c.post(f"/meetings/{mid}/review", data={"number_0": "1", "topic_0": "שלד", "task_0": "הזמנת חלונות לכל הדירות בבניין",
+                                                 "assignee_0": "דני לוי", "target_0": "15.12.26", "contact_0": str(cid), "action": "publish"})
+        with A.app.app_context():
+            self.assertEqual(A.inbox_count(1), 0)
+
+    def test_screen_warns_what_will_be_left(self):
+        with A.app.app_context():
+            mid = A.db().execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'x.pdf', ?, '2026-12-08')",
+                                 (json.dumps([row("משימה בלי אחראי ידוע באתר", assignee="מישהו")], ensure_ascii=False),)).lastrowid
+            A.db().commit()
+        html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
+        self.assertIn("יישארו לטיפול", html)

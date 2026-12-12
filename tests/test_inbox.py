@@ -193,9 +193,12 @@ class InboxPageTests(InboxSeed):
         self.assertEqual(r.status_code, 200)
         self.assertIn("אין החלטות שמחכות", r.get_data(as_text=True))
 
-    def test_nav_has_the_inbox_with_count(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertIn('href="/sites/1/inbox">תיבת החלטות <span class="navcnt">6</span>', html)
+    def test_whats_left_is_inside_the_protocols_screen(self):
+        c = self.login("sup@test")
+        self.assertNotIn('href="/sites/1/inbox">', c.get("/sites/1").get_data(as_text=True))  # one place: no menu item of its own
+        html = c.get("/sites/1/protocol-desk").get_data(as_text=True)
+        self.assertIn("החלטות שנשארו מפרוטוקולים קודמים (6)", html)
+        self.assertIn('href="/sites/1/inbox?meeting=all"', html)
         self.assertNotIn("/sites/1/inbox", self.login("cons@test").get("/sites/1").get_data(as_text=True))
 
     def test_supervisor_sees_new_rows_group(self):
