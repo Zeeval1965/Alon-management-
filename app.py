@@ -6428,9 +6428,11 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .wchips{display:flex;flex-wrap:wrap;gap:6px}.wchip{border-radius:999px;padding:3px 10px;font-size:13px;font-weight:600;background:#EEF1F5;color:#36404D}
 .wchip.hot{background:#FDECEC;color:#9B1C1C}.wchip.warm{background:#FFF1DC;color:#8A4B00}.wchip.cool{background:#E3F0FF;color:#1B4F8C}
 .wworst{color:var(--gray);font-size:13px}
-.bcard{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--line);border-inline-start:5px solid #43A047;border-radius:12px;color:var(--ink);text-decoration:none;background:#F2F8F2}
-.bcard.t-hot{background:#FDF1F1;border-inline-start-color:#E53935}.bcard.t-warm{background:#FFF6EA;border-inline-start-color:#FB8C00}.bcard.t-cool{background:#F1F7FE;border-inline-start-color:#1E88E5}
-.bcard.noone{background:#fff;border-inline-start-color:#9AA8BA}.bcard:hover{border-color:#9AA3AF}.bcard.on{outline:2px solid var(--ink)}
+.bcard{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;color:var(--ink);text-decoration:none;background:#fff}
+.bhead{background:#2E7D32;color:#fff;padding:10px 14px}.bcard .bhead small,.brole{color:#fff;opacity:.88;font-size:13px}
+.bcard.t-hot .bhead{background:#C62828}.bcard.t-warm .bhead{background:#B85C00}.bcard.t-cool .bhead{background:#1565C0}.bcard.noone .bhead{background:#5B6B80}
+.bbody{display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px}
+.bcard:hover{border-color:#9AA3AF}.bcard.on{outline:2px solid var(--ink)}
 .leds{display:flex;flex-wrap:wrap;gap:3px}.bled{display:inline-block;width:9px;height:14px;border-radius:2px;background:#43A047}
 .l-late{background:#E53935}.l-unt{background:#FB8C00}.l-back{background:#1E88E5}.l-ok{background:#43A047}.l-def{background:#B0BEC5}
 .wlegend .bled{height:12px;margin-inline-start:8px}.held{display:block}
@@ -8156,10 +8158,10 @@ def site_view(site_id):
 {% if quiet_cards %}<details class="more"><summary>נושאים בלי פתוחות ({{ quiet_cards|length }})</summary><div class="topics">{% for c in quiet_cards %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
 </section>{% endif %}
 {% if ball_cards %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">נורה לכל משימה פתוחה, מהתקוע ביותר</span></h2>
-{% macro bcard(c) %}<a class="bcard t-{{ c.tone }}{% if c.noone %} noone{% endif %}{% if c.on %} on{% endif %}" href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}><span class="whead"><span class="tname">{{ c.key }}</span>{% if c.role %}<span class="note">{{ c.role }}</span>{% endif %}<small>{{ c.open }} פתוחות</small></span>
-<span class="leds" role="img" aria-label="{% for l in c.leds %}{{ l.title }}{% if not loop.last %}, {% endif %}{% endfor %}">{% for l in c.leds %}<span class="bled l-{{ l.s }}" title="{{ l.title }}"></span>{% endfor %}</span>
+{% macro bcard(c) %}<a class="bcard t-{{ c.tone }}{% if c.noone %} noone{% endif %}{% if c.on %} on{% endif %}" href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}><span class="whead bhead"><span class="tname">{{ c.key }}</span>{% if c.role %}<span class="brole">{{ c.role }}</span>{% endif %}<small>{{ c.open }} פתוחות</small></span>
+<span class="bbody"><span class="leds" role="img" aria-label="{% for l in c.leds %}{{ l.title }}{% if not loop.last %}, {% endif %}{% endfor %}">{% for l in c.leds %}<span class="bled l-{{ l.s }}" title="{{ l.title }}"></span>{% endfor %}</span>
 {% if c.chips %}<span class="wchips">{% for ch in c.chips %}<span class="wchip {{ ch.tone }}">{{ ch.text }}</span>{% endfor %}</span>{% endif %}
-{% if c.oldest %}<small class="wworst">הכי ותיקה אצלו: {{ c.oldest }}</small>{% endif %}</a>{% endmacro %}
+{% if c.oldest %}<small class="wworst">הכי ותיקה אצלו: {{ c.oldest }}</small>{% endif %}</span></a>{% endmacro %}
 <div class="wcards">{% for c in ball_cards[:ball_more] %}{{ bcard(c) }}{% endfor %}</div>
 {% if ball_cards|length > ball_more %}<details class="more"><summary>המשך: עוד {{ ball_cards|length - ball_more }} גורמים עם פתוחות</summary><div class="wcards">{% for c in ball_cards[ball_more:] %}{{ bcard(c) }}{% endfor %}</div></details>{% endif %}
 <p class="note wlegend">{% for k, v in ball_led.items() %}<span class="bled l-{{ k }}"></span> {{ v }} {% endfor %}</p>
