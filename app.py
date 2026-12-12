@@ -1148,6 +1148,11 @@ def publish_meeting(meeting_id):
             log_task_status(task_id, "לבדיקה חוזרת", "הופיעה שוב בפרוטוקול לאחר סגירה")
         db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
                      (task_id, r["target"], meeting_id))
+        if not history_only and not done_here and not (r.get("target") or "").strip():
+            # an open task with no target is followed up (TASK_MERGE_RULES §3); its last protocol date is kept
+            if db().execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()[0] == "פתוחה":
+                db().execute("UPDATE tasks SET status='מעקב', last_meeting_id=? WHERE id=?", (meeting_id, task_id))
+                log_task_status(task_id, "מעקב", "אין יעד בפרוטוקול")
         db().execute(
             "INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at) VALUES (?,?,?,?,?,?,?)",
             (task_id, meeting_id, number, r.get("topic"), r.get("task"), r.get("target"),
@@ -4556,6 +4561,24 @@ def task_attachment_file(task_id, att_id):
                                download_name=a["original_name"])
 
 
+FOLLOW_UP = "מעקב"
+
+
+def may_close_follow_up(me, t):
+    """A follow-up task ('מעקב') is closed only by the platform admin or by whoever approved the protocol
+    that last updated it (TASK_MERGE_RULES §3). Other tasks: anyone allowed to close them."""
+    if (t["status"] or "") != FOLLOW_UP or (me is not None and me["is_admin"]):
+        return True
+    if me is None or not t["last_meeting_id"]:
+        return False
+    by = db().execute("SELECT approved_by FROM meetings WHERE id=?", (t["last_meeting_id"],)).fetchone()
+    name = f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]
+    return bool(by and by[0] and by[0] in (name, me["email"]))
+
+
+FOLLOW_UP_HELD = "משימת מעקב נסגרת רק באישור מי שאישר את הפרוטוקול או מנהל המערכת. נשלחה אליהם בקשת סגירה."
+
+
 @app.route("/tasks/<int:task_id>/status", methods=["POST"])
 def task_status(task_id):
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
@@ -4576,6 +4599,12 @@ def task_status(task_id):
                                message="נשלחה בקשת סגירה למפקח לאישור.")
         if new_status in LINK_STATUSES_EXCLUDED:
             abort(400)
+    if new_status in CLOSED_STATUSES and not may_close_follow_up(me, t):
+        db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
+                     (task_id, t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
+        log_task_status(task_id, new_status, "בקשת סגירה של משימת מעקב, ממתינה לאישור")
+        db().commit()
+        return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message=FOLLOW_UP_HELD)
     # who handled it: what was typed, else the person signed in
     by_name = (request.form.get("by") or "").strip() or (
         f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() if me else "") or "לא צוין"
@@ -5393,6 +5422,8 @@ def task_closure(task_id, action):
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
     if not is_task_manager(current_contact(), t["site_id"]):
         abort(403)
+    if action == "approve" and not may_close_follow_up(current_contact(), t):
+        return _task_reply(task_id, url_for("site_inbox", site_id=t["site_id"]), message=FOLLOW_UP_HELD)
     if db().execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (task_id,)).fetchone():
         db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         if action == "approve":
@@ -5417,7 +5448,12 @@ def closure_bulk(site_id):
         f"""SELECT t.id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id
             WHERE t.site_id=? AND t.id IN ({",".join("?" * len(ids)) or "NULL"})""", (site_id, *ids)).fetchall()
     today = dt.date.today().isoformat()
+    me, held = current_contact(), 0
     for (tid,) in rows:
+        if action == "approve" and not may_close_follow_up(
+                me, db().execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()):
+            held += 1  # a follow-up task waits for the protocol's approver or the admin
+            continue
         db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (tid,))
         if action == "approve":
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, tid))
@@ -5427,7 +5463,7 @@ def closure_bulk(site_id):
             log_task_status(tid, "לידיעה")
     db().commit()
     word = {"approve": "נסגרו כבוצע", "keep": "נשארו פתוחות", "info": f"סומנו לידיעת {who}" if who else "סומנו לידיעה"}[action]
-    flash(f"{len(rows)} משימות {word}.")
+    flash(f"{len(rows) - held} משימות {word}." + (f" {held} משימות מעקב לא נסגרו: הן נסגרות רק באישור מי שאישר את הפרוטוקול או מנהל המערכת." if held else ""))
     return redirect(url_for("site_warnings", site_id=site_id))
 
 
