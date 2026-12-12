@@ -3042,7 +3042,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
-    "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "site_weekly": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -3684,6 +3684,82 @@ def choose_site():
 .sitepick a{display:flex;flex-direction:column;gap:4px;padding:18px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
 .sitepick a:hover{border-color:#9AA3AF}.sitepick b{font-size:20px}.sitepick small{color:var(--gray)}</style>
 """, cards=cards)
+
+
+WEEKLY_SHOWN = 5  # items per part of the weekly summary before "ועוד N"
+
+
+def weekly_summary(site_id, me, end=None):
+    """Option ג: the week on the site as a short letter: what closed, what comes up next week, what is new and
+    needs attention (became late this week, or untreated), and what waits for this person. The same content
+    can later go out by mail."""
+    end = end or dt.date.today()
+    start = end - dt.timedelta(days=6)
+    s_iso, e_iso, next_iso = start.isoformat(), end.isoformat(), (end + dt.timedelta(days=7)).isoformat()
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES and t["status"] != DEFERRED_STATUS]
+    closed = sorted([t for t in tasks if t["status"] in CLOSED_STATUSES and t["status"] != "בוטלה"
+                     and s_iso <= (t["closed_at"] or "")[:10] <= e_iso], key=lambda t: t["closed_at"] or "", reverse=True)
+    coming = sorted([t for t in open_t if t["target_date"] and e_iso < t["target_date"] <= next_iso],
+                    key=lambda t: t["target_date"])
+    topic_of = site_topics(site_id, tasks)
+    became_late = [t for t in open_t if t["target_date"] and s_iso <= t["target_date"] < e_iso]
+    unt = untreated_since(site_id, open_t)
+    attention = [{"text": f"{topic_of.get(t['id'], t['topic'] or '')}: {t['text'] or ''}", "note": "עבר היעד השבוע"}
+                 for t in sorted(became_late, key=lambda t: t["target_date"])]
+    attention += [{"text": f"{topic_of.get(t['id'], t['topic'] or '')}: {t['text'] or ''}",
+                   "note": f"לא הוזכרה ב-{unt[t['id']]} פרוטוקולים"} for t in open_t if t["id"] in unt and t not in became_late]
+    opened_n = sum(1 for t in tasks if s_iso <= (t["created_at"] or "")[:10] <= e_iso)
+    mine = []
+    if me is not None:
+        ids = {r[0] for r in db().execute(
+            "SELECT a.task_id FROM task_assignments a JOIN tasks t ON t.id = a.task_id WHERE t.site_id=? AND a.contact_id=? "
+            "AND (a.confirmed=1 OR a.is_responsible=1)", (site_id, me["id"])).fetchall()}
+        held = ball_days([t for t in open_t if t["id"] in ids])
+        mine = [{"text": t["text"] or "", "note": f"{held[t['id']]} ימים" if held.get(t["id"]) else ""}
+                for t in sorted((t for t in open_t if t["id"] in ids), key=lambda t: -held.get(t["id"], 0))]
+    item = lambda t, note: {"text": t["text"] or "", "note": note}
+    return {
+        "start": _ddmmyy_dot(s_iso), "end": _ddmmyy_dot(e_iso), "opened": opened_n,
+        "parts": [
+            {"key": "closed", "title": f"נסגרו השבוע ({len(closed)})", "color": "#2E7D32",
+             "rows": [item(t, "") for t in closed], "empty": "לא נסגרו משימות השבוע."},
+            {"key": "coming", "title": "מתקרב בשבוע הבא", "color": "#1565C0",
+             "rows": [item(t, f"יעד {_ddmmyy_dot(t['target_date'])}") for t in coming], "empty": "אין יעדים בשבוע הבא."},
+            {"key": "attention", "title": "חדש ודורש תשומת לב", "color": "#C62828",
+             "rows": attention, "empty": "אין דבר חדש שדורש תשומת לב."},
+            {"key": "mine", "title": "מחכה לך", "color": "#B85C00",
+             "rows": mine, "empty": "אין משימות פתוחות שמחכות לך."},
+        ]}
+
+
+@app.route("/sites/<int:site_id>/weekly")
+def site_weekly(site_id):
+    """The weekly summary for the developer, the residents' committee and the project manager (and anyone who
+    may see the site's tasks): the last seven days, or the week ending on ?end=YYYY-MM-DD."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    try:
+        end = dt.date.fromisoformat(request.args.get("end", "")) if request.args.get("end") else dt.date.today()
+    except ValueError:
+        end = dt.date.today()
+    w = weekly_summary(site_id, current_contact(), end)
+    month_txt = construction_schedule(s["land_date"], s["months_total"])[1]
+    prev_url = url_for("site_weekly", site_id=site_id, end=(end - dt.timedelta(days=7)).isoformat())
+    next_url = url_for("site_weekly", site_id=site_id, end=(end + dt.timedelta(days=7)).isoformat()) if end < dt.date.today() else ""
+    return page(f"סיכום שבועי - {s['name']}", """
+<div class="weekly">
+<p class="wkhead">השבוע באתר · {{ w.start }} עד {{ w.end }}{% if month_txt and month_txt != 'לא נקבע' %} · חודש ביצוע {{ month_txt }}{% endif %}{% if w.opened %} · {{ w.opened }} משימות חדשות נפתחו{% endif %}</p>
+{% for p in w.parts %}<section aria-labelledby="wk-{{ p.key }}"><h2 id="wk-{{ p.key }}" style="color:{{ p.color }}">{{ p.title }}</h2>
+{% if p.rows %}<ul>{% for it in p.rows[:shown] %}<li>{{ it.text }}{% if it.note %} <span class="wknote">· {{ it.note }}</span>{% endif %}</li>{% endfor %}</ul>
+{% if p.rows|length > shown %}<details><summary>ועוד {{ p.rows|length - shown }}</summary><ul>{% for it in p.rows[shown:] %}<li>{{ it.text }}{% if it.note %} <span class="wknote">· {{ it.note }}</span>{% endif %}</li>{% endfor %}</ul></details>{% endif %}
+{% else %}<p class="note">{{ p.empty }}</p>{% endif %}</section>{% endfor %}
+<p class="wknav"><a href="{{ prev_url }}">← שבוע קודם</a>{% if next_url %} <a href="{{ next_url }}">שבוע הבא →</a>{% endif %}</p>
+</div>
+<style>.weekly{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 18px;max-width:720px}
+.wkhead{color:#4A5260;font-size:14px;margin:0 0 6px}.weekly h2{font-size:18px;margin:14px 0 4px}.weekly ul{margin:0;padding-inline-start:20px}
+.weekly li{margin:3px 0;font-size:16px}.wknote{color:#4A5260;font-size:14px}.wknav{display:flex;gap:16px;justify-content:space-between;margin:14px 0 0}
+.weekly details summary{cursor:pointer;color:#1A56B8;min-height:24px}</style>
+""", s=s, w=w, shown=WEEKLY_SHOWN, month_txt=month_txt, prev_url=prev_url, next_url=next_url)
 
 
 SITE_TAG_COLORS = ("#1565C0", "#6A1B9A", "#00695C", "#AD1457", "#4E342E", "#283593")
@@ -6733,6 +6809,7 @@ SIDE_SITE_ITEMS = [
     ("משימות", "פרוטוקולים לאישור", "protocol_desk", "protocols"),  # those who approve protocols only
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols (see _side_menu)
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
+    ("משימות", "סיכום שבועי", "site_weekly", "tasks"),
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
     # Every other site screen is reached from the site management page (SITE_HUB),
     # so it is not repeated here (kept routable, with the same permissions).
