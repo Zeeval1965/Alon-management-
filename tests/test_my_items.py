@@ -61,3 +61,20 @@ class MyItemsTests(AppTestCase):
 
     def test_row_opens_its_site_on_my_items(self):
         self.assertIn("/switch-site?to=2&amp;next=/sites/2?f%3Dmine", self.box("week"))
+
+
+class ManagedScopeTests(MyItemsTests):
+    def test_supervisor_with_nothing_personal_starts_on_managed(self):
+        h = self.login("sup@test").get("/my-items").get_data(as_text=True)
+        self.assertIn("כל הפתוחות באתרים שאני מנהל", h)
+        self.assertIn("הגשת תכנית אינסטלציה", h)  # someone else's task on the site the supervisor manages
+        self.assertIn("של מישהו אחר", h)
+        self.assertNotIn("דוגמת חיפוי לאישור", h)  # site 2 is not theirs
+        self.assertNotIn("סגורה כבר", h)
+
+    def test_supervisor_can_switch_to_mine(self):
+        h = self.login("sup@test").get("/my-items?scope=mine").get_data(as_text=True)
+        self.assertIn("אין כאן משימות שמשויכות אליך", h)
+
+    def test_worker_has_no_switch(self):
+        self.assertNotIn("כל הפתוחות באתרים שאני מנהל", self.html)

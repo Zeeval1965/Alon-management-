@@ -3690,20 +3690,28 @@ SITE_TAG_COLORS = ("#1565C0", "#6A1B9A", "#00695C", "#AD1457", "#4E342E", "#2835
 MY_BUCKETS = (("late", "באיחור", "#C62828"), ("week", "השבוע", "#B85C00"), ("later", "בהמשך", "#5B6B80"))
 
 
-def my_items_of(me, today=None):
+def my_items_of(me, today=None, managed=False):
     """The person's own open tasks on every site of theirs where they may see tasks, split into late, this week
     (target within 7 days, or set aside for later and come back) and later. Only their sites, only what is theirs."""
     today = today or dt.date.today().isoformat()
     week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
     out = {k: [] for k, _, _ in MY_BUCKETS}
     sites = [x for x in my_sites(me) if me["is_admin"] or any("tasks" in role_sections(r, site_id=x["id"]) for r in x["roles"])]
-    for i, x in enumerate(sites):
-        color = SITE_TAG_COLORS[i % len(SITE_TAG_COLORS)]
+    all_sites = sites
+    if managed:  # every open task of the sites this person manages (supervisor, developer's PM, administrator)
+        sites = [x for x in sites if is_task_manager(me, x["id"])]
+    for x in sites:
+        color = SITE_TAG_COLORS[[y["id"] for y in all_sites].index(x["id"]) % len(SITE_TAG_COLORS)]
         stages = reached_stages(x["id"])
-        rows = db().execute(
-            """SELECT DISTINCT t.* FROM tasks t JOIN task_assignments a ON a.task_id = t.id
-               WHERE t.site_id=? AND a.contact_id=? AND (a.confirmed=1 OR a.is_responsible=1) AND t.merged_into IS NULL""",
-            (x["id"], me["id"])).fetchall()
+        if managed:
+            rows = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (x["id"],)).fetchall()
+        else:
+            rows = db().execute(
+                """SELECT DISTINCT t.* FROM tasks t JOIN task_assignments a ON a.task_id = t.id
+                   WHERE t.site_id=? AND a.contact_id=? AND (a.confirmed=1 OR a.is_responsible=1) AND t.merged_into IS NULL""",
+                (x["id"], me["id"])).fetchall()
+        live = [t for t in rows if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
+        holders = ball_holders(x["id"], live) if managed else {}
         for t in rows:
             if t["status"] in CLOSED_STATUSES + INFO_STATUSES:
                 continue
@@ -3722,8 +3730,9 @@ def my_items_of(me, today=None):
             else:
                 key, sched = "later", (f"יעד: {_ddmmyy_dot(t['target_date'])}" if t["target_date"] else (t["target_text"] or "בלי יעד"))
             out[key].append({"site": x["name"], "site_id": x["id"], "color": color, "text": t["text"] or "",
+                             "who": holders[t["id"]]["key"] if t["id"] in holders else "",
                              "no": t["public_no"], "when": sched, "target": t["target_date"] or "9999",
-                             "url": url_for("switch_site", to=x["id"], next=url_for("site_view", site_id=x["id"], f="mine"))})
+                             "url": url_for("switch_site", to=x["id"], next=url_for("site_view", site_id=x["id"], f="all" if managed else "mine"))})
     for k in out:
         out[k].sort(key=lambda r: (r["target"], r["site"], r["no"] or ""))
     return [{"key": k, "label": lbl, "color": col, "rows": out[k]} for k, lbl, col in MY_BUCKETS], sites
@@ -3733,18 +3742,28 @@ def my_items_of(me, today=None):
 def my_items():
     """Option א: one list of the person's own items on all their sites, late, this week and later."""
     me = current_contact()
-    buckets, sites = my_items_of(me)
+    manages = any(is_task_manager(me, x["id"]) for x in my_sites(me))
+    scope = request.args.get("scope")
+    if scope not in ("mine", "managed"):
+        # someone who manages sites and holds nothing personally starts on everything open in their sites
+        mine_any = any(b["rows"] for b in my_items_of(me)[0])
+        scope = "managed" if manages and not mine_any else "mine"
+    managed = manages and scope == "managed"
+    buckets, sites = my_items_of(me, managed=managed)
+    scopes = [{"label": "שלי", "on": not managed, "url": url_for("my_items", scope="mine")},
+              {"label": "כל הפתוחות באתרים שאני מנהל", "on": managed, "url": url_for("my_items", scope="managed")}] if manages else []
     return page("הפריטים שלי מכל האתרים", """
-<p class="note">המשימות שבאחריותך או שויכו אליך, בכל האתרים שלך{% if sites|length > 1 %} ({{ sites|map(attribute='name')|join(', ') }}){% endif %}. לחיצה פותחת את האתר על הפריטים שלך.</p>
+{% if scopes %}<nav class="chips" aria-label="איזה פריטים">{% for c in scopes %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}</nav>{% endif %}
+<p class="note">{% if managed %}כל המשימות הפתוחות באתרים שאתה מנהל{% else %}המשימות שבאחריותך או שויכו אליך, בכל האתרים שלך{% endif %}{% if sites|length > 1 %} ({{ sites|map(attribute='name')|join(', ') }}){% endif %}. לחיצה פותחת את האתר.</p>
 {% for b in buckets %}<section class="mybox" aria-labelledby="my-{{ b.key }}"><h2 id="my-{{ b.key }}" style="background:{{ b.color }}">{{ b.label }} <span>{{ b.rows|length }}</span></h2>
-{% for r in b.rows %}<a class="myrow" href="{{ r.url }}"><span class="mytop"><span class="sitetag" style="background:{{ r.color }}">{{ r.site }}</span><small>{{ r.when }}</small></span><span class="mytext">{{ r.text }}</span></a>
-{% else %}<p class="note" style="padding:8px 14px;margin:0">אין.</p>{% endfor %}</section>{% endfor %}
+{% for r in b.rows %}<a class="myrow" href="{{ r.url }}"><span class="mytop"><span class="sitetag" style="background:{{ r.color }}">{{ r.site }}</span>{% if r.who %}<span class="mywho">{{ r.who }}</span>{% endif %}<small>{{ r.when }}</small></span><span class="mytext">{{ r.text }}</span></a>
+{% else %}<p class="note" style="padding:8px 14px;margin:0">{{ 'אין משימות פתוחות כאן.' if managed else 'אין כאן משימות שמשויכות אליך.' }}</p>{% endfor %}</section>{% endfor %}
 <style>.mybox{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 14px}
 .mybox h2{color:#fff;margin:0;padding:9px 14px;font-size:17px;display:flex}.mybox h2 span{margin-inline-start:auto;font-size:14px;font-weight:400}
 .myrow{display:flex;flex-direction:column;gap:3px;padding:9px 14px;border-top:1px solid #EEF1F5;color:var(--ink);text-decoration:none;min-height:44px}
 .myrow:hover{background:var(--gray-light)}.mytop{display:flex;gap:8px;align-items:center}.mytop small{margin-inline-start:auto;color:#4A5260;font-size:13px}
-.sitetag{color:#fff;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;white-space:nowrap}.mytext{font-size:16px}</style>
-""", buckets=buckets, sites=sites)
+.mywho{font-size:13px;color:#36404D}.sitetag{color:#fff;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;white-space:nowrap}.mytext{font-size:16px}</style>
+""", buckets=buckets, sites=sites, scopes=scopes, managed=managed)
 
 
 @app.route("/switch-site", methods=["GET", "POST"])
