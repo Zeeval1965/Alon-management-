@@ -747,7 +747,9 @@ ROLE_ALIASES = {"בעל דירה": "בעלי דירות", "בעלי דירה": "
 # on the sites where they hold the role only; the contractor's project manager and the foreman see what the
 # contractor sees.
 PM_DEV, PM_CON, FOREMAN = "מנהל פרויקט (יזם)", "מנהל פרויקט (קבלן)", "מנהל עבודה"
-SITE_LEAD_ROLES = ("מפקח", PM_DEV)  # change and approve on their own sites
+SITE_LEAD_ROLES = ("מפקח",)  # change and approve on their own sites (for now: the supervisor only)
+# For now only the supervisor (and the administrator) edits; every other role views and reads reports.
+EDIT_ROLES = ("מפקח",)
 # Profession names that are designers or consultants: their site role is יועצים (the profession stays on the card).
 PROFESSION_WORDS = ("אדריכל", "קונסטרוקט", "יועץ", "יועצת", "מהנדס", "מתכנן", "מתכננת", "הידרולוג", "מודד",
                     "מעצב", "עיצוב פנים", "אגרונום", "שמאי")  # trades (חשמלאי, קבלן איטום…) stay as written
@@ -805,7 +807,9 @@ def site_role_rules(site_id):
 
 def role_sections(role, write=False, site_id=None):
     """Sections a site role may use. With a site, that site's rule applies when one is set.
-    Roles without a configured rule may view tasks only."""
+    Roles without a configured rule may view tasks only. Only EDIT_ROLES may edit, whatever a site rule says."""
+    if write and role not in EDIT_ROLES:
+        return set()
     if site_id is not None:
         rule = site_role_rules(site_id).get(role)
         if rule is not None:
@@ -3028,10 +3032,6 @@ ROLE_READ = {
 DEFAULT_READ_SECTIONS = {"tasks"}
 ROLE_WRITE = {
     "מפקח": {"tasks", "decisions", "supervision", "plans", "protocols", "progress"},
-    "יזם": {"decisions"},
-    "נציגות": {"decisions"},
-    "יועצים": {"plans"},
-    PM_DEV: {"tasks", "decisions", "supervision", "plans", "protocols", "progress"},
 }
 
 # endpoint -> section it belongs to; endpoints not listed are administrator-only
@@ -3068,7 +3068,8 @@ def is_manager(contact):
         return False
     if contact["is_admin"]:
         return True
-    return db().execute("SELECT 1 FROM memberships WHERE contact_id=? AND site_role IN (?,?)",
+    marks = ",".join("?" * len(SITE_LEAD_ROLES))
+    return db().execute(f"SELECT 1 FROM memberships WHERE contact_id=? AND site_role IN ({marks})",
                         (contact["id"], *SITE_LEAD_ROLES)).fetchone() is not None
 
 
@@ -3220,7 +3221,8 @@ def _sites_of_contact(contact_id):
 
 
 def _supervised_sites(contact):
-    return {r[0] for r in db().execute("SELECT site_id FROM memberships WHERE contact_id=? AND site_role IN (?,?)",
+    marks = ",".join("?" * len(SITE_LEAD_ROLES))
+    return {r[0] for r in db().execute(f"SELECT site_id FROM memberships WHERE contact_id=? AND site_role IN ({marks})",
                                        (contact["id"], *SITE_LEAD_ROLES)).fetchall()}
 
 
@@ -3404,6 +3406,17 @@ def _site_of_args(view_args):
     return None
 
 
+def _assigned_cached(contact, task_id):
+    """The person is linked to this task as someone who handles it (confirmed or not)."""
+    if task_id is None:
+        return False
+    cache = g.setdefault("_assigned", {})
+    if contact["id"] not in cache:
+        cache[contact["id"]] = {r[0] for r in db().execute(
+            "SELECT task_id FROM task_assignments WHERE contact_id=?", (contact["id"],))}
+    return task_id in cache[contact["id"]]
+
+
 def access_decision(me, endpoint, view_args, method):
     """None when this person may use the endpoint, else 'login', 403 or 404. The gate (require_access),
     the management hub and the link filter all use this one rule."""
@@ -3416,10 +3429,10 @@ def access_decision(me, endpoint, view_args, method):
     if endpoint in MANAGER_ENDPOINTS:
         return None if is_manager(me) else 403
     task_id = (view_args or {}).get("task_id")
-    if endpoint == "task_status" and method == "POST" and _confirmed_cached(me, task_id):
-        return None
-    if endpoint in ("task_attach", "task_attachment_file", "task_attachment_caption") and _confirmed_cached(me, task_id):
+    if endpoint == "task_attachment_file" and _confirmed_cached(me, task_id):
         return None  # the handler checks the rule itself
+    if endpoint == "task_comment_add" and _assigned_cached(me, task_id):
+        return None  # a person may add a comment on their own task
     section = SECTION_OF.get(endpoint)
     if section is None:
         return 403  # administrator-only screen
@@ -4973,8 +4986,13 @@ ATTACH_MAX_BYTES = 25 * 1024 * 1024
 
 
 def _can_use_task_files(me, task):
-    """A task manager of the task's site, or a confirmed assignee of the task."""
+    """May open the task's files: a task manager of the task's site, or a confirmed assignee of the task."""
     return is_task_manager(me, task["site_id"]) or is_confirmed_assignee(me, task["id"])
+
+
+def _can_edit_task_files(me, task):
+    """May attach files and captions: a task manager of the task's site only (for now, the supervisor)."""
+    return is_task_manager(me, task["site_id"])
 
 
 def _task_files_dir(site_id, task_id):
@@ -5006,7 +5024,7 @@ def task_attach(task_id):
     """Attaches a file to a task. The file is kept on disk with the task and listed on its card."""
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
     me = current_contact()
-    if not _can_use_task_files(me, t):
+    if not _can_edit_task_files(me, t):
         abort(403)
     f = request.files.get("file")
     if f is None or not f.filename:
@@ -5044,7 +5062,7 @@ def task_attach(task_id):
 def task_attachment_caption(task_id, att_id):
     """Sets or clears the short caption shown under an attached file. Empty text clears it."""
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
-    if not _can_use_task_files(current_contact(), t):
+    if not _can_edit_task_files(current_contact(), t):
         abort(403)
     a = db().execute("SELECT id FROM task_attachments WHERE id=? AND task_id=?", (att_id, task_id)).fetchone() or abort(404)
     text = (request.form.get("caption") or "").strip()[:200]
@@ -5145,18 +5163,7 @@ def task_status(task_id):
         abort(400)
     me = current_contact()
     if not is_task_manager(me, t["site_id"]):
-        # a confirmed assignee reports handling; closing is only a request for the supervisor
-        if not is_confirmed_assignee(me, task_id):
-            abort(403)
-        if new_status == "בוצע":
-            db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
-                         (task_id, t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
-            log_task_status(task_id, "בוצע", "בקשת סגירה ממתינה לאישור המפקח")
-            db().commit()
-            return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]),
-                               message="נשלחה בקשת סגירה למפקח לאישור.")
-        if new_status in LINK_STATUSES_EXCLUDED:
-            abort(400)
+        abort(403)  # for now only the supervisor changes status; the person handling it adds a comment
     if new_status in CLOSED_STATUSES and not may_close_follow_up(me, t):
         db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
                      (task_id, t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
@@ -6029,14 +6036,52 @@ def closure_bulk(site_id):
 
 @app.route("/tasks/<int:task_id>/comments", methods=["POST"])
 def task_comment_add(task_id):
-    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
-    text = (request.form.get("text") or "").strip()
+    """A comment on a task: by the supervisor, or by a person the task is assigned to (their reply).
+    Everyone else only views. A comment from the person handling it is sent to the supervisor."""
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    me = current_contact()
+    manager = is_task_manager(me, t["site_id"])
+    if not (manager or _assigned_cached(me, task_id)):
+        abort(403)
+    text = (request.form.get("text") or "").strip()[:COMMENT_MAX]
     if text:
-        me = current_contact()
         db().execute("INSERT INTO task_comments(task_id, contact_id, text, created_at) VALUES (?,?,?,?)",
-                     (task_id, me["id"] if me else None, text, dt.datetime.now().isoformat(timespec="minutes")))
+                     (task_id, me["id"], text, dt.datetime.now().isoformat(timespec="minutes")))
         db().commit()
-    return redirect(url_for("site_view", site_id=t["site_id"]))
+        if not manager:
+            notify_task_comment(t, f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"], text)
+    if _wants_json():
+        return jsonify(ok=bool(text), message="ההערה נשמרה ונשלחה למפקח." if text else "לא נכתבה הערה.")
+    flash("ההערה נשמרה." if text else "לא נכתבה הערה.")
+    return redirect(_safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])))
+
+
+COMMENT_MAX = 1000
+
+
+def task_comments_map(task_ids, per_task=2):
+    """task id -> its newest comments (who, at, text), newest first, for one page of tasks."""
+    ids = list(task_ids)
+    out = {}
+    if not ids:
+        return out
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        rows = db().execute(
+            f"""SELECT tc.task_id, tc.text, tc.created_at, c.first_name, c.last_name, c.email
+                FROM task_comments tc LEFT JOIN contacts c ON c.id = tc.contact_id
+                WHERE tc.task_id IN ({",".join("?" * len(part))}) ORDER BY tc.created_at DESC, tc.id DESC""",
+            part).fetchall()
+        for r in rows:
+            lst = out.setdefault(r["task_id"], [])
+            if len(lst) < per_task:
+                who = f"{r['first_name'] or ''} {r['last_name'] or ''}".strip() or (r["email"] or "")
+                lst.append({"who": who, "at": (r["created_at"] or "").replace("T", " "), "text": r["text"]})
+    return out
+
+
+def notify_task_comment(task, by_name, text):
+    notify_task_event(task, f"משימה {task_label(task)} ({task['topic'] or 'ללא נושא'}): {by_name} הוסיף/ה הערה: {text[:300]}")
 
 
 @app.route("/tasks/<int:task_id>/docs", methods=["POST"])
@@ -6052,7 +6097,8 @@ def task_doc_add(task_id):
 
 @app.route("/u/<token>", methods=["GET", "POST"])
 def task_link_view(token):
-    """Status update for one task, reached from a link. No login: the link itself is the access."""
+    """A comment on one task, reached from a personal link. No login: the link itself is the access.
+    For now only the supervisor changes the status; the person handling the task replies with a comment."""
     row = db().execute("SELECT * FROM task_links WHERE token_hash=?",
                        (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
     if row is None or row["expires_at"] < dt.datetime.now().isoformat(timespec="minutes"):
@@ -6060,49 +6106,37 @@ def task_link_view(token):
     t = db().execute("SELECT * FROM tasks WHERE id=?", (row["task_id"],)).fetchone() or abort(404)
     c = db().execute("SELECT * FROM contacts WHERE id=?", (row["contact_id"],)).fetchone() or abort(404)
     name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() or c["email"]
-    allowed = [s for s in task_status_names() if s not in LINK_STATUSES_EXCLUDED]
     message = ""
     if request.method == "POST":
-        new_status = request.form.get("status", "")
         comment = (request.form.get("comment") or "").strip()
-        if new_status == "בוצע":
-            db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
-                         (t["id"], t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
-            message = "בקשת הסגירה נשלחה למפקח לאישור."
-        elif new_status in allowed:
-            db().execute("UPDATE tasks SET status=? WHERE id=?", (new_status, t["id"]))
-            db().execute(
-                "INSERT INTO task_status_log(task_id, status, handled_by, changed_by, changed_at) VALUES (?,?,?,?,?)",
-                (t["id"], new_status, name, name, dt.datetime.now().isoformat(timespec="minutes")))
-            message = "הסטטוס עודכן."
-            t = db().execute("SELECT * FROM tasks WHERE id=?", (t["id"],)).fetchone()
-            notify_supervisors_task_handled(t, name, new_status)
-        elif new_status != "בוצע":
-            abort(400)
         doc = (request.form.get("doc") or "").strip()
         if doc:
-            db().execute("INSERT INTO task_docs(task_id, name, created_at) VALUES (?,?,?)",
-                         (t["id"], doc, dt.datetime.now().isoformat(timespec="minutes")))
+            comment = (comment + "\n" if comment else "") + f"אסמכתא: {doc}"
+        comment = comment[:COMMENT_MAX]
         if comment:
             db().execute("INSERT INTO task_comments(task_id, contact_id, text, created_at) VALUES (?,?,?,?)",
                          (t["id"], c["id"], comment, dt.datetime.now().isoformat(timespec="minutes")))
-        db().commit()
-        t = db().execute("SELECT * FROM tasks WHERE id=?", (t["id"],)).fetchone()
+            db().commit()
+            notify_task_comment(t, name, comment)
+            message = "ההערה נשמרה ונשלחה למפקח."
+        else:
+            message = "לא נכתבה הערה."
         if _wants_json():
-            return jsonify(ok=True, status=t["status"], css=STATUS_CLASS.get(t["status"], ""), message=message or "העדכון נשמר.")
-    return page("עדכון משימה", """
-<h2>עדכון משימה {{ t['public_no']|pubno }}</h2>
+            return jsonify(ok=bool(comment), status=t["status"], css=STATUS_CLASS.get(t["status"], ""), message=message)
+    comments = task_comments_map([t["id"]], per_task=5).get(t["id"], [])
+    return page("הערה על משימה", """
+<h2>הערה על משימה {{ t['public_no']|pubno }}</h2>
 <p><b>{{ t['topic'] or '' }}</b></p><p>{{ t['text'] }}</p>
 <p class="note">סטטוס נוכחי: <span id="status-now">{{ t['status'] }}</span>{% if t['status'] == 'לידיעה' and t['info_for'] %} · לידיעת {{ t['info_for'] }}{% endif %}</p>
 {% if message %}<p class="flash">{{ message }}</p>{% endif %}
+{% for m in comments %}<p class="note tcomment">💬 {{ m.who }} · {{ m.at }}: {{ m.text }}</p>{% endfor %}
 <form method="post" data-ajax>
-<label>סטטוס חדש <select name="status">{% for o in allowed %}<option>{{ o }}</option>{% endfor %}<option>בוצע</option></select></label>
-<p class="note">בחירה ב"בוצע" שולחת בקשת סגירה למפקח; המשימה תיסגר רק לאחר אישורו.</p>
+<label>הערה למפקח<br><textarea name="comment" rows="4" style="width:100%" maxlength="1000" placeholder="מה נעשה, מה חסר, מתי יסתיים"></textarea></label>
 <label>אסמכתא (לא חובה: שם מסמך או קישור)<br><input name="doc" style="width:100%"></label>
-<label>הערה (לא חובה)<br><textarea name="comment" rows="3" style="width:100%"></textarea></label>
-<p><button>שמירה</button></p>
+<p class="note">את הסטטוס משנה המפקח, לפי ההערה שלך.</p>
+<p><button>שליחת הערה</button></p>
 </form>
-""", t=t, allowed=allowed, message=message)
+""", t=t, message=message, comments=comments)
 
 
 @app.route("/sites/<int:site_id>/send-links", methods=["GET", "POST"])
@@ -8452,8 +8486,8 @@ def site_view(site_id):
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th style="min-width:230px">לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in page_t %}{% if loop.changed(t['topic']|ctopic) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ t['topic']|ctopic or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
-<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}{% if held.get(t['id']) %}<span class="note held">{{ held[t['id']] }} ימים אצלו</span>{% endif %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
-{% if can_manage or t['id'] in mine_ids %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in open_attachable %}<button type="button" class="more-btn" data-more="{{ t['id'] }}">צירוף קובץ…</button>{% endif %}</td>
+<td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for m in comments.get(t['id'], []) %}<div class="note tcomment">💬 {{ m.who }} · {{ m.at }}: {{ m.text }}</div>{% endfor %}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:13px">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}{% if held.get(t['id']) %}<span class="note held">{{ held[t['id']] }} ימים אצלו</span>{% endif %}</td><td data-label="יעד" class="tgt">{{ t['target_text'] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י {{ last[t['id']]['changed_by'] }}, {{ last[t['id']]['changed_at'] }}</span>{% endif %}
+{% if can_manage %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in mine_ids %}<details class="upd"><summary>הוספת הערה</summary><form method="post" action="{{ url_for('task_comment_add', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><textarea name="text" rows="3" maxlength="1000" required style="width:100%" placeholder="מה נעשה, מה חסר, מתי יסתיים"></textarea><button>שליחה למפקח</button></form></details>{% endif %}</td>
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
 <input type="hidden" name="next" value="{{ request.full_path }}">
 <input type="checkbox" {% if t['print_flag'] %}checked{% endif %} onchange="this.form.submit()" title="סמן להדפסה" aria-label="סימון להדפסה"></form></td></tr>{% endfor %}</table>
@@ -8694,13 +8728,13 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
         latest=latest, latest_tasks=latest_tasks, latest_date=latest_date, closing_tasks=closing_tasks, now_txt=dt.datetime.now().strftime("%H:%M:%S"),
         attachments=task_attachments_map([t["id"] for t in latest_tasks]),
-        attachable={t["id"] for t in latest_tasks if _can_use_task_files(current_contact(), t)},
+        attachable={t["id"] for t in latest_tasks if _can_edit_task_files(current_contact(), t)},
         open_attachments=task_attachments_map([t["id"] for t in open_t]),
-        open_attachable={t["id"] for t in open_t if _can_use_task_files(current_contact(), t)},
+        open_attachable={t["id"] for t in open_t if _can_edit_task_files(current_contact(), t)},
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
-        kind_links=kind_links, work_kind=work_kind, kind_on=kind_on,
+        kind_links=kind_links, work_kind=work_kind, kind_on=kind_on, comments=task_comments_map([t["id"] for t in open_t]),
         ball_cards=ball_cards, ball_more=BALL_CARDS_SHOWN, who=who, held=held, ball_led=BALL_LED,
         clear_who=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         topic_cards=topic_cards, watch_cards=watch_cards, quiet_cards=quiet_cards, watch_more=WATCH_CARDS_SHOWN, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
@@ -9458,14 +9492,15 @@ def site_role_permissions(site_id):
     return page("הרשאות לפי תפקיד - " + s["name"], """
 <p><a href="{{ url_for('admin_overview') }}">חזרה לניהול</a></p>
 <p class="note">מה כל תפקיד רואה ומשנה באתר הזה. תפקיד שלא נשמר לו שינוי מקבל את ברירת המחדל.</p>
+<p class="note">בשלב הזה רק המפקח (ומנהל המערכת) עורכים. כל השאר רואים ומקבלים דוחות, ומי שמשימה מוטלת עליו יכול להוסיף לה הערה.</p>
 <form method="post">
 {% for role in roles %}<fieldset style="margin:8px 0"><legend><b>{{ role }}</b></legend>
 {% for key, label in sections %}<div>{{ label }}: <label><input type="checkbox" name="read|{{ role }}|{{ key }}" {% if checked(role, 'read', key) %}checked{% endif %}> ראייה</label>
-<label><input type="checkbox" name="write|{{ role }}|{{ key }}" {% if checked(role, 'write', key) %}checked{% endif %}> עריכה</label></div>{% endfor %}
+<label{% if role not in edit_roles %} title="כרגע רק המפקח עורך"{% endif %}><input type="checkbox" name="write|{{ role }}|{{ key }}" {% if checked(role, 'write', key) and role in edit_roles %}checked{% endif %}{% if role not in edit_roles %} disabled{% endif %}> עריכה</label></div>{% endfor %}
 </fieldset>{% endfor %}
 <button>שמירה</button>
 </form>
-""", s=s, roles=roles, sections=SECTION_LABELS, checked=checked)
+""", s=s, roles=roles, sections=SECTION_LABELS, checked=checked, edit_roles=EDIT_ROLES)
 
 
 # ---------- word and topic pairings: only the site's supervisor approves or separates ----------
