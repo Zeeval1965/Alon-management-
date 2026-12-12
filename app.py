@@ -741,7 +741,38 @@ def _find_contact_sheet(wb):
 
 
 ROLE_ALIASES = {"בעל דירה": "בעלי דירות", "בעלי דירה": "בעלי דירות", "בעלים": "בעלי דירות",
-                "יזמים": "יזם", "נציג": "נציגות", "קבלן ראשי": "קבלן"}
+                "יזמים": "יזם", "נציג": "נציגות", "קבלן ראשי": "קבלן", "קבלן מבצע": "קבלן"}
+# Fixed site roles beside the first six. The developer's project manager sees and approves like the supervisor,
+# on the sites where they hold the role only; the contractor's project manager and the foreman see what the
+# contractor sees.
+PM_DEV, PM_CON, FOREMAN = "מנהל פרויקט (יזם)", "מנהל פרויקט (קבלן)", "מנהל עבודה"
+SITE_LEAD_ROLES = ("מפקח", PM_DEV)  # change and approve on their own sites
+# Profession names that are designers or consultants: their site role is יועצים (the profession stays on the card).
+PROFESSION_WORDS = ("אדריכל", "קונסטרוקט", "יועץ", "יועצת", "מהנדס", "מתכנן", "מתכננת", "הידרולוג", "מודד",
+                    "מעצב", "עיצוב פנים", "אגרונום", "שמאי")  # trades (חשמלאי, קבלן איטום…) stay as written
+PM_WORDS = ("מנהל פרויקט", "מנהלת פרויקט", "ניהול פרויקט", "מנהל הפרויקט", "מנהלת הפרויקט", "מנהל האתר", "מנהלת האתר")
+FOREMAN_WORDS = ("מנהל עבודה", "מנהלת עבודה", "מנהל העבודה", "מנהל עבודות")
+
+
+def fixed_role(name):
+    """The fixed site role a role name stands for: (role, ambiguous). A project manager whose side is not written
+    is ambiguous: the administrator chooses יזם or קבלן. (None, False) when the name is already fixed or unknown."""
+    text = re.sub(r"\s+", " ", (name or "").replace("״", '"').strip())
+    if not text or text in ROLE_READ or text in ROLE_WRITE:
+        return None, False
+    if text in ROLE_ALIASES:
+        return ROLE_ALIASES[text], False
+    if any(w in text for w in FOREMAN_WORDS):
+        return FOREMAN, False
+    if any(w in text for w in PM_WORDS):
+        if "קבלן" in text or "ביצוע" in text:
+            return PM_CON, False
+        if "יזם" in text or "יזמ" in text or "מזמין" in text or "האתר" in text:
+            return PM_DEV, False
+        return PM_DEV, True
+    if "קבלן" not in text and any(w in text for w in PROFESSION_WORDS):
+        return "יועצים", False
+    return None, False
 
 
 NOT_A_ROLE = {"רושם", "מכותב"}  # recipient-type words; not site roles
@@ -751,6 +782,9 @@ def _site_role_of(value):
     """Site role for a free-text value from the file. Any role text is accepted; the value is
     normalised through ROLE_ALIASES. Returns None for empty text or recipient-type words."""
     text = ROLE_ALIASES.get(value or "", (value or "").strip())
+    fixed, ambiguous = fixed_role(text)
+    if fixed and not ambiguous:  # a profession or a project manager whose side is written: its fixed role
+        text = fixed
     return None if not text or text in NOT_A_ROLE else text
 
 
@@ -1397,7 +1431,7 @@ def publish_meeting(meeting_id):
 #   None                       = system default (supervisors get the site's default schedule)
 # Every message without an explicit 'מיידי' goes out at the site's default time
 # (sites.digest_time, weekly_day for 'שבועי').
-SUPERVISOR_ROLES = ("מפקח", "מנהל מערכת")
+SUPERVISOR_ROLES = ("מפקח", "מנהל מערכת", "מנהל פרויקט (יזם)")
 FREQS = ("מיידי", "יומי", "שבועי", "כבוי")
 
 
@@ -2962,7 +2996,10 @@ ROLE_READ = {
     "נציגות": {"tasks", "decisions", "supervision", "plans", "progress"},
     "בעלי דירות": {"tasks", "decisions", "plans", "progress"},
     "יועצים": {"tasks", "decisions", "plans", "progress"},
-    "קבלן": {"tasks", "plans", "progress"},
+    "קבלן": {"tasks", "decisions", "plans", "progress"},
+    PM_DEV: {"tasks", "decisions", "supervision", "plans", "protocols", "progress"},
+    PM_CON: {"tasks", "decisions", "plans", "progress"},
+    FOREMAN: {"tasks", "decisions", "plans", "progress"},
 }
 DEFAULT_READ_SECTIONS = {"tasks"}
 ROLE_WRITE = {
@@ -2970,6 +3007,7 @@ ROLE_WRITE = {
     "יזם": {"decisions"},
     "נציגות": {"decisions"},
     "יועצים": {"plans"},
+    PM_DEV: {"tasks", "decisions", "supervision", "plans", "protocols", "progress"},
 }
 
 # endpoint -> section it belongs to; endpoints not listed are administrator-only
@@ -3006,8 +3044,8 @@ def is_manager(contact):
         return False
     if contact["is_admin"]:
         return True
-    return db().execute("SELECT 1 FROM memberships WHERE contact_id=? AND site_role='מפקח'",
-                        (contact["id"],)).fetchone() is not None
+    return db().execute("SELECT 1 FROM memberships WHERE contact_id=? AND site_role IN (?,?)",
+                        (contact["id"], *SITE_LEAD_ROLES)).fetchone() is not None
 
 
 # A sign-in lasts while it is used: after SESSION_IDLE_HOURS without a request, or SESSION_MAX_HOURS after
@@ -3077,7 +3115,7 @@ def _confirmed_cached(contact, task_id):
     return task_id in cache[contact["id"]]
 
 
-EMAIL_ROLES = {"מפקח", "יזם", "נציגות"}
+EMAIL_ROLES = {"מפקח", "יזם", "נציגות", "מנהל פרויקט (יזם)"}
 
 
 def can_see_phones(site_id):
@@ -3150,7 +3188,7 @@ def is_task_manager(contact, site_id):
 
 def is_supervisor(contact, site_id):
     """Supervisor of this site, or an administrator. Used for actions reserved to the supervisor."""
-    return bool(contact["is_admin"]) or "מפקח" in roles_on_site(contact, site_id)
+    return bool(contact["is_admin"]) or bool(set(SITE_LEAD_ROLES) & roles_on_site(contact, site_id))
 
 
 def _sites_of_contact(contact_id):
@@ -3158,8 +3196,8 @@ def _sites_of_contact(contact_id):
 
 
 def _supervised_sites(contact):
-    return {r[0] for r in db().execute("SELECT site_id FROM memberships WHERE contact_id=? AND site_role='מפקח'",
-                                       (contact["id"],)).fetchall()}
+    return {r[0] for r in db().execute("SELECT site_id FROM memberships WHERE contact_id=? AND site_role IN (?,?)",
+                                       (contact["id"], *SITE_LEAD_ROLES)).fetchall()}
 
 
 def can_manage_contact(contact, contact_id):
@@ -4641,6 +4679,71 @@ def misfiled_meetings(site_id=None):
     return [(m, o) for m in rows for o in [other_site_named(m["site_id"], m["title"], m["source_name"])] if o is not None]
 
 
+def role_map_plan():
+    """Memberships, on all sites, whose role name stands for a fixed role: one row each, with the proposal."""
+    names = {r[0]: r[1] for r in db().execute("SELECT id, name FROM sites")}
+    out = []
+    for r in db().execute(
+            """SELECT m.id, m.site_id, m.contact_id, m.site_role, c.first_name, c.last_name, c.org, c.role
+               FROM memberships m JOIN contacts c ON c.id = m.contact_id ORDER BY m.site_id, c.first_name, c.last_name""").fetchall():
+        fixed, ambiguous = fixed_role(r["site_role"])
+        if not fixed:
+            continue
+        out.append({"id": r["id"], "site": names.get(r["site_id"], ""), "site_id": r["site_id"], "contact_id": r["contact_id"],
+                    "name": f"{r['first_name'] or ''} {r['last_name'] or ''}".strip(), "org": r["org"] or "",
+                    "card_role": r["role"] or "", "current": r["site_role"], "to": fixed, "ambiguous": ambiguous,
+                    "gets": sorted(SECTION_NAMES[k] for k in ROLE_READ.get(fixed, set())),
+                    "had": sorted(SECTION_NAMES[k] for k in role_sections(r["site_role"], site_id=r["site_id"]))})
+    return out
+
+
+SECTION_NAMES = dict(SECTION_LABELS)
+
+
+@app.route("/admin/role-map", methods=["GET", "POST"])
+def role_map_view():
+    """Administrator: move free-text role names to the fixed roles, after seeing every change on all sites.
+    Nothing changes before the approval, and only the rows left marked."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    plan = role_map_plan()
+    if request.method == "POST":
+        picked = set(request.form.getlist("pick", type=int))
+        done = 0
+        for row in plan:
+            if row["id"] not in picked:
+                continue
+            to = request.form.get(f"to_{row['id']}") or row["to"]
+            if to not in (PM_DEV, PM_CON) and to != row["to"]:
+                continue  # only the two project-manager sides may be chosen instead of the proposal
+            d = db()
+            if d.execute("SELECT 1 FROM memberships WHERE site_id=? AND contact_id=? AND site_role=?",
+                         (row["site_id"], row["contact_id"], to)).fetchone():
+                d.execute("DELETE FROM memberships WHERE id=?", (row["id"],))
+            else:
+                d.execute("UPDATE memberships SET site_role=? WHERE id=?", (to, row["id"]))
+            if not row["card_role"]:  # the written profession stays on the person's card
+                d.execute("UPDATE contacts SET role=? WHERE id=?", (row["current"], row["contact_id"]))
+            audit(row["site_id"], "שינוי תפקיד", f"{row['name']}: {row['current']} ← {to}")
+            done += 1
+        db().commit()
+        flash(f"עודכנו {done} תפקידים." if done else "לא סומן אף תפקיד לעדכון.")
+        return redirect(url_for("role_map_view"))
+    return page("מיפוי תפקידים לתפקידים קבועים", """
+<p class="note">שמות תפקיד שנכתבו בחופשיות (אדריכל, יועץ חשמל, מנהל פרויקט…) מקבלים היום רק צפייה במשימות. כאן רואים, בכל האתרים,
+לאיזה תפקיד קבוע כל אחד יעבור ומה ישתנה לו. זו תצוגה מקדימה: לא נשמר דבר עד האישור, ורק השורות המסומנות. שם המקצוע נשמר בכרטיס האיש.</p>
+<p class="note"><b>מנהל פרויקט (יזם)</b> רואה ומאשר כמו המפקח, רק באתרים שבהם יש לו את התפקיד. <b>מנהל פרויקט (קבלן)</b> ו<b>מנהל עבודה</b> רואים כמו הקבלן. כשלא כתוב מטעם מי, יש לבחור.</p>
+{% if plan %}<form method="post"><table class="cards"><tr><th>עדכון</th><th>אתר</th><th>שם</th><th>תפקיד היום</th><th>יעבור ל</th><th>רואה היום</th><th>יראה</th></tr>
+{% for r in plan %}<tr><td data-label="עדכון"><input type="checkbox" name="pick" value="{{ r.id }}" checked aria-label="עדכון {{ r.name }}"></td>
+<td data-label="אתר">{{ r.site }}</td><td data-label="שם">{{ r.name }}{% if r.org %}<div class="note">{{ r.org }}</div>{% endif %}</td>
+<td data-label="תפקיד היום">{{ r.current }}</td>
+<td data-label="יעבור ל">{% if r.ambiguous %}<select name="to_{{ r.id }}" aria-label="מטעם מי"><option>{{ pm_dev }}</option><option>{{ pm_con }}</option></select><div class="note raised">לא כתוב מטעם מי: בחר</div>{% else %}<b>{{ r.to }}</b>{% endif %}</td>
+<td data-label="רואה היום">{{ r.had|join(', ') }}</td><td data-label="יראה">{{ r.gets|join(', ') }}</td></tr>{% endfor %}</table>
+<p><button class="primary">אישור ועדכון השורות המסומנות</button></p></form>
+{% else %}<p>כל התפקידים כבר קבועים. אין מה למפות.</p>{% endif %}
+""", plan=plan, pm_dev=PM_DEV, pm_con=PM_CON)
+
+
 @app.route("/admin/misfiled-protocols")
 def misfiled_protocols():
     """Admin check: protocols whose title names another site than the one they were filed under."""
@@ -5908,7 +6011,7 @@ def site_send_links(site_id):
     """Send each responsible person a personal link per task, by the channel chosen in the table."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
-    if not (me["is_admin"] or "מפקח" in roles_on_site(me, site_id)):
+    if not is_supervisor(me, site_id):
         abort(403)
     rows = db().execute(
         """SELECT a.contact_id, c.first_name, c.last_name, c.email, t.id AS task_id, t.public_no, t.topic, t.text
@@ -6588,6 +6691,7 @@ APP_HUB = [
     ("אנשים והגדרות", [
         ("ייבוא אנשי קשר", "contacts_import", "", None),
         ("סנכרון תפקידים", "roles_sync", "", None),
+        ("מיפוי תפקידים", "role_map_view", "אדריכל, מנהל פרויקט… לתפקידים הקבועים", None),
         ("סטטוסי משימות", "task_statuses_view", "", None),
         ("צימודים כלליים", "admin_equivalences", "לכל האתרים", None),
         ("אתר חדש", "site_new", "", None),
@@ -10994,7 +11098,7 @@ NAME_SEPARATORS = re.compile(r"[,/;+\n]|\s[-–]\s")
 def _site_role_choices(site_id):
     roles = [r[0] for r in db().execute(
         "SELECT site_role FROM memberships WHERE site_id=? GROUP BY site_role ORDER BY COUNT(*) DESC", (site_id,)).fetchall() if r[0]]
-    for r in ("קבלן", "יועצים", "מפקח"):
+    for r in ("קבלן", "יועצים", "מפקח", PM_DEV, PM_CON, FOREMAN):
         if r not in roles:
             roles.append(r)
     return roles
