@@ -4862,6 +4862,66 @@ def role_map_view():
 """, plan=plan, pm_dev=PM_DEV, pm_con=PM_CON)
 
 
+def draft_check_rows():
+    """Every protocol not yet published, on all sites: opens its protocol screen the way the administrator would
+    and reports whether it opened and what is left to decide. Publishes and approves nothing."""
+    import traceback
+    names = {r["id"]: r["name"] for r in db().execute("SELECT id, name FROM sites")}
+    drafts = db().execute("SELECT * FROM meetings WHERE status!='published' ORDER BY site_id, meeting_date, id").fetchall()
+    out = []
+    for m in drafts:
+        rows = []
+        try:
+            rows = json.loads(m["staged_rows"] or "[]")
+        except (ValueError, TypeError):
+            pass
+        r = {"m": m, "site": names.get(m["site_id"], "?"), "rows": len(rows),
+             "skipped": sum(1 for x in rows if isinstance(x, dict) and x.get("skip")),
+             "other": other_site_named(m["site_id"], m["title"], m["source_name"]), "no_date": not m["meeting_date"],
+             "ok": True, "error": "", "cards": 0, "who": 0, "changed": 0, "gone": 0, "new_people": 0}
+        if not rows:
+            r["ok"], r["error"] = False, "אין שורות בטיוטה"
+        try:
+            html = meeting_review(m["id"])
+            html = html.get_data(as_text=True) if hasattr(html, "get_data") else str(html)
+            r["cards"] = html.count('class="dcard')
+            r["who"] = html.count('class="dcard k-who')
+            r["changed"] = html.count('class="dcard k-changed')
+            r["gone"] = html.count('class="dcard k-gone')
+            r["new_people"] = html.count('name="written_')
+        except Exception as e:  # the report must list every draft, also the ones that fail to open
+            db().rollback()
+            r["ok"] = False
+            r["error"] = f"{type(e).__name__}: {e}"[:300]
+            app.logger.warning("draft %s failed to open: %s", m["id"], traceback.format_exc())
+        out.append(r)
+    return out
+
+
+@app.route("/admin/drafts-check")
+def drafts_check():
+    """Administrator: runs the check over every protocol not yet published, on all sites."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    rows = draft_check_rows()
+    bad = [r for r in rows if not r["ok"]]
+    return page("בדיקת פרוטוקולים שלא פורסמו", """
+<p class="note">כל הפרוטוקולים שעדיין לא פורסמו, בכל האתרים. כל אחד נפתח כאן במסך הפרוטוקול, כמו שמנהל המערכת פותח אותו,
+ונספר מה נשאר להחליט. הבדיקה לא מפרסמת ולא מאשרת דבר.</p>
+<p><b>{{ rows|length }}</b> טיוטות · <b style="color:{{ '#C62828' if bad else '#2E7D32' }}">{{ bad|length }} עם תקלה</b></p>
+<table class="cards"><tr><th>אתר</th><th>פרוטוקול</th><th>תאריך</th><th>נפתח?</th><th>שורות</th><th>להחלטה</th><th>אנשים חדשים</th><th>הערות</th></tr>
+{% for r in rows %}<tr><td data-label="אתר">{{ r.site }}</td>
+<td data-label="פרוטוקול"><a href="{{ url_for('meeting_review', meeting_id=r.m['id']) }}">{{ protocol_title(r.m) }}</a><div class="note"><bdi class="fname">{{ r.m['source_name'] or '' }}</bdi></div></td>
+<td data-label="תאריך">{{ r.m['meeting_date'] or 'חסר' }}</td>
+<td data-label="נפתח?">{% if r.ok %}<span style="color:#2E7D32;font-weight:700">✓ תקין</span>{% else %}<span style="color:#C62828;font-weight:700">✗ תקלה</span><div class="note">{{ r.error }}</div>{% endif %}</td>
+<td data-label="שורות">{{ r.rows }}{% if r.skipped %} <span class="note">({{ r.skipped }} מדולגות)</span>{% endif %}</td>
+<td data-label="להחלטה">{{ r.cards }}{% if r.cards %}<div class="note">{% if r.changed %}נוסח שונה {{ r.changed }} · {% endif %}{% if r.who %}בלי אחראי {{ r.who }} · {% endif %}{% if r.gone %}נעלמו {{ r.gone }}{% endif %}</div>{% endif %}</td>
+<td data-label="אנשים חדשים">{{ r.new_people }}</td>
+<td data-label="הערות">{% if r.other %}<div class="note raised">הכותרת מזכירה את {{ r.other['name'] }}</div>{% endif %}{% if r.no_date %}<div class="note raised">אין תאריך</div>{% endif %}</td></tr>
+{% else %}<tr><td colspan="8">אין פרוטוקולים שממתינים לפרסום.</td></tr>{% endfor %}</table>
+""", rows=rows, bad=bad)
+
+
 @app.route("/admin/misfiled-protocols")
 def misfiled_protocols():
     """Admin check: protocols whose title names another site than the one they were filed under."""
@@ -6805,6 +6865,7 @@ APP_HUB = [
         ("יומן קליטה וסיכומי פרסום", "intake_log_view", "כל מייל, העלאה ופרסום, עם סיכום", None),
         ("תור מנהל", "admin_queue", "שורות שלא זוהו בוודאות", "queue"),
         ("בדיקת Gmail", "gmail_check", "מה הגיע ב-14 הימים האחרונים ולאיזה אתר", None),
+        ("בדיקת פרוטוקולים שלא פורסמו", "drafts_check", "כל הטיוטות בכל האתרים: נפתחות? מה חסר?", None),
     ]),
     ("אנשים והגדרות", [
         ("ייבוא אנשי קשר", "contacts_import", "", None),
