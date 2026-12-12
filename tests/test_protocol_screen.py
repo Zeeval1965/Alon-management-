@@ -45,9 +45,8 @@ class ProtocolScreenTests(AppTestCase):
     def test_screen_shows_the_four_steps_and_one_approval(self):
         mid = self._meeting([row("יציקת תקרה קומה א")], "2026-12-08")
         html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
-        for text in ("1. פרטי הפרוטוקול", "2. שורות ומשימות", "3. משימות שלא הופיעו", "4. אישור", "אשר פרוטוקול ומשימות"):
+        for text in ("ברורים, יאושרו כמו שהם", "צריכים את ההכרעה שלך", "אשר פרוטוקול ומשימות", "כל הסעיפים"):
             self.assertIn(text, html)
-        self.assertIn('name="link_0"', html)
         self.assertIn('name="contact_0"', html)
 
     def test_row_chosen_as_new_task_does_not_continue_the_old_one(self):
@@ -122,7 +121,7 @@ class ProtocolScreenTests(AppTestCase):
             A.db().commit()
         mid = self._meeting([row("משימה אחרת לגמרי")], "2026-12-08")
         html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
-        self.assertIn(f'name="gone_{tid}" value="keep" checked', html)
+        self.assertIn(f'<label class="sug"><input type="radio" name="gone_{tid}" value="keep"', html)
 
     def test_saved_decisions_come_back_and_apply_on_approval(self):
         self._meeting([row("משימה ישנה", day="01.12.26")], "2026-12-01", published=True)
@@ -214,7 +213,7 @@ class OnePlaceTests(AppTestCase):
             d.commit()
         c = self.login("sup@test")
         html = c.get(f"/meetings/{mid}/review").get_data(as_text=True)
-        self.assertNotIn("יישארו לטיפול", html)
+        self.assertNotIn('name="nobody_0"', html)
         c.post(f"/meetings/{mid}/review", data={"number_0": "1", "topic_0": "שלד", "task_0": "הזמנת חלונות לכל הדירות בבניין",
                                                  "assignee_0": "דני לוי", "target_0": "15.12.26", "contact_0": str(cid), "action": "publish"})
         with A.app.app_context():
@@ -226,4 +225,50 @@ class OnePlaceTests(AppTestCase):
                                  (json.dumps([row("משימה בלי אחראי ידוע באתר", assignee="מישהו")], ensure_ascii=False),)).lastrowid
             A.db().commit()
         html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
-        self.assertIn("יישארו לטיפול", html)
+        self.assertIn("בלי אחראי", html)
+        self.assertIn('name="nobody_0"', html)
+
+
+class StepByStepTests(AppTestCase):
+    def _two(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'a.pdf', ?, '2026-12-01')",
+                      (json.dumps([row("הגשת תוכניות אלומיניום מעודכנות לאישור היועץ", day="01.12.26", target="15.11.26")], ensure_ascii=False),))
+            A.publish_meeting(d.execute("SELECT MAX(id) FROM meetings").fetchone()[0])
+            mid = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'b.pdf', ?, '2026-12-08')",
+                            (json.dumps([row("הגשת תוכניות אלומיניום מעודכנות לאישור היועץ והקבלן", target="20.12.26")], ensure_ascii=False),)).lastrowid
+            d.commit()
+        return mid, self.db_val("SELECT id FROM tasks")
+
+    def test_changed_row_shows_both_wordings_with_the_difference_marked(self):
+        mid, tid = self._two()
+        html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
+        self.assertIn("<ins>והקבלן</ins>", html)
+        self.assertIn("בפרוטוקול הזה", html)
+        self.assertIn("המשימה הקיימת", html)
+        self.assertIn("הופיעה ב-1 פרוטוקולים", html)
+        self.assertIn("disabled", html)  # approval waits for the decision
+
+    def test_keep_old_leaves_the_task_as_it_was(self):
+        mid, tid = self._two()
+        self.login("sup@test").post(f"/meetings/{mid}/review", data={
+            "number_0": "1", "topic_0": "שלד", "task_0": "הגשת תוכניות אלומיניום מעודכנות לאישור היועץ והקבלן",
+            "assignee_0": "קבלן", "target_0": "20.12.26", "decide_0": f"keepold:{tid}", "nobody_0": "1", "action": "publish"})
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks"), 1)
+        self.assertEqual(self.db_val("SELECT target_text FROM tasks"), "15.11.26")
+
+    def test_not_a_task_is_not_published(self):
+        mid, tid = self._two()
+        self.login("sup@test").post(f"/meetings/{mid}/review", data={
+            "number_0": "1", "topic_0": "שלד", "task_0": "x", "assignee_0": "", "target_0": "", "decide_0": "notask", "action": "publish"})
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_occurrences"), 1)
+
+    def test_saved_decision_opens_checked(self):
+        mid, tid = self._two()
+        c = self.login("sup@test")
+        c.post(f"/meetings/{mid}/review", data={"number_0": "1", "topic_0": "שלד",
+                                                "task_0": "הגשת תוכניות אלומיניום מעודכנות לאישור היועץ והקבלן",
+                                                "assignee_0": "קבלן", "target_0": "20.12.26", "decide_0": "new",
+                                                "card_0": "changed", "cardtask_0": str(tid), "action": "save"})
+        self.assertIn('value="new" checked', c.get(f"/meetings/{mid}/review").get_data(as_text=True))

@@ -243,9 +243,8 @@ class ReviewTagsTests(RowPreviewTests):
         html = self.login("admin@test").get(f"/meetings/{self.mid}/review").get_data(as_text=True)
         for word in ("חדשה", "ללא שינוי", "השתנה"):
             self.assertIn(word, html)
-        self.assertIn("היה: 15.11.26", html)
-        self.assertIn('data-keep="15.11.26"', html)
-        self.assertIn('data-for="target_0"', html)
+        self.assertIn("יעד 15.11.26", html)  # the existing task's target, beside the new one
+        self.assertIn('value="keepold:', html)  # keep the task as it was
 
     def test_old_protocol_says_it_changes_nothing(self):
         self.mid = self._meeting([dict(self.a, target="01.10.26", meeting_date="20.10.26")], "2026-10-20")
