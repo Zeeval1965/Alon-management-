@@ -158,6 +158,10 @@ CREATE TABLE IF NOT EXISTS task_keywords (
   task_id INTEGER NOT NULL, keyword TEXT NOT NULL, PRIMARY KEY(task_id, keyword)
 );
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL, site_id INTEGER, actor TEXT, action TEXT NOT NULL, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS audit_log_site ON audit_log(site_id, at);
 CREATE TABLE IF NOT EXISTS contact_aliases (
   site_id INTEGER NOT NULL, alias TEXT NOT NULL, contact_id INTEGER NOT NULL, created_at TEXT,
   PRIMARY KEY(site_id, alias)
@@ -1212,6 +1216,9 @@ def publish_meeting(meeting_id):
                  "approved_by=?, approved_at=? WHERE id=?",
                  (dt.datetime.now().isoformat(timespec="minutes"), meeting_day(rows), approver,
                   dt.datetime.now().isoformat(timespec="minutes"), meeting_id))
+    audit(site_id, "פרסום פרוטוקול", f"{protocol_title(m)} ({m['kind']}, {meeting_day(rows) or ''}): "
+          f"{len(published)} משימות" + (f", {decided} הכרעות על משימות שנעלמו" if decided else "")
+          + (f", {sum(1 for r in rows if r.get('decided'))} הכרעות על סעיפים" if any(r.get('decided') for r in rows) else ""))
     # Summary of this publish for the intake log.
     pub_ids = set(published)
     seen_elsewhere = {r[0] for r in db().execute(
@@ -2143,6 +2150,12 @@ def move_task_records(head, member):
 
 
 def merge_tasks(head, members, note):
+    t = db().execute("SELECT site_id FROM tasks WHERE id=?", (head,)).fetchone()
+    audit(t["site_id"] if t else None, "מיזוג משימות", f"משימות {', '.join(map(str, members))} אוחדו אל {head}: {note}")
+    return _merge_tasks(head, members, note)
+
+
+def _merge_tasks(head, members, note):
     """Members become part of head: their protocol history moves to it, sub-tasks hang under it, they are
     set to בוטלה with merged_into and leave the closure queue. Every step is logged."""
     for m in members:
@@ -2816,7 +2829,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
-    "yellow_view": "protocols", "protocol_desk": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
+    "yellow_view": "protocols", "protocol_desk": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -3147,7 +3160,7 @@ def log_task_status(task_id, status, handled_by=""):
 
 # Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
-MANAGER_PAGES = {"missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
+MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view"}
@@ -4559,6 +4572,57 @@ def task_attachment_file(task_id, att_id):
     a = db().execute("SELECT * FROM task_attachments WHERE id=? AND task_id=?", (att_id, task_id)).fetchone() or abort(404)
     return send_from_directory(_task_files_dir(t["site_id"], task_id), a["stored_name"], as_attachment=True,
                                download_name=a["original_name"])
+
+
+AUDIT_KEEP_DAYS = 365
+# Actions kept in the audit log (TASK plan, stage 5): endpoint -> what was done. Publishing and merging log
+# themselves (publish_meeting, merge_tasks), so they are written whatever screen or job did them.
+AUDITED = {
+    "site_drafts_delete": "מחיקת טיוטות", "meeting_delete": "מחיקת פרוטוקול", "site_protocols_reset": "מחיקת כל הפרוטוקולים",
+    "meeting_row_delete": "מחיקת סעיף מטיוטה", "meeting_row_release": "שחרור סעיף צהוב", "task_release": "שחרור תת-משימה",
+    "task_hygiene_reject": "סימון לא לאחד", "inbox_queue_action": "הכרעה", "inbox_queue_complete": "הכרעה",
+    "inbox_accept": "הכרעה: קבלת כל ההצעות", "task_closure": "הכרעת סגירה", "closure_bulk": "הכרעת סגירה לכמה משימות",
+    "admin_queue_review_decide": "הכרעה", "contact_delete": "מחיקת איש קשר", "contacts_bulk_delete": "מחיקת אנשי קשר",
+    "mail_review_dismiss": "התעלמות מקובץ", "site_held_dismiss": "התעלמות מקבצים", "admin_site_delete_approve": "מחיקת אתר",
+}
+
+
+def audit(site_id, action, detail=""):
+    """One line in the audit log: who, when, what. Lines older than a year are dropped."""
+    me = current_contact() if has_request_context() and "cid" in session else None
+    actor = ((f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]) if me else "המערכת")
+    now = dt.datetime.now()
+    db().execute("INSERT INTO audit_log(at, site_id, actor, action, detail) VALUES (?,?,?,?,?)",
+                 (now.isoformat(timespec="minutes"), site_id, actor, action, (detail or "")[:500]))
+    db().execute("DELETE FROM audit_log WHERE at < ?", ((now - dt.timedelta(days=AUDIT_KEEP_DAYS)).isoformat(timespec="minutes"),))
+
+
+def _audit_site(args):
+    """The site an audited request acted on, from its URL."""
+    if "site_id" in args:
+        return args["site_id"]
+    for key, sql in (("meeting_id", "SELECT site_id FROM meetings WHERE id=?"), ("task_id", "SELECT site_id FROM tasks WHERE id=?"),
+                     ("review_id", "SELECT site_id FROM mail_review WHERE id=?"), ("qid", "SELECT site_id FROM admin_queue WHERE id=?")):
+        if key in args:
+            r = db().execute(sql, (args[key],)).fetchone()
+            return r[0] if r else None
+    return None
+
+
+@app.after_request
+def _audit_request(resp):
+    if request.method != "POST" or request.endpoint not in AUDITED or resp.status_code >= 400:
+        return resp
+    try:
+        args = dict(request.view_args or {})
+        form = "; ".join(f"{k}={','.join(v)}" for k, v in request.form.lists()
+                         if k not in ("csrf_token", "next", "confirm") and any(v))
+        what = ", ".join(f"{k} {v}" for k, v in args.items() if k != "site_id")
+        audit(_audit_site(args), AUDITED[request.endpoint], " · ".join(x for x in (what, form) if x))
+        db().commit()
+    except Exception:  # the log never breaks the action itself
+        app.logger.exception("audit log")
+    return resp
 
 
 FOLLOW_UP = "מעקב"
@@ -6184,6 +6248,7 @@ SITE_HUB = [
     ]),
     ("משימות ואנשים", [
         ("לוח טיפול במשימות", "task_desk", "המשימות הפתוחות לעבודה", None),
+        ("יומן פעולות", "audit_log_view", "מי מחק, מיזג, שחרר, פרסם או הכריע, ומתי (נשמר שנה)", None),
         ("שיוך משימות", "assignments", "אחראים ומכותבים", None),
         ("אנשי קשר", "site_contacts", "", None),
         ("אחראים שחסרים באנשי הקשר", "missing_people_view", "שמות מעמודת \"לטיפול\" שאינם ברשימה: הוספה פעם אחת ושיוך המשימות", None),
@@ -10381,6 +10446,26 @@ def picked_role(form, name):
     if value == NEW_ROLE:
         value = form.get(f"{name}_new") or ""
     return _site_role_of(" ".join(value.split())[:60])
+
+
+@app.route("/sites/<int:site_id>/audit-log")
+def audit_log_view(site_id):
+    """Who deleted, merged, released, published or decided what on the site, newest first (kept a year)."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    action = request.args.get("action", "")
+    rows = db().execute("SELECT * FROM audit_log WHERE site_id=?" + (" AND action=?" if action else "") +
+                        " ORDER BY at DESC, id DESC LIMIT 500", (site_id, action) if action else (site_id,)).fetchall()
+    actions = [r[0] for r in db().execute("SELECT DISTINCT action FROM audit_log WHERE site_id=? ORDER BY action", (site_id,)).fetchall()]
+    return page("יומן פעולות - " + s["name"], """
+<p class="note">כל מחיקה, מיזוג, שחרור, פרסום והכרעה באתר: מי, מתי ומה. נשמר שנה. מוצגות 500 השורות האחרונות.</p>
+{% if actions %}<div class="chips"><a href="{{ url_for('audit_log_view', site_id=s['id']) }}" {% if not action %}class="on"{% endif %}>הכול</a>
+{% for a in actions %}<a href="{{ url_for('audit_log_view', site_id=s['id'], action=a) }}" {% if a == action %}class="on"{% endif %}>{{ a }}</a>{% endfor %}</div>{% endif %}
+<table class="cards"><tr><th>מתי</th><th>מי</th><th>פעולה</th><th>פרטים</th></tr>
+{% for r in rows %}<tr><td data-label="מתי">{{ r['at'].replace('T', ' ') }}</td><td data-label="מי">{{ r['actor'] }}</td><td data-label="פעולה"><b>{{ r['action'] }}</b></td><td data-label="פרטים">{{ r['detail'] }}</td></tr>
+{% else %}<tr><td colspan="4">עוד לא נרשמו פעולות.</td></tr>{% endfor %}</table>
+""", s=s, rows=rows, actions=actions, action=action)
 
 
 @app.route("/sites/<int:site_id>/missing-people", methods=["GET", "POST"])
