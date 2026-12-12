@@ -4509,6 +4509,48 @@ def site_for_subject(subject):
     return (matches[0] if len(matches) == 1 else None), len(matches)
 
 
+def other_site_named(site_id, *texts):
+    """The other site a protocol's title or file name names ('בית העמודים : סיכום פגישה' on הלל הזקן 14),
+    when it names exactly one other site and not this one. None otherwise."""
+    norm = " ".join(" ".join(t or "" for t in texts).split())
+    if not norm:
+        return None
+    hits = []
+    for site in db().execute("SELECT id, name, mail_keyword FROM sites").fetchall():
+        phrases = [" ".join((p or "").split()) for p in (site["name"], site["mail_keyword"])]
+        if any(p and p in norm for p in phrases):
+            hits.append(site)
+    if any(h["id"] == site_id for h in hits) or len(hits) != 1:
+        return None
+    return hits[0]
+
+
+def misfiled_meetings(site_id=None):
+    """Protocols filed under a site while their title or file name names another site: [(meeting, other site)]."""
+    rows = db().execute("SELECT * FROM meetings" + (" WHERE site_id=?" if site_id else "") + " ORDER BY meeting_date, id",
+                        (site_id,) if site_id else ()).fetchall()
+    return [(m, o) for m in rows for o in [other_site_named(m["site_id"], m["title"], m["source_name"])] if o is not None]
+
+
+@app.route("/admin/misfiled-protocols")
+def misfiled_protocols():
+    """Admin check: protocols whose title names another site than the one they were filed under."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    rows = misfiled_meetings()
+    names = {r["id"]: r["name"] for r in db().execute("SELECT id, name FROM sites").fetchall()}
+    tasks = {m["id"]: db().execute("SELECT COUNT(DISTINCT task_id) FROM task_occurrences WHERE meeting_id=?", (m["id"],)).fetchone()[0]
+             for m, _ in rows}
+    return page("פרוטוקולים שנראים שייכים לאתר אחר", """
+<p class="note">פרוטוקולים שנקלטו לאתר אחד, אבל שורת הנושא או שם הקובץ שלהם מזכירים אתר אחר. המשימות שלהם מופיעות באתר שאליו נקלטו.</p>
+<table class="cards"><tr><th>נקלט לאתר</th><th>הכותרת מזכירה</th><th>פרוטוקול</th><th>תאריך</th><th>מצב</th><th>משימות</th></tr>
+{% for m, o in rows %}<tr><td data-label="נקלט לאתר">{{ names[m['site_id']] }}</td><td data-label="הכותרת מזכירה"><b>{{ o['name'] }}</b></td>
+<td data-label="פרוטוקול"><a href="{{ url_for('meeting_review', meeting_id=m['id']) if m['status'] != 'published' else url_for('meeting_view', meeting_id=m['id']) }}">{{ protocol_title(m) }}</a></td>
+<td data-label="תאריך">{{ m['meeting_date'] or '' }}</td><td data-label="מצב">{{ 'פורסם' if m['status'] == 'published' else 'טיוטה' }}</td><td data-label="משימות">{{ tasks[m['id']] }}</td></tr>
+{% else %}<tr><td colspan="6">לא נמצאו פרוטוקולים כאלה.</td></tr>{% endfor %}</table>
+""", rows=rows, names=names, tasks=tasks)
+
+
 def _gmail_check_page(title, note, scan):
     """Shared page for the dry run: lists the mail rows that scan() returns. Writes nothing."""
     import gmail_reader  # imported here so the app still starts if Gmail is not configured
@@ -10432,6 +10474,12 @@ def meeting_review(meeting_id):
             db().execute("UPDATE meetings SET meeting_date=?, date_confirmed=1 WHERE id=?", (parse_date(day), meeting_id))
         if "title" in request.form:
             db().execute("UPDATE meetings SET title=? WHERE id=?", (request.form["title"].strip() or None, meeting_id))
+        other = other_site_named(m["site_id"], request.form.get("title") or m["title"], m["source_name"])
+        if request.form.get("action") == "publish" and other is not None and request.form.get("site_ok") != "1":
+            db().commit()
+            flash(f"לא אושר: שורת הנושא או שם הקובץ מזכירים את האתר {other['name']}, והפרוטוקול נקלט לאתר אחר. "
+                  f"אם הוא באמת שייך לאתר הזה, סמנו זאת ליד כפתור האישור. אחרת מחקו את הטיוטה וקלטו אותה לאתר הנכון.")
+            return redirect(url_for("meeting_review", meeting_id=meeting_id))
         if request.form.get("action") == "publish":
             res = publish_meeting(meeting_id)
             flash(f"הפרוטוקול והמשימות שלו אושרו: {res['published']} משימות עודכנו."
@@ -10506,6 +10554,8 @@ def meeting_review(meeting_id):
     carded = {c["i"] for c in cards if c["i"] is not None}
     summary["plain"] = sum(1 for i in live if i not in carded)
     return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, cards=cards, roles=_site_role_choices(m["site_id"]), new_people=new_people, same_people=people,
+                other_site=other_site_named(m["site_id"], m["title"], m["source_name"]) if draft else None,
+                site_name=(db().execute("SELECT name FROM sites WHERE id=?", (m["site_id"],)).fetchone() or {"name": ""})["name"],
                 people_json=[{"id": p["id"], "label": person_label(p)} for p in people], carded=carded, rows=rows, m=m, day_txt=_ddmmyy_slash(m["meeting_date"]),
                 same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
                 tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"},
@@ -11018,6 +11068,7 @@ PROTOCOL_SCREEN_TPL = """
 <section class="pbox pdone" id="pdone" {% if cards %}hidden{% endif %}>
 <h2>{{ 'הכול הוכרע' if cards else 'אין סעיפים שצריכים הכרעה' }}</h2>
 <p class="note">באישור: {{ summary.new }} משימות חדשות, {{ summary.cont }} ממשיכות משימה קיימת, {{ summary.sub }} תתי-משימות{% if summary.gone %}, ו-{{ summary.gone }} משימות שלא הופיעו מקבלות את ההכרעה שלך{% endif %}.</p>
+{% if other_site %}<p class="flash" style="background:#FDECEA;color:#A61B1B"><b>שימו לב: שורת הנושא או שם הקובץ מזכירים את האתר {{ other_site['name'] }}.</b> הפרוטוקול נקלט לאתר {{ site_name }}. אם הוא שייך לאתר אחר, אל תאשרו: מחקו את הטיוטה וקלטו אותו לאתר הנכון.<br><label><input type="checkbox" name="site_ok" value="1"> הפרוטוקול באמת שייך לאתר {{ site_name }}</label></p>{% endif %}
 {% if can_approve %}<p><button name="action" value="publish" class="primary" id="papprove" {% if cards %}disabled{% endif %} onclick="return confirm('לאשר את הפרוטוקול ואת כל המשימות שלו?')">אשר פרוטוקול ומשימות</button></p>
 <p id="pmissing" class="note" {% if not cards %}hidden{% endif %}></p>{% endif %}
 {% if cards %}<p><button type="button" class="secondary" data-back>חזרה לכרטיסים</button></p>{% endif %}
