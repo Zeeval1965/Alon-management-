@@ -661,7 +661,7 @@ class MultiRoleCellTests(AppTestCase):
             rows = A.db().execute("SELECT m.site_role FROM memberships m JOIN contacts c ON c.id=m.contact_id "
                                   "WHERE c.email='multi@x.test' ORDER BY m.site_role").fetchall()
             roles = sorted(r[0] for r in rows)
-        self.assertEqual(roles, ["יועץ קרקע", "מפקח"])
+        self.assertEqual(roles, ["יועצים", "מפקח"])  # a profession is filed under the fixed role יועצים
 
 
 class WarningsTests(AppTestCase):
@@ -727,7 +727,7 @@ class RolesSyncTests(AppTestCase):
             roles = [r[0] for r in A.db().execute(
                 "SELECT m.site_role FROM memberships m JOIN contacts c ON c.id=m.contact_id "
                 "WHERE c.email='yoav@x.test' AND m.site_id=1").fetchall()]
-        self.assertEqual(roles, ["יועץ קרקע"])
+        self.assertEqual(roles, ["יועצים"])  # the file's "יועץ קרקע" is the fixed role יועצים
 
     def test_only_administrator_can_sync(self):
         self.assertEqual(self.login("sup@test").get("/roles/sync").status_code, 403)

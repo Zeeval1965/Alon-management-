@@ -1,0 +1,93 @@
+"""Fixed roles (PR 6): the developer's project manager sees and approves like the supervisor, on their own
+sites only; the contractor's project manager and the foreman see like the contractor; professions are
+consultants; free-text role names move to fixed roles only after the administrator approves the preview."""
+from werkzeug.security import generate_password_hash
+
+from test_app import AppTestCase
+import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False
+
+
+class FixedRoleNameTests(AppTestCase):
+    def test_names(self):
+        with A.app.app_context():
+            self.assertEqual(A.fixed_role("אדריכלית"), ("יועצים", False))
+            self.assertEqual(A.fixed_role("יועץ חשמל"), ("יועצים", False))
+            self.assertEqual(A.fixed_role("מנהלת עבודה"), (A.FOREMAN, False))
+            self.assertEqual(A.fixed_role("מנהל פרויקט מטעם הקבלן"), (A.PM_CON, False))
+            self.assertEqual(A.fixed_role("מנהל פרויקט מטעם היזם"), (A.PM_DEV, False))
+            self.assertEqual(A.fixed_role("מנהל האתר"), (A.PM_DEV, False))
+            self.assertEqual(A.fixed_role("מנהל פרויקט"), (A.PM_DEV, True))
+            self.assertEqual(A.fixed_role("מפקח"), (None, False))
+            self.assertEqual(A.fixed_role("חברת ניקיון"), (None, False))
+            self.assertEqual(A._site_role_of("יועץ קרקע"), "יועצים")
+            self.assertEqual(A._site_role_of("מנהל פרויקט"), "מנהל פרויקט")  # side unknown: left for the administrator
+
+    def test_contractor_reads_decisions(self):
+        self.assertIn("decisions", A.ROLE_READ["קבלן"])
+        self.assertEqual(A.ROLE_READ[A.PM_CON], A.ROLE_READ["קבלן"])
+        self.assertEqual(A.ROLE_READ[A.FOREMAN], A.ROLE_READ["קבלן"])
+
+
+class ProjectManagerSiteOnlyTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO sites(name) VALUES ('בית העמודים')")
+            cid = d.execute("INSERT INTO contacts(email, first_name, password_hash) VALUES ('pm@test','דני',?)",
+                            (generate_password_hash("pw"),)).lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,?)", (cid, A.PM_DEV))
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (2,?,'יזם')", (cid,))
+            d.commit()
+            self.pm = d.execute("SELECT * FROM contacts WHERE id=?", (cid,)).fetchone()
+
+    def test_approves_and_changes_on_own_site_only(self):
+        with A.app.test_request_context():
+            self.assertTrue(A.can_approve_protocols(self.pm, 1))
+            self.assertTrue(A.is_task_manager(self.pm, 1))
+            self.assertTrue(A.is_supervisor(self.pm, 1))
+            self.assertFalse(A.can_approve_protocols(self.pm, 2))
+            self.assertFalse(A.is_task_manager(self.pm, 2))
+            self.assertFalse(A.is_supervisor(self.pm, 2))
+
+    def test_pages(self):
+        c = self.login("pm@test")
+        self.assertEqual(c.get("/sites/1/protocol-desk").status_code, 200)
+        self.assertEqual(c.get("/sites/2/protocol-desk").status_code, 403)
+
+
+class RoleMapPageTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO sites(name) VALUES ('בית העמודים')")
+            self.ids = {}
+            for email, first, site, role in [("arch@x", "רינה", 1, "אדריכלית"), ("pm@x", "דני", 1, "מנהל פרויקט"),
+                                             ("fm@x", "יוסי", 2, "מנהל עבודות"), ("el@x", "משה", 2, "יועץ חשמל")]:
+                cid = d.execute("INSERT INTO contacts(email, first_name) VALUES (?,?)", (email, first)).lastrowid
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)", (site, cid, role))
+                self.ids[email] = d.execute("SELECT id FROM memberships WHERE contact_id=?", (cid,)).fetchone()[0]
+            d.commit()
+
+    def test_preview_lists_all_sites_and_changes_nothing(self):
+        h = self.login("admin@test").get("/admin/role-map").get_data(as_text=True)
+        for name in ("רינה", "דני", "יוסי", "משה", "בית העמודים", "לא כתוב מטעם מי"):
+            self.assertIn(name, h)
+        self.assertEqual(self.db_val("SELECT site_role FROM memberships WHERE id=?", (self.ids["arch@x"],)), "אדריכלית")
+
+    def test_only_admin(self):
+        self.assertEqual(self.login("sup@test").get("/admin/role-map").status_code, 403)
+
+    def test_approve_marked_rows_only(self):
+        c = self.login("admin@test")
+        c.post("/admin/role-map", data={"pick": [self.ids["arch@x"], self.ids["pm@x"], self.ids["fm@x"]],
+                                        f"to_{self.ids['pm@x']}": A.PM_CON})
+        role = lambda e: self.db_val("SELECT site_role FROM memberships WHERE id=?", (self.ids[e],))
+        self.assertEqual(role("arch@x"), "יועצים")
+        self.assertEqual(role("pm@x"), A.PM_CON)
+        self.assertEqual(role("fm@x"), A.FOREMAN)
+        self.assertEqual(role("el@x"), "יועץ חשמל")  # not marked: unchanged
+        self.assertEqual(self.db_val("SELECT role FROM contacts WHERE email='arch@x'"), "אדריכלית")
+        self.assertIsNotNone(self.db_val("SELECT 1 FROM audit_log WHERE action='שינוי תפקיד'"))
