@@ -125,7 +125,7 @@ class FastTaskTests(AppTestCase):
         self.assertIn(f'data-task="{a}"', notarget)
         self.assertNotIn(f'data-task="{b}"', notarget)
 
-    def test_assignee_done_is_still_a_request(self):
+    def test_assignee_sees_a_comment_box_not_status_buttons(self):
         tid = self._task("F11")
         cons = self._cid("cons@test")
         with A.app.app_context():
@@ -135,7 +135,10 @@ class FastTaskTests(AppTestCase):
         c = self.login("cons@test")
         html = c.get("/sites/1?f=all").get_data(as_text=True)
         row = html[html.index(f'data-task="{tid}"'):]
-        self.assertIn('name="status" value="בוצע"', row[:row.index("</tr>")])
-        d = c.post(f"/tasks/{tid}/status", data={"status": "בוצע"}, headers=FETCH).get_json()
-        self.assertEqual(d["status"], "פתוחה")
-        self.assertIn("בקשת סגירה", d["message"])
+        row = row[:row.index("</tr>")]
+        self.assertNotIn('name="status" value="בוצע"', row)
+        self.assertIn(f'action="/tasks/{tid}/comments"', row)
+        self.assertEqual(c.post(f"/tasks/{tid}/status", data={"status": "בוצע"}, headers=FETCH).status_code, 403)
+        d = c.post(f"/tasks/{tid}/comments", data={"text": "סיימתי"}, headers=FETCH).get_json()
+        self.assertTrue(d["ok"])
+        self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (tid,)), "פתוחה")

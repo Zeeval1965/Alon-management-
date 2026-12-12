@@ -30,14 +30,15 @@ class TaskRoleTests(AppTestCase):
         self.assertEqual(c.get(f"/tasks/{tid}/edit").status_code, 403)
         self.assertEqual(c.post(f"/tasks/{tid}/cancel", data={"next": "/sites/1"}).status_code, 403)
 
-    def test_role_granted_tasks_write_can_edit_and_cancel(self):
+    def test_a_site_rule_granting_tasks_write_is_ignored_for_now(self):
         tid = self._task()
         self._grant_tasks_write("בעלי דירות")
         c = self.login("owner@test")
-        self.assertEqual(c.get(f"/tasks/{tid}/edit").status_code, 200)
-        self.assertEqual(c.post(f"/tasks/{tid}/cancel", data={"next": "/sites/1"}).status_code, 302)
+        self.assertEqual(c.get(f"/tasks/{tid}/edit").status_code, 403)
+        self.assertEqual(c.post(f"/tasks/{tid}/cancel", data={"next": "/sites/1"}).status_code, 403)
         with A.app.app_context():
-            self.assertEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()[0], "בוטלה")
+            self.assertNotEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()[0], "בוטלה")
+        self.assertEqual(self.login("sup@test").post(f"/tasks/{tid}/cancel", data={"next": "/sites/1"}).status_code, 302)
 
     def test_only_supervisor_can_release_a_sub_task(self):
         head = self._task()
