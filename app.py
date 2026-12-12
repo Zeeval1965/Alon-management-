@@ -823,8 +823,66 @@ def _contact_rows(path):
     return out
 
 
+NO_EMAIL_LIKE = "no-email-%@contact.invalid"
+
+
+def _name_key(first, last):
+    return " ".join(f"{first or ''} {last or ''}".split())
+
+
+def _placeholder_for(site_id, first, last):
+    """A person of the site who was added by name only (from a protocol, with no email yet) and is the person on
+    a row of a contacts file: the same name, the same two names the other way round ('גיל אורנן' / 'אורנן גיל'),
+    a first name alone that only one such person has, or a name tied to them by hand. None when unsure."""
+    if not site_id:
+        return None
+    first, last = _name_key(first, ""), _name_key(last, "")
+    full = _name_key(first, last)
+    if not full:
+        return None
+    rows = db().execute(
+        """SELECT DISTINCT c.id, TRIM(COALESCE(c.first_name,'')) AS f, TRIM(COALESCE(c.last_name,'')) AS l
+           FROM memberships m JOIN contacts c ON c.id = m.contact_id
+           WHERE m.site_id=? AND c.email LIKE ?""", (site_id, NO_EMAIL_LIKE)).fetchall()
+    for r in rows:
+        if _name_key(r["f"], r["l"]) in (full, _name_key(last, first)):
+            return r["id"]
+    ids = {r["id"] for r in rows}
+    for r in db().execute("SELECT alias, contact_id FROM contact_aliases WHERE site_id=?", (site_id,)).fetchall():
+        if r["contact_id"] in ids and _name_key(r["alias"], "") == full:
+            return r["contact_id"]
+    alone = [r["id"] for r in rows if not r["l"] and r["f"] == first]
+    return alone[0] if len(alone) == 1 and last else None
+
+
+def _fold_contact(src, dst):
+    """Everything of contact src (sites, tasks, names, notes) moves to dst, and src is removed."""
+    if src == dst:
+        return
+    for (table,) in db().execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        if table == "contacts" or "contact_id" not in {c[1] for c in db().execute(f"PRAGMA table_info({table})")}:
+            continue
+        db().execute(f"UPDATE OR IGNORE {table} SET contact_id=? WHERE contact_id=?", (dst, src))
+        db().execute(f"DELETE FROM {table} WHERE contact_id=?", (src,))
+    db().execute("DELETE FROM contacts WHERE id=?", (src,))
+
+
+def import_match(site_id, row):
+    """What importing a file row will do: ('new', None), ('email', contact) when the email is known, or
+    ('name', contact) when it is a person added earlier by name only, who gets the email (and, when the email
+    already belongs to someone, is joined into that person)."""
+    email = (row.get("email") or "").strip().lower()
+    known = db().execute("SELECT * FROM contacts WHERE email=?", (email,)).fetchone() if email else None
+    pid = _placeholder_for(site_id, row.get("first"), row.get("last"))
+    if pid is not None and (known is None or known["id"] != pid):
+        return "name", db().execute("SELECT * FROM contacts WHERE id=?", (pid,)).fetchone()
+    return ("email", known) if known is not None else ("new", None)
+
+
 def import_rows(rows, site_id=None, site_role=None):
     """Write rows (dicts with CONTACT_FIELDS) as contacts, and as members of the site when a role is known.
+    A known person keeps the name written in the app; the file's role, organization, phones and address replace
+    the old ones when the file has them, and an empty cell keeps what is there. Nothing is deleted.
     Rows without a usable email are skipped. Returns (added, skipped)."""
     added = skipped = 0
     for row in rows:
@@ -832,17 +890,25 @@ def import_rows(rows, site_id=None, site_role=None):
         if not email or not re.fullmatch(EMAIL_PATTERN, email):
             skipped += 1
             continue
+        # a person added earlier by name only keeps their tasks and names: the file gives them their email
+        pid = _placeholder_for(site_id, row.get("first"), row.get("last"))
+        if pid is not None:
+            known = db().execute("SELECT id FROM contacts WHERE email=?", (email,)).fetchone()
+            if known is None:
+                db().execute("UPDATE contacts SET email=? WHERE id=?", (email, pid))
+            else:
+                _fold_contact(pid, known["id"])
         db().execute(
             """INSERT INTO contacts(email, first_name, last_name, role, org, phone, mobile, address)
                VALUES (?,?,?,?,?,?,?,?)
                ON CONFLICT(email) DO UPDATE SET
                  first_name=COALESCE(NULLIF(contacts.first_name,''), excluded.first_name),
                  last_name=COALESCE(NULLIF(contacts.last_name,''), excluded.last_name),
-                 role=COALESCE(NULLIF(contacts.role,''), excluded.role),
-                 org=COALESCE(NULLIF(contacts.org,''), excluded.org),
-                 phone=COALESCE(NULLIF(contacts.phone,''), excluded.phone),
-                 mobile=COALESCE(NULLIF(contacts.mobile,''), excluded.mobile),
-                 address=COALESCE(NULLIF(contacts.address,''), excluded.address)""",
+                 role=COALESCE(NULLIF(excluded.role,''), contacts.role),
+                 org=COALESCE(NULLIF(excluded.org,''), contacts.org),
+                 phone=COALESCE(NULLIF(excluded.phone,''), contacts.phone),
+                 mobile=COALESCE(NULLIF(excluded.mobile,''), contacts.mobile),
+                 address=COALESCE(NULLIF(excluded.address,''), contacts.address)""",
             (email, (row.get("first") or "").strip(), (row.get("last") or "").strip(),
              (row.get("role") or "").strip(), (row.get("org") or "").strip(), (row.get("phone") or "").strip(),
              (row.get("mobile") or "").strip(), (row.get("address") or "").strip()))
@@ -6890,6 +6956,19 @@ def _site_members_not_in(site_id, emails):
     return [r for r in rows if (r["email"] or "").strip().lower() not in emails]
 
 
+def _leaving(site_id, rows):
+    """Who a full list for the site would remove: not in the file by email nor by name."""
+    named = {import_match(site_id, r)[1]["id"] for r in rows if import_match(site_id, r)[0] == "name"}
+    out = []
+    for p in _site_members_not_in(site_id, {(r.get("email") or "").strip().lower() for r in rows}):
+        if p["id"] in named:
+            continue
+        p = dict(p)
+        p["no_email"] = (p["email"] or "").endswith("@contact.invalid")
+        out.append(p)
+    return out
+
+
 def _import_rows_file(token):
     return os.path.join(_import_dir(), token + ".json")
 
@@ -6918,7 +6997,12 @@ def contacts_import_preview():
         json.dump(rows, fh, ensure_ascii=False)
     site = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
     replace = request.form.get("replace") == "1"
-    leaving = _site_members_not_in(site_id, {(r.get("email") or "").strip().lower() for r in rows}) if replace else []
+    leaving = _leaving(site_id, rows) if replace else []
+    for r in rows:
+        kind, c = import_match(site_id, r)
+        r["match"] = {"new": "חדש", "email": "עדכון: " + _name_key(c["first_name"], c["last_name"]) if c else "",
+                      "name": "מקבל דוא\"ל: " + _name_key(c["first_name"], c["last_name"]) + " (נוסף קודם בלי דוא\"ל)" if c else ""}[kind] \
+            if r.get("email") else ""
     return page("בדיקה לפני ייבוא", """
 <p class="flash">הייבוא יחול על האתר: <b>{{ site_name }}</b> בלבד.</p>
 <p>שורות בקובץ: {{ rows|length }}. סמן או בטל את הסימון "ייובא" לכל שורה, ערוך כל שדה לפי הצורך, ואז לחץ על אישור.</p>
@@ -6927,11 +7011,11 @@ def contacts_import_preview():
 {% if replace %}<h2>יוסרו מהאתר {{ site_name }} ({{ leaving|length }})</h2>
 <p class="note">אנשים שרשומים היום באתר ואינם בקובץ. הם יוסרו מרשימות האתר הזה בלבד; הם נשארים במערכת ובאתרים האחרים. בטל את הסימון למי שצריך להישאר.</p>
 {% if leaving %}<table><tr><th>הסרה</th><th>שם</th><th>ארגון</th><th>תפקיד באתר</th><th>משימות פתוחות באתר</th></tr>
-{% for p in leaving %}<tr><td><input type="checkbox" name="remove" value="{{ p['id'] }}" checked aria-label="הסרת {{ p['first_name'] }}"></td><td>{{ p['first_name'] }} {{ p['last_name'] or '' }}</td><td>{{ p['org'] or '' }}</td><td>{{ p['roles'] }}</td><td>{% if p['open_tasks'] %}<b style="color:#A61B1B">{{ p['open_tasks'] }}</b> (השיוך למשימות נשמר){% else %}0{% endif %}</td></tr>{% endfor %}</table>
+{% for p in leaving %}<tr><td><input type="checkbox" name="remove" value="{{ p['id'] }}" {% if not p['no_email'] %}checked{% endif %} aria-label="הסרת {{ p['first_name'] }}"></td><td>{{ p['first_name'] }} {{ p['last_name'] or '' }}{% if p['no_email'] %} <span class="note">(נוסף מפרוטוקול בלי דוא"ל, לא מסומן להסרה)</span>{% endif %}</td><td>{{ p['org'] or '' }}</td><td>{{ p['roles'] }}</td><td>{% if p['open_tasks'] %}<b style="color:#A61B1B">{{ p['open_tasks'] }}</b> (השיוך למשימות נשמר){% else %}0{% endif %}</td></tr>{% endfor %}</table>
 {% else %}<p>כל הרשומים באתר מופיעים בקובץ.</p>{% endif %}
 <h2>שורות הקובץ</h2>{% endif %}
 <table><tr><th>ייובא</th><th>שורה</th><th>דוא"ל</th><th>שם פרטי</th><th>שם משפחה</th><th>תפקיד</th>
-<th>ארגון</th><th>טלפון</th><th>נייד</th><th>כתובת</th><th>הערות</th></tr>
+<th>ארגון</th><th>טלפון</th><th>נייד</th><th>כתובת</th><th>מה יקרה</th><th>הערות</th></tr>
 {% for r in rows %}{% set i = loop.index0 %}
 <tr style="{% if r['notes'] %}background:#fff4d6{% endif %}">
 <td><input type="checkbox" name="include_{{ i }}" {% if r['email'] and not r['notes'] or (r['email'] and r['notes'] and 'מופיע גם' in r['notes'][0]) %}checked{% endif %}></td>
@@ -6944,6 +7028,7 @@ def contacts_import_preview():
 <td><input name="phone_{{ i }}" value="{{ r['phone'] }}" dir="ltr"></td>
 <td><input name="mobile_{{ i }}" value="{{ r['mobile'] }}" dir="ltr"></td>
 <td><input name="address_{{ i }}" value="{{ r['address'] }}"></td>
+<td>{{ r['match'] }}</td>
 <td>{{ r['notes']|join(' | ') }}</td></tr>{% endfor %}
 </table>
 <p><button>אישור וייבוא</button> <a href="{{ url_for('contacts_import') }}">ביטול</a></p></form>""",
