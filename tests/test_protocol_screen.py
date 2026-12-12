@@ -535,3 +535,46 @@ class SamePersonTests(AppTestCase):
         dana = self.db_val("SELECT id FROM contacts WHERE first_name='דנה'")
         self.assertEqual(dana, self.db_val("SELECT contact_id FROM contact_aliases WHERE site_id=1 AND alias='גיל'"))
         self.assertEqual([], self._missing())
+
+
+class KnownPersonTests(AppTestCase):
+    """'סאלח' who is in the contacts is not offered as a new person."""
+    def _site(self, *people):
+        with A.app.app_context():
+            d = A.db()
+            ids = []
+            for email, first, last in people:
+                cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES (?,?,?)", (email, first, last)).lastrowid
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'קבלן')", (cid,))
+                ids.append(cid)
+            d.commit()
+        return ids
+
+    def _missing(self, text):
+        with A.app.app_context():
+            return [(f["first"], f["last"]) for f in A.missing_people(1, [{"assignee_text": text, "status": "פתוחה", "text": "x"}])]
+
+    def test_name_in_brackets_or_with_dash_is_known(self):
+        self._site(("saleh@x.test", "סאלח", ""))
+        for text in ("(סאלח)", "סאלח-", "\"סאלח\""):
+            self.assertEqual([], self._missing(text), text)
+
+    def test_name_only_duplicate_is_joined_into_the_person_with_email(self):
+        placeholder, real = self._site(("no-email-ab@contact.invalid", "סאלח", ""), ("saleh@x.test", "סאלח", ""))
+        with A.app.app_context():
+            tid = A.db().execute("INSERT INTO tasks(site_id, public_no, text, assignee_text, status) VALUES (1,'y#1','t','סאלח','פתוחה')").lastrowid
+            A.db().execute("INSERT INTO task_assignments(task_id, contact_id) VALUES (?,?)", (tid, placeholder))
+            A.db().commit()
+            self.assertEqual(1, A.fold_name_duplicates(1))
+            A.db().commit()
+        self.assertIsNone(self.db_val("SELECT id FROM contacts WHERE id=?", (placeholder,)))
+        self.assertEqual(real, self.db_val("SELECT contact_id FROM task_assignments WHERE task_id=?", (tid,)))
+        self.assertEqual([], self._missing("סאלח"))
+
+    def test_same_person_defaults_to_the_likely_contact(self):
+        gil, = self._site(("g@x.test", "אורנן", "גיל"))
+        with A.app.app_context():
+            people = A.site_people(1)
+            html = str(A.same_pick(0, people, [{"first": "גיל", "last": ""}]))
+            self.assertIn(f'value="{gil}" selected', html)
+            self.assertNotIn("selected", str(A.same_pick(0, people, [{"first": "דנה", "last": ""}])))

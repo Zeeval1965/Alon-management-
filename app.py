@@ -867,6 +867,29 @@ def _fold_contact(src, dst):
     db().execute("DELETE FROM contacts WHERE id=?", (src,))
 
 
+def fold_name_duplicates(site_id):
+    """A person added by name only (from a protocol, no email) who is the same name as a person of the site
+    with an email ('סאלח' added by hand, then 'סאלח' imported with saleh@...): joined into that person, with
+    their tasks and names. Returns how many were joined."""
+    rows = db().execute(
+        """SELECT DISTINCT c.id, c.first_name, c.last_name, c.email FROM memberships m JOIN contacts c ON c.id = m.contact_id
+           WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0""", (site_id,)).fetchall()
+    groups = {}
+    for r in rows:
+        groups.setdefault(_name_key(r["first_name"], r["last_name"]), []).append(r)
+    joined = 0
+    for key, group in groups.items():
+        real = [r for r in group if not (r["email"] or "").endswith("@contact.invalid")]
+        if not key or len(real) != 1:
+            continue
+        for r in group:
+            if r["id"] != real[0]["id"]:
+                _fold_contact(r["id"], real[0]["id"])
+                audit(site_id, "איחוד איש קשר כפול", f"{key}: איש הקשר בלי דוא\"ל אוחד עם {real[0]['email']}")
+                joined += 1
+    return joined
+
+
 def import_match(site_id, row):
     """What importing a file row will do: ('new', None), ('email', contact) when the email is known, or
     ('name', contact) when it is a person added earlier by name only, who gets the email (and, when the email
@@ -7083,6 +7106,7 @@ def contacts_import_confirm():
         if row is None or row["is_admin"] or cid == me["id"]:
             continue
         removed += db().execute("DELETE FROM memberships WHERE site_id=? AND contact_id=?", (site_id, cid)).rowcount > 0
+    fold_name_duplicates(site_id)
     db().commit()
     rematch_site(site_id)
     flash(f"יובאו {added} שורות (איחוד לפי דוא\"ל). שורות שדולגו: {skipped}"
@@ -10432,6 +10456,8 @@ def meeting_review(meeting_id):
     gone = gone_preview(m, preview, history_only) if draft else []
     state = _review_state(m)
     gone_saved = state.get("gone", {})
+    if fold_name_duplicates(m["site_id"]):
+        db().commit()
     people = site_people(m["site_id"])
     names = {c["id"]: f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() for c in people}
     extra = []  # per row: what to choose from, whether it needs a decision, the suggested person
@@ -10501,7 +10527,8 @@ def written_people(text, people, aliases=()):
     """The site's people that a protocol's 'לטיפול' text names, in the order written, and the words left over
     that name nobody on the site yet ('סאלח אריק' with only אריק known -> [אריק], 'סאלח').
     A full name counts; a first name alone counts when only one person on the site has it."""
-    words = " ".join(re.sub(r"[.…,/;]+", " ", text or "").split()).split()
+    words = [w.strip("-–()\"'״׳") for w in " ".join(re.sub(r"[.…,/;]+", " ", text or "").split()).split()]
+    words = [w for w in words if w]
     used = [False] * len(words)
     firsts, bare = {}, {}
     for p in people:
@@ -10633,7 +10660,8 @@ ROLE_PICK_JS = Markup("""<script>(function(){if(window.__rolePick)return;window.
 function sync(sel){var box=sel.parentNode.querySelector('[data-role-new]');if(!box)return;var on=sel.value==='__new__';box.hidden=!on;if(on)box.focus();}
 document.addEventListener('change',function(e){if(e.target.matches&&e.target.matches('select[data-role]'))sync(e.target);
 if(e.target.matches&&e.target.matches('select[data-same]')){var k=e.target.name.slice(5),c=e.target.form.querySelector('input[name=pick][value="'+k+'"]');if(c&&e.target.value)c.checked=false;}});
-document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('select[data-role]').forEach(sync);});
+document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('select[data-role]').forEach(sync);
+document.querySelectorAll('select[data-same]').forEach(function(x){var c=x.form&&x.form.querySelector('input[name=pick][value="'+x.name.slice(5)+'"]');if(c&&x.value)c.checked=false;});});
 document.addEventListener('submit',function(e){var f=e.target,all=f.querySelector&&f.querySelector('select[name=role_all]');if(!all)return;
 function val(sel){if(!sel||!sel.value)return '';if(sel.value!=='__new__')return sel.value;var b=sel.parentNode.querySelector('[data-role-new]');return b?b.value.trim():'';}
 var missing=[];f.querySelectorAll('input[name=pick]:checked').forEach(function(c){var k=c.value,sel=f.querySelector('select[name=role_'+k+']'),same=f.querySelector('select[name=same_'+k+']');
@@ -10652,11 +10680,25 @@ def role_pick(name, roles, empty="בחרו תחום", label="תחום"):
                   f'<input name="{name}_new" data-role-new hidden placeholder="שם התחום, למשל קבלן" aria-label="שם התחום החדש" style="width:170px"></span>')
 
 
+def same_guess(first, last, people):
+    """The one person of the site a written name most likely is: the same first name (and last, when written),
+    or a last name written alone ('גיל' for אורנן גיל). None when no one or more than one fits."""
+    first, last = (first or "").strip(), (last or "").strip()
+    fits = [p for p in people if (p["first_name"] or "").strip() == first
+            and (not last or (p["last_name"] or "").strip() in (last, "") or (p["last_name"] or "").strip().startswith(last[:1]) and len(last) <= 2)]
+    if not fits and not last:
+        fits = [p for p in people if (p["last_name"] or "").strip() == first]
+    return fits[0]["id"] if len(fits) == 1 else None
+
+
 def same_pick(k, people, rows):
     """'Same person as': a name written in a protocol ('גיל') that is someone already in the contacts ('אורנן גיל'),
     or another name in the same list. Picking one keeps the written name as that person's name on the site and
     links its tasks to them, instead of adding a new person."""
-    opts = "".join(f'<option value="{p["id"]}">{escape(person_label(p))}</option>' for p in people)
+    row = rows[k] if k < len(rows) else {"first": "", "last": ""}
+    guess = same_guess(row["first"], row["last"], people)
+    opts = "".join(f'<option value="{p["id"]}"{" selected" if p["id"] == guess else ""}>{escape(person_label(p))}</option>'
+                   for p in people)
     others = "".join(f'<option value="row:{j}">{escape((f["first"] + " " + f["last"]).strip())} (מהרשימה כאן)</option>'
                      for j, f in enumerate(rows) if j != k)
     groups = (f'<optgroup label="באנשי הקשר">{opts}</optgroup>' if opts else "") + \
@@ -10703,6 +10745,9 @@ def missing_people_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     if not is_task_manager(current_contact(), site_id):
         abort(403)
+    if fold_name_duplicates(site_id):
+        _relink_site_tasks(site_id)
+        db().commit()
     if request.method == "POST":
         back = request.form.get("next", "")
         back = back if back.startswith("/meetings/") and "//" not in back else url_for("missing_people_view", site_id=site_id)
