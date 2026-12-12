@@ -181,7 +181,7 @@ class ProtocolMarkTests(AppTestCase):
         self.assertIn("לידיעה: פרוטוקול 08.12.26 פורסם באתר הלל הזקן 14", html)
         self.assertNotIn("/protocol-desk", html)
 
-    def test_a_role_given_protocol_permission_approves_on_any_site(self):
+    def test_a_site_rule_cannot_give_protocol_approval_to_another_role_for_now(self):
         with A.app.app_context():
             d = A.db()
             cid = d.execute("INSERT INTO contacts(email, first_name, last_name, password_hash) VALUES ('mgr@test','mgr','',?)",
@@ -192,8 +192,9 @@ class ProtocolMarkTests(AppTestCase):
             d.commit()
         self._draft()
         c = self.login("mgr@test")
-        self.assertIn("פרוטוקול חדש ממתין לאישור", c.get("/sites/1").get_data(as_text=True))
-        self.assertEqual(c.get("/sites/1/protocol-desk").status_code, 200)
+        self.assertNotIn("פרוטוקול חדש ממתין לאישור", c.get("/sites/1").get_data(as_text=True))
+        self.assertEqual(c.get("/sites/1/protocol-desk").status_code, 403)
+        self.assertIn("פרוטוקול חדש ממתין לאישור", self.login("sup@test").get("/sites/1").get_data(as_text=True))
 
     def test_desk_opens_each_draft_on_the_one_screen(self):
         self._draft()

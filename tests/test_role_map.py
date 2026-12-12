@@ -42,18 +42,21 @@ class ProjectManagerSiteOnlyTests(AppTestCase):
             d.commit()
             self.pm = d.execute("SELECT * FROM contacts WHERE id=?", (cid,)).fetchone()
 
-    def test_approves_and_changes_on_own_site_only(self):
+    def test_views_only_for_now_on_every_site(self):
+        # for now only the supervisor edits: the developer's project manager views and reads reports
         with A.app.test_request_context():
-            self.assertTrue(A.can_approve_protocols(self.pm, 1))
-            self.assertTrue(A.is_task_manager(self.pm, 1))
-            self.assertTrue(A.is_supervisor(self.pm, 1))
+            self.assertFalse(A.can_approve_protocols(self.pm, 1))
+            self.assertFalse(A.is_task_manager(self.pm, 1))
+            self.assertFalse(A.is_supervisor(self.pm, 1))
+            self.assertIn("protocols", A.role_sections(A.PM_DEV, site_id=1))
             self.assertFalse(A.can_approve_protocols(self.pm, 2))
             self.assertFalse(A.is_task_manager(self.pm, 2))
             self.assertFalse(A.is_supervisor(self.pm, 2))
 
     def test_pages(self):
         c = self.login("pm@test")
-        self.assertEqual(c.get("/sites/1/protocol-desk").status_code, 200)
+        self.assertEqual(c.get("/sites/1").status_code, 200)
+        self.assertEqual(c.get("/sites/1/protocol-desk").status_code, 403)
         self.assertEqual(c.get("/sites/2/protocol-desk").status_code, 403)
 
 

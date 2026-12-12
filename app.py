@@ -743,7 +743,7 @@ def _find_contact_sheet(wb):
 
 ROLE_ALIASES = {"בעל דירה": "בעלי דירות", "בעלי דירה": "בעלי דירות", "בעלים": "בעלי דירות",
                 "יזמים": "יזם", "נציג": "נציגות", "קבלן ראשי": "קבלן", "קבלן מבצע": "קבלן"}
-# Fixed site roles beside the first six. The developer's project manager sees and approves like the supervisor,
+# Fixed site roles beside the first six. The developer's project manager sees like the supervisor (edits: EDIT_ROLES only),
 # on the sites where they hold the role only; the contractor's project manager and the foreman see what the
 # contractor sees.
 PM_DEV, PM_CON, FOREMAN = "מנהל פרויקט (יזם)", "מנהל פרויקט (קבלן)", "מנהל עבודה"
@@ -4863,7 +4863,7 @@ def role_map_view():
     return page("מיפוי תפקידים לתפקידים קבועים", """
 <p class="note">שמות תפקיד שנכתבו בחופשיות (אדריכל, יועץ חשמל, מנהל פרויקט…) מקבלים היום רק צפייה במשימות. כאן רואים, בכל האתרים,
 לאיזה תפקיד קבוע כל אחד יעבור ומה ישתנה לו. זו תצוגה מקדימה: לא נשמר דבר עד האישור, ורק השורות המסומנות. שם המקצוע נשמר בכרטיס האיש.</p>
-<p class="note"><b>מנהל פרויקט (יזם)</b> רואה ומאשר כמו המפקח, רק באתרים שבהם יש לו את התפקיד. <b>מנהל פרויקט (קבלן)</b> ו<b>מנהל עבודה</b> רואים כמו הקבלן. כשלא כתוב מטעם מי, יש לבחור.</p>
+<p class="note"><b>מנהל פרויקט (יזם)</b> רואה כמו המפקח, רק באתרים שבהם יש לו את התפקיד (בשלב הזה רק המפקח עורך ומאשר). <b>מנהל פרויקט (קבלן)</b> ו<b>מנהל עבודה</b> רואים כמו הקבלן. כשלא כתוב מטעם מי, יש לבחור.</p>
 {% if plan %}<form method="post"><table class="cards"><tr><th>עדכון</th><th>אתר</th><th>שם</th><th>תפקיד היום</th><th>יעבור ל</th><th>רואה היום</th><th>יראה</th></tr>
 {% for r in plan %}<tr><td data-label="עדכון"><input type="checkbox" name="pick" value="{{ r.id }}" checked aria-label="עדכון {{ r.name }}"></td>
 <td data-label="אתר">{{ r.site }}</td><td data-label="שם">{{ r.name }}{% if r.org %}<div class="note">{{ r.org }}</div>{% endif %}</td>
