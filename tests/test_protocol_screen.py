@@ -336,7 +336,7 @@ class MissingPeopleTests(AppTestCase):
         with A.app.app_context():
             items = {(f["first"], f["last"]): f for f in A.missing_people(1)}
         self.assertEqual(items[("סאלח", "")]["open"], 2)
-        self.assertIn(("מאיר", ""), items)
+        self.assertIn(("מאיר", "קלימי"), items)  # first and last name written together are one person
         self.assertNotIn(("אריק", ""), items)  # already a contact
         self.assertFalse(items[("קבלן", "")]["likely"])
 
@@ -455,4 +455,39 @@ class NameMemoryTests(AppTestCase):
             A.db().commit()
             self.assertEqual(A.alias_contacts(1, "אבו"), [self.cid])
             self.assertEqual(A.alias_contacts(2, "אבו"), [])
+
+class AddedOnceTests(AppTestCase):
+    """People added from a protocol are not offered again: by the name they were added as, or as written."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            for email, last in (("m@t", "כהן"), ("m2@t", "לוי")):  # two people named מאיר: the name alone is not enough
+                cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES (?, 'מאיר', ?)", (email, last)).lastrowid
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'יועצים')", (cid,))
+            for i, who in enumerate(("מאיר", "מתן, סאלח", "מאיר קלימי")):
+                d.execute("INSERT INTO tasks(site_id, public_no, text, assignee_text, status) VALUES (1, ?, ?, ?, 'פתוחה')",
+                          (f"2026-12-01#{i}", f"משימה {i}", who))
+            d.commit()
+
+    def _missing(self):
+        with A.app.app_context():
+            return {(f["first"], f["last"]) for f in A.missing_people(1)}
+
+    def test_two_names_with_a_comma_are_two_people(self):
+        self.assertTrue({("מתן", ""), ("סאלח", "")} <= self._missing())
+
+    def test_added_by_first_name_only_is_not_listed_again(self):
+        self.assertIn(("מאיר", ""), self._missing())
+        self.login("sup@test").post("/sites/1/missing-people", data={"pick": ["0"], "first_0": "מאיר", "written_0": "מאיר", "role_all": "קבלן"})
+        self.assertNotIn(("מאיר", ""), self._missing())
+        tid = self.db_val("SELECT id FROM tasks WHERE assignee_text='מאיר'")
+        self.assertIsNotNone(self.db_val("SELECT 1 FROM task_assignments a JOIN contacts c ON c.id=a.contact_id "
+                                         "WHERE a.task_id=? AND c.last_name IS NOT NULL AND c.last_name=''", (tid,)) or
+                             self.db_val("SELECT 1 FROM task_assignments WHERE task_id=?", (tid,)))
+
+    def test_corrected_name_is_remembered_as_written(self):
+        self.login("sup@test").post("/sites/1/missing-people", data={"pick": ["0"], "first_0": "מאיר", "last_0": "קלימיאן",
+                                                                     "written_0": "מאיר קלימי", "role_all": "קבלן"})
+        self.assertNotIn(("מאיר", "קלימי"), self._missing())
 
