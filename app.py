@@ -3048,7 +3048,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
-    "yellow_view": "protocols", "protocol_desk": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
+    "yellow_view": "protocols", "protocol_desk": "protocols", "catch_up_check": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -10262,6 +10262,130 @@ def no_date_count(rows):
 app.jinja_env.globals["no_date_count"] = no_date_count
 
 
+def _row_words(r):
+    return task_hygiene.exact_text(r.get("task") or "") if isinstance(r, dict) else ""
+
+
+def _same_day_kind(new_rows, old_rows):
+    """How a held file's rows stand to a protocol of the same date already in the system:
+    ('זהה', share) when every row is the same, ('גרסה מעודכנת', share) when most rows are, else ('פגישה נפרדת', share)."""
+    a = {_row_words(r) for r in new_rows if _row_words(r)}
+    b = {_row_words(r) for r in old_rows if _row_words(r)}
+    if not a or not b:
+        return "פגישה נפרדת", 0.0
+    share = len(a & b) / max(len(a), len(b))
+    if a == b:
+        return "זהה", 1.0
+    return ("גרסה מעודכנת" if share >= 0.6 else "פגישה נפרדת"), share
+
+
+def _preview_counts(site_id, kind, rows, meeting_id=0):
+    """What publishing these rows would do today: how many continue a task, change one, become a sub-task,
+    are new, or are unsure (yellow). Read only."""
+    fake = {"id": meeting_id, "site_id": site_id, "kind": kind, "meeting_date": None,
+            "staged_rows": json.dumps(rows, ensure_ascii=False)}
+    out, history_only = row_preview(fake)
+    c = Counter(x["tag"] for x in out)
+    return {"same": c["same"], "changed": c["changed"], "sub": c["sub"], "new": c["new"], "yellow": c["yellow"],
+            "history_only": history_only}
+
+
+def catch_up_report(site_id):
+    """Read-only check of everything not yet published on a site, oldest first: each held file (what it is
+    next to the protocols of its date, and what would be done with it) and each draft, with the tasks it
+    would continue, change or open. Nothing is written: the work runs inside a savepoint that is rolled back."""
+    d = db()
+    d.execute("SAVEPOINT catch_up_check")
+    items = []
+    try:
+        for r in d.execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id", (site_id,)).fetchall():
+            kind = norm_kind(r["kind"] or "ביצוע")
+            item = {"source": "קובץ שנעצר", "name": r["filename"], "reason": r["reason"] or "", "day": None,
+                    "what": "", "action": "", "others": [], "counts": None, "rid": r["id"]}
+            path = upload_file(r["file_path"]) if r["file_path"] else None
+            if path is None:
+                item.update(what="הקובץ לא שמור בשרת", action="להעלות אותו שוב, ולהתעלם מהפריט הישן")
+                items.append(item)
+                continue
+            try:
+                rows = extract_rows(path, image_dir=None)
+            except Exception as exc:  # a file the reader cannot open is reported, not raised
+                item.update(what="הקובץ לא נקרא", action=f"לבדוק את הקובץ ({str(exc)[:80]})")
+                items.append(item)
+                continue
+            named = date_from_filename(r["filename"])
+            inner = sorted({parse_date(x.get("meeting_date")) for x in rows if x.get("meeting_date")} - {None})
+            day = named or (inner[-1] if inner else None)
+            item["day"] = day.isoformat() if hasattr(day, "isoformat") else day
+            if not rows:
+                item.update(what="לא נמצאו שורות", action="למפות את עמודות הטבלה, או להתעלם")
+                items.append(item)
+                continue
+            if day is None:
+                item.update(what="אין תאריך", action="לבחור תאריך ואז לקלוט")
+                items.append(item)
+                continue
+            for x in rows:
+                x["meeting_date"] = _ddmmyy(item["day"])
+            group = kind_group(kind)
+            same_day = d.execute(f"SELECT * FROM meetings WHERE site_id=? AND kind IN ({','.join('?' * len(group))}) "
+                                 f"AND meeting_date IS ?", (site_id, *group, item["day"])).fetchall()
+            best = None
+            for m in same_day:
+                k, share = _same_day_kind(rows, json.loads(m["staged_rows"] or "[]"))
+                item["others"].append({"title": protocol_title(m), "status": "פורסם" if m["status"] == "published" else "טיוטה",
+                                       "kind": k, "share": round(share * 100)})
+                order = {"זהה": 0, "גרסה מעודכנת": 1, "פגישה נפרדת": 2}
+                if best is None or order[k] < order[best[0]]:
+                    best = (k, m)
+            if best is None:
+                item.update(what="אין עוד סיכום לתאריך הזה", action="לקלוט")
+            elif best[0] == "זהה":
+                item.update(what="זהה לסיכום שכבר במערכת", action="להתעלם: כבר נקלט")
+            elif best[0] == "גרסה מעודכנת":
+                item.update(what="גרסה מעודכנת של סיכום שכבר במערכת",
+                            action="להחליף את הטיוטה" if best[1]["status"] != "published" else "לקלוט: רק השינויים יעדכנו משימות")
+            else:
+                item.update(what="פגישה נפרדת באותו יום", action="לקלוט ולשמור את שני הסיכומים")
+            if best is None or best[0] != "זהה":
+                item["counts"] = _preview_counts(site_id, kind, rows)
+            items.append(item)
+        for m in d.execute("SELECT * FROM meetings WHERE site_id=? AND status!='published'", (site_id,)).fetchall():
+            out, history_only = row_preview(m)
+            c = Counter(x["tag"] for x in out)
+            items.append({"source": "טיוטה", "name": protocol_title(m), "reason": "", "day": m["meeting_date"],
+                          "what": "טיוטה שמחכה לאישור", "action": "לאשר במסך הפרוטוקול", "others": [], "mid": m["id"],
+                          "counts": {"same": c["same"], "changed": c["changed"], "sub": c["sub"], "new": c["new"],
+                                     "yellow": c["yellow"], "history_only": history_only}})
+    finally:
+        d.execute("ROLLBACK TO catch_up_check")
+        d.execute("RELEASE catch_up_check")
+    items.sort(key=lambda i: (i["day"] is None, i["day"] or "", i["source"] != "טיוטה"))
+    return items
+
+
+@app.route("/sites/<int:site_id>/catch-up-check")
+def catch_up_check(site_id):
+    """The read-only report before a bulk catch-up: what each held file and draft is, and what would happen."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not can_approve_protocols(current_contact(), site_id):
+        abort(403)
+    items = catch_up_report(site_id)
+    summary = Counter(i["what"] for i in items)
+    return page("בדיקת קליטה מרוכזת", """
+<p class="note">בדיקה בלבד: שום דבר לא נקלט, לא נמחק ולא מתפרסם. לכל קובץ שנעצר ולכל טיוטה באתר, מהתאריך הישן לחדש: מה הוא, מה מוצע לעשות בו, ומה יקרה למשימות. המספרים מחושבים מול המשימות שכבר באתר. בקליטה לפי הסדר כל פרוטוקול ימשיך את הקודם, ולכן חלק מה"חדשות" יתגלו כהמשך.</p>
+<div class="chips">{% for k, n in summary.most_common() %}<span style="border:1px solid #DADDE3;border-radius:999px;padding:4px 12px;background:#fff">{{ k }} <b>{{ n }}</b></span>{% endfor %}</div>
+{% if not items %}<p>אין באתר קבצים שנעצרו או טיוטות.</p>{% else %}
+<div style="overflow-x:auto"><table class="cards"><tr><th>תאריך</th><th>מה</th><th>קובץ</th><th>מה זה</th><th>מוצע</th><th>משימות</th><th>מול סיכומים באותו תאריך</th></tr>
+{% for i in items %}<tr><td data-label="תאריך">{{ i.day|ddmmyy if i.day else '—' }}</td><td data-label="מה">{{ i.source }}</td>
+<td data-label="קובץ">{% if i.mid %}<a href="{{ url_for('meeting_review', meeting_id=i.mid) }}">{{ i.name }}</a>{% else %}{{ i.name }}{% endif %}</td>
+<td data-label="מה זה"><b>{{ i.what }}</b></td><td data-label="מוצע">{{ i.action }}</td>
+<td data-label="משימות">{% if i.counts %}{% set c = i.counts %}{{ c.same + c.changed }} ממשיכות ({{ c.changed }} עם שינוי) · {{ c.sub }} תת-משימות · {{ c.new }} חדשות{% if c.yellow %} · <b>{{ c.yellow }} לא ברורות</b>{% endif %}{% if c.history_only %}<div class="note">ישן מהפרוטוקול האחרון: יוסיף היסטוריה בלבד</div>{% endif %}{% else %}—{% endif %}</td>
+<td data-label="מול סיכומים באותו תאריך">{% for o in i.others %}<div>{{ o.title }} ({{ o.status }}): {{ o.kind }}, {{ o.share }}% שורות זהות</div>{% else %}—{% endfor %}</td></tr>{% endfor %}</table></div>{% endif %}
+<p><a href="{{ url_for('protocol_desk', site_id=s['id']) }}">חזרה למסך הפרוטוקולים</a></p>
+""", s=s, items=items, summary=summary)
+
+
 @app.route("/sites/<int:site_id>/held/retry-dates", methods=["POST"])
 def site_held_retry_dates(site_id):
     """Reads again, through the intake queue, every file of the site held only because no date was found:
@@ -10563,6 +10687,7 @@ def protocol_desk(site_id):
 <b style="font-size:30px;color:var(--red)">{{ incoming|length }}</b>
 <span style="line-height:1.4">{{ 'פרוטוקולים מחכים לך' if incoming else 'אין פרוטוקולים שמחכים לך' }}<br><span class="note">{{ held|length }} קבצים שנעצרו · {{ drafts|length }} טיוטות</span></span>
 <a href="{{ url_for('meeting_upload', site_id=s['id']) }}" style="margin-inline-start:auto;padding:8px 12px;border:1px solid #DADDE3;border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">+ העלאה</a></div>
+{% if incoming|length > 1 %}<p style="margin:0 0 8px"><a href="{{ url_for('catch_up_check', site_id=s['id']) }}" style="display:inline-block;padding:10px 14px;border:1px solid var(--ink);border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">בדיקה לפני קליטה מרוכזת (בלי לשנות כלום)</a></p>{% endif %}
 {% if incoming %}<div id="desk-filter" style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px">
 <button type="button" data-f="" class="dchip on">הכול {{ incoming|length }}</button>
 {% if held %}<button type="button" data-f="held" class="dchip">חסר משהו {{ held|length }}</button>{% endif %}
