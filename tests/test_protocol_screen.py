@@ -491,3 +491,47 @@ class AddedOnceTests(AppTestCase):
                                                                      "written_0": "מאיר קלימי", "role_all": "קבלן"})
         self.assertNotIn(("מאיר", "קלימי"), self._missing())
 
+
+
+class SamePersonTests(AppTestCase):
+    """'גיל' written in a protocol is 'אורנן גיל' from the contacts: tied from the missing-people list, not added again."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('o@t', 'אורנן', 'גיל')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1, ?, 'יועצים')", (self.cid,))
+            for i, who in enumerate(("גיל", "גיל", "דנה")):
+                d.execute("INSERT INTO tasks(site_id, public_no, text, assignee_text, status) VALUES (1, ?, ?, ?, 'פתוחה')",
+                          (f"2026-12-02#{i}", f"משימה {i}", who))
+            d.commit()
+
+    def _missing(self):
+        with A.app.app_context():
+            return [(f["first"], f["last"]) for f in A.missing_people(1)]
+
+    def test_page_offers_existing_people(self):
+        html = self.login("sup@test").get("/sites/1/missing-people").get_data(as_text=True)
+        self.assertIn('name="same_0"', html)
+        self.assertIn("אורנן גיל", html)
+
+    def test_tie_to_existing_contact_links_tasks_and_adds_no_one(self):
+        k = self._missing().index(("גיל", ""))
+        before = self.db_val("SELECT COUNT(*) FROM contacts")
+        self.login("sup@test").post("/sites/1/missing-people", data={
+            "pick": [str(k)], f"first_{k}": "גיל", f"written_{k}": "גיל", f"same_{k}": str(self.cid), "role_all": ""})
+        self.assertEqual(before, self.db_val("SELECT COUNT(*) FROM contacts"))
+        self.assertNotIn(("גיל", ""), self._missing())
+        self.assertEqual(2, self.db_val("SELECT COUNT(*) FROM task_assignments a JOIN tasks t ON t.id=a.task_id "
+                                        "WHERE t.assignee_text='גיל' AND a.contact_id=?", (self.cid,)))
+        self.assertEqual(3, self.db_val("SELECT COUNT(*) FROM tasks WHERE site_id=1"))  # nothing deleted
+
+    def test_tie_to_a_row_added_in_the_same_submit(self):
+        rows = self._missing()
+        g, d = rows.index(("גיל", "")), rows.index(("דנה", ""))
+        self.login("sup@test").post("/sites/1/missing-people", data={
+            "pick": [str(d)], f"first_{d}": "דנה", f"written_{d}": "דנה", "role_all": "קבלן",
+            f"first_{g}": "גיל", f"written_{g}": "גיל", f"same_{g}": f"row:{d}"})
+        dana = self.db_val("SELECT id FROM contacts WHERE first_name='דנה'")
+        self.assertEqual(dana, self.db_val("SELECT contact_id FROM contact_aliases WHERE site_id=1 AND alias='גיל'"))
+        self.assertEqual([], self._missing())
