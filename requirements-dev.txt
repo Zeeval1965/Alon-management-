@@ -1,0 +1,4 @@
+# For running the tests (not needed on the server): pip install -r requirements.txt -r requirements-dev.txt
+pytest
+pytest-xdist
+reportlab  # the tests draw sample protocol PDFs with it
