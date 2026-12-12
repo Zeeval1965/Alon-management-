@@ -6130,8 +6130,6 @@ SIDE_SITE_ITEMS = [
 SITE_HUB = [
     ("מחכה להחלטה", [
         ("החלטות שנשארו", "site_inbox", "מפרוטוקולים שפורסמו לפני המסך האחד, או שלא הוכרעו בו", "inbox"),
-        ("ממתינות לסגירה ותיקונים", "site_warnings", "לא הופיעו בפרוטוקול האחרון; סגירה של כמה יחד", "closure"),
-        ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
         ("כפילויות ואיחוד", "dedupe_hub", "משימות כפולות, המשכיות, כללי איחוד וצימודי מילים, בלשוניות", "dedupe"),
     ]),
@@ -7289,10 +7287,9 @@ app.jinja_env.globals["pager"] = pager
 TOPIC_CARDS_SHOWN = 8  # topic cards on the site page before "all topics"  # open tasks shown at once on the site page
 # The cards at the top of the site page: (count key, label, hint, screen, colour)
 WAITING_CARDS = [
-    ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_warnings", "hot"),
+    ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_inbox", "hot"),
     ("late", "משימות באיחור", "עבר תאריך היעד, או \"מיידי\"", "site_view", "hot"),
     ("drafts", "פרוטוקולים ממתינים לאישור", "הגיעו ומחכים לטיפול במסך הפרוטוקולים", "protocol_desk", "warm"),
-    ("yellow", "סעיפים צהובים", "שורות שלא נקלטו בוודאות", "yellow_view", "warm"),
     ("splits", "פרוטוקולים לתיקון", "חלקים לאיחוד ותאריכים לבדיקה", "site_split_repair", "warm"),
 ]
 
@@ -10739,6 +10736,8 @@ def yellow_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     if not is_task_manager(current_contact(), site_id):
         abort(403)
+    # Old screen: yellow rows are decided on the one protocol screen, item by item.
+    return redirect(url_for("protocol_desk", site_id=site_id))
     items = _yellow_rows(site_id)
     return page("סעיפים צהובים - " + s["name"], """
 <p class="note">סעיף צהוב נשאר בקליטה עד שמתקנים אותו או משחררים את הסימון. סעיף שנשאר צהוב בזמן הפרסום נמחק, והמחיקה נרשמת.</p>
@@ -10763,7 +10762,8 @@ def meeting_row_release(meeting_id, idx):
     rows[idx]["flags"] = []
     db().execute("UPDATE meetings SET staged_rows=? WHERE id=?", (json.dumps(rows, ensure_ascii=False), meeting_id))
     db().commit()
-    return redirect(url_for("yellow_view", site_id=m["site_id"]))
+    return redirect(request.form.get("next") if (request.form.get("next") or "").startswith("/meetings/")
+                    else url_for("protocol_desk", site_id=m["site_id"]))
 
 
 @app.route("/meetings/<int:meeting_id>/rows/<int:idx>/delete", methods=["POST"])
@@ -10777,7 +10777,8 @@ def meeting_row_delete(meeting_id, idx):
     log_dropped_row(m["site_id"], meeting_id, row, "; ".join(row.get("flags") or []) or "נמחק ידנית", "נמחק ידנית")
     db().execute("UPDATE meetings SET staged_rows=? WHERE id=?", (json.dumps(rows, ensure_ascii=False), meeting_id))
     db().commit()
-    return redirect(url_for("yellow_view", site_id=m["site_id"]))
+    return redirect(request.form.get("next") if (request.form.get("next") or "").startswith("/meetings/")
+                    else url_for("protocol_desk", site_id=m["site_id"]))
 
 
 # Render (gunicorn) imports this module and never runs the __main__ block,

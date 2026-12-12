@@ -51,7 +51,7 @@ class SupervisorMenuTests(AppTestCase):
         hub = c.get("/sites/1/manage")
         self.assertEqual(hub.status_code, 200)
         html = hub.get_data(as_text=True)
-        for label in ("קליטת פרוטוקולים", "כפילויות ואיחוד", "ממתינות לסגירה ותיקונים", "לוח התקדמות לפי נושא"):
+        for label in ("קליטת פרוטוקולים", "כפילויות ואיחוד", "החלטות שנשארו", "לוח התקדמות לפי נושא"):
             self.assertIn(label, html)
         self.assertNotIn("ניהול כללי", html)  # the app-admin page is admin only
         self.assertEqual(c.get("/admin").status_code, 403)

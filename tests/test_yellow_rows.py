@@ -63,9 +63,9 @@ class YellowRowTests(AppTestCase):
     def test_tracking_page_lists_and_releases_and_deletes(self):
         mid = self._draft([dict(YELLOW), dict(YELLOW, number="10", task="לבדוק תאורה בחניון")])
         c = self.login("admin@test")
-        page = c.get("/sites/1/yellow")
-        self.assertEqual(page.status_code, 200)
-        self.assertIn("לבדוק מערכת מיזוג באולם", page.get_data(as_text=True))
+        page = c.get("/sites/1/yellow")  # old screen: yellow rows are decided on the one protocol screen
+        self.assertEqual(page.status_code, 302)
+        self.assertIn("/sites/1/protocol-desk", page.headers["Location"])
         c.post(f"/meetings/{mid}/rows/0/release")
         self.assertEqual(self._staged(mid)[0]["flags"], [])
         c.post(f"/meetings/{mid}/rows/1/delete")

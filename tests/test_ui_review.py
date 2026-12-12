@@ -75,7 +75,7 @@ class HiddenWhenNotAllowedTests(AppTestCase):
         c = self.login("sup@test")
         html = c.get("/sites/1/manage").get_data(as_text=True)
         links, forms = self._links_and_forms(html)
-        self.assertIn("/sites/1/warnings", links)
+        self.assertIn("/sites/1/inbox", links)  # closures are decided with what's left; the old warnings page is off the menu
         self.assertIn("/sites/1/schedule", forms)
         self.assertIn('/tasks/1/closure/approve', c.get("/sites/1/warnings").get_data(as_text=True))
 
