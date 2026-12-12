@@ -9860,6 +9860,58 @@ def _review_state(m):
     return state if isinstance(state, dict) else {}
 
 
+def _apply_row_decision(site_id, r, value):
+    """One decision taken on a row's card: 'task:<id>' (the same task, as written now), 'keepold:<id>' (the same
+    task, keeping its current wording, target and responsible), 'sub:<id>', 'new', 'notask' or 'release' (a yellow
+    row kept as it is). The row remembers it was decided, so the card opens with the choice."""
+    kind, _, num = (value or "").partition(":")
+    if not kind:
+        return
+    if kind == "notask":
+        r["skip"] = True
+    elif kind == "release":
+        r["flags"] = []
+    elif kind == "new":
+        r["link"] = {"mode": "new"}
+    elif kind in ("task", "sub", "keepold") and num.isdigit():
+        t = db().execute("SELECT * FROM tasks WHERE id=? AND site_id=?", (int(num), site_id)).fetchone()
+        if t is None:
+            return
+        r["link"] = {"mode": "sub" if kind == "sub" else "task", "id": t["id"]}
+        if kind == "keepold":
+            r["task"], r["target"] = t["text"] or r.get("task"), t["target_text"] or ""
+            if (t["assignee_text"] or "").strip():
+                r["assignee"] = t["assignee_text"]
+    else:
+        return
+    r["decided"] = value
+
+
+def word_diff(old, new):
+    """The two texts as HTML, words that were removed marked <del> in the old one and added ones <ins> in the new."""
+    import difflib
+    a, b = (old or "").split(), (new or "").split()
+    left, right = [], []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        old_part, new_part = " ".join(a[i1:i2]), " ".join(b[j1:j2])
+        if op == "equal":
+            left.append(str(escape(old_part)))
+            right.append(str(escape(new_part)))
+        else:
+            if old_part:
+                left.append(f"<del>{escape(old_part)}</del>")
+            if new_part:
+                right.append(f"<ins>{escape(new_part)}</ins>")
+    return Markup(" ".join(left)), Markup(" ".join(right))
+
+
+def task_history(task_id):
+    """The protocols a task appeared in, oldest first: [(dd.mm.yy, target written then)]."""
+    return [(_ddmmyy_dot(r["meeting_date"]), r["target"] or "") for r in db().execute(
+        "SELECT m.meeting_date, o.target FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+        "WHERE o.task_id=? AND m.status='published' ORDER BY m.meeting_date, o.id", (task_id,)).fetchall()]
+
+
 def _parse_link(value):
     """A row's 'שיוך' choice: '' (the suggestion), 'new', 'task:<id>' or 'sub:<id>'."""
     value = (value or "").strip()
@@ -9910,6 +9962,15 @@ def meeting_review(meeting_id):
                     r["contact_id"] = cid
                 else:
                     r.pop("contact_id", None)
+            if request.form.get(f"nobody_{i}"):
+                r["no_contact_ok"] = True
+            elif f"contact_{i}" in request.form:
+                r.pop("no_contact_ok", None)
+            if request.form.get(f"decide_{i}"):
+                r["card"] = request.form.get(f"card_{i}") or r.get("card")
+                ct = request.form.get(f"cardtask_{i}") or ""
+                r["card_task"] = int(ct) if ct.isdigit() else r.get("card_task")
+            _apply_row_decision(m["site_id"], r, request.form.get(f"decide_{i}"))
             after = (r.get("number"), r.get("topic"), r.get("task"), r.get("assignee"), r.get("target"))
             # A yellow row is cleared when someone corrects it or releases it on purpose.
             if r.get("flags") and (before != after or request.form.get(f"release_{i}")):
@@ -9988,91 +10049,221 @@ def meeting_review(meeting_id):
         "close": sum(1 for t, sug in gone if gone_saved.get(str(t["id"]), sug) == "done"),
         "gone": len(gone),
     }
-    return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, rows=rows, m=m, day_txt=_ddmmyy_slash(m["meeting_date"]),
+    cards = _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved) if draft else []
+    carded = {c["i"] for c in cards if c["i"] is not None}
+    summary["plain"] = sum(1 for i in live if i not in carded)
+    return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, cards=cards, carded=carded, rows=rows, m=m, day_txt=_ddmmyy_slash(m["meeting_date"]),
                 same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
                 tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"},
                 extra=extra, people=people, names=names, gone=gone, gone_saved=gone_saved, gone_actions=GONE_ACTIONS,
                 summary=summary, draft=draft, can_approve=can_approve_protocols(current_contact(), m["site_id"]))
 
 
+def _person_line(t):
+    bits = [t["status"] or ""]
+    if (t["assignee_text"] or "").strip():
+        bits.append("אחראי: " + t["assignee_text"].strip())
+    if (t["target_text"] or "").strip():
+        late = t["target_date"] and t["target_date"] < dt.date.today().isoformat() and t["status"] not in CLOSED_STATUSES
+        bits.append("יעד " + t["target_text"].strip() + (" (באיחור)" if late else ""))
+    return " · ".join(b for b in bits if b)
+
+
+def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
+    """The items of a draft that need a person, one card each, in the protocol's order, then the tasks that
+    dropped out of it. Everything else (unchanged rows, clearly new rows with a responsible) is approved as is."""
+    cards = []
+    for i, r in enumerate(rows):
+        pv = preview[i] if preview else None
+        if r.get("skip") and not r.get("decided"):
+            continue
+        x = extra[i]
+        base = {"i": i, "row": r, "pv": pv, "x": x, "other": None, "share": None, "choices": [], "picked": r.get("decided") or ""}
+        if r.get("skip"):
+            base["picked"] = "notask"
+        card = r.get("card") if r.get("decided") else None  # a decided row keeps the card it was decided on
+        kept = None
+        if card and r.get("card_task"):
+            kept = db().execute("SELECT * FROM tasks WHERE id=? AND site_id=?", (r["card_task"], m["site_id"])).fetchone()
+        if card == "yellow" or (not card and pv and pv["tag"] == "yellow"):
+            base.update(kind="yellow", title="סעיף צהוב", question="המערכת לא קראה את השורה בוודאות ("
+                        + ", ".join(r.get("flags") or []) + "). תקנו אותה ברשימה המלאה, או החליטו:",
+                        choices=[("release", "השורה נכונה, לפרסם אותה", "", True), ("notask", "לא משימה, לא לפרסם", "", False)])
+        elif card == "changed" or (not card and pv and pv["tag"] == "changed"):
+            t = kept or pv["task"]
+            if t is None:
+                continue
+            base.update(kind="changed", title="השתנה", other=t,
+                        question=f"הסעיף ממשיך את משימה {task_label(t)}, אבל משהו בו השתנה. מה נכון?",
+                        choices=[(f"task:{t['id']}", "אותה משימה: לעדכן למה שכתוב עכשיו", "", True),
+                                 (f"keepold:{t['id']}", "אותה משימה: להשאיר כמו שהייתה", "", False),
+                                 ("new", "משימה חדשה", "", False), ("notask", "לא משימה", "", False)])
+        elif card == "doubt" or (not card and x["doubt"]):
+            t = kept or (pv["parent"] if pv["tag"] == "sub" and pv["parent"] is not None else (x["options"][0]["task"] if x["options"] else None))
+            share = next((o["share"] for o in x["options"] if t is not None and o["task"]["id"] == t["id"]), None)
+            choices = []
+            if t is not None:
+                choices += [(f"task:{t['id']}", f"אותה משימה: {task_label(t)} ממשיכה", "", False),
+                            (f"sub:{t['id']}", f"חלק מ-{task_label(t)} (תת-משימה)", "", pv["tag"] == "sub")]
+            choices += [("new", "משימה חדשה", "", pv["tag"] == "new"), ("notask", "לא משימה (כותרת, הערה)", "", False)]
+            for o in x["options"]:
+                if t is None or o["task"]["id"] != t["id"]:
+                    choices.insert(-2, (f"task:{o['task']['id']}", f"משימה דומה אחרת: {task_label(o['task'])}"
+                                        + (f" ({o['share']}%)" if o["share"] else ""), (o["task"]["text"] or "")[:90], False))
+            base.update(kind="doubt", title="צריך הכרעה", other=t, share=share, choices=choices,
+                        question="האם זו אותה משימה, חלק ממנה, או משימה חדשה?" if t is not None else "זו משימה חדשה?")
+        elif card == "who" or not x["cid"] and not (pv and pv["task"] is not None and pv["task"]["id"] in confirmed) \
+                and not r.get("no_contact_ok") and not r.get("skip"):
+            base.update(kind="who", title="בלי אחראי", other=pv["task"] if pv else None,
+                        question="מי אחראי לסעיף? השם שבפרוטוקול לא נמצא בוודאות באנשי הקשר של האתר.")
+        else:
+            continue
+        if base["other"] is not None:
+            base["old_html"], base["new_html"] = word_diff(base["other"]["text"], r.get("task"))
+            base["history"] = task_history(base["other"]["id"])
+            base["other_line"] = _person_line(base["other"])
+        else:
+            base["new_html"] = escape(r.get("task") or "")
+        cards.append(base)
+    for t, sug in gone:
+        cards.append({"i": None, "kind": "gone", "title": "לא הופיעה בפרוטוקול", "task": t, "sug": sug,
+                      "picked": gone_saved.get(str(t["id"]), ""), "history": task_history(t["id"]), "other_line": _person_line(t),
+                      "question": "המשימה הייתה פתוחה ולא הופיעה בפרוטוקול הזה. מה מצבה?"})
+    return cards
+
+
 PROTOCOL_SCREEN_TPL = """
-<style>.pc{display:flex;gap:16px;align-items:flex-start}.pc-rows{flex:1 1 62%;min-width:0;overflow-x:auto}
-.pc-rows td input:not([type=checkbox]),.pc-rows td textarea,.pc-rows td select{width:100%;min-width:0;box-sizing:border-box}.pc-rows td.n{min-width:52px;width:52px}.pc-rows td.tp{min-width:110px}.pc-rows td.who{min-width:150px}.pc-rows td.t{width:36%}.pc-rows td.d{min-width:96px}.pc-pdf{flex:0 0 35%;position:sticky;top:8px}
-.pc-pdf iframe{width:100%;height:80vh;border:1px solid var(--gray-line);border-radius:6px}.pc-head{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:6px 0 12px}
-.pc-head label{display:flex;flex-direction:column;font-weight:600;gap:4px}.pc-head input[name=title]{min-width:320px}
-.pctag{display:inline-block;padding:2px 10px;border-radius:12px;font-size:14px;font-weight:700;white-space:nowrap}
-.pc-new{background:#DFF5E3;color:#1D6B33}.pc-same{background:#F0F0F0;color:#555}.pc-changed{background:#FDE7D2;color:#8A3F00}
-.pc-sub{background:#E3F0FF;color:#1B4F8C}.pc-yellow{background:#FFF59D;color:#5C4A00}.pc-skip{background:#fff;color:#999;border:1px dashed #ccc}
-.pc-doubt{background:#C62828;color:#fff}
-.pcdiff{margin-top:4px}.pcdiff button{padding:2px 8px;font-size:13px}.pc-rows td.tagc{min-width:190px}
-.pcstep{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 14px}
-.pcstep>h2{margin:0 0 8px;font-size:19px}.pcstep>h2 small{font-weight:400;color:var(--gray);font-size:14px}
-.pcsum{display:flex;flex-wrap:wrap;gap:8px 18px;margin:4px 0 10px}.pcsum b{font-size:18px}
-.gone-row{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:6px 0;border-top:1px solid #EEF0F3}.gone-row .gtx{flex:1;min-width:220px}
-.gone-row label{white-space:nowrap}
-@media (max-width:900px){.pc{display:block}.pc-pdf iframe{display:none}}</style>
+<style>
+.pw{max-width:780px}.pbox{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:0 0 12px}
+.pbox h2{margin:0 0 8px;font-size:19px}.psum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:15px}
+.psum div{background:#F3F4F6;border-radius:10px;padding:8px 10px}.psum b{font-size:22px;display:block}.psum .hot{background:#FDECEA}
+.pprog{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--gray);margin-top:8px}.pprog span.bar{flex:1;height:8px;background:#E3E6EB;border-radius:4px;overflow:hidden}.pprog span.bar i{display:block;height:100%;width:0;background:#2E7D32;transition:width .3s}
+.dcard{background:#fff;border:2px solid #C62828;border-radius:14px;overflow:hidden;margin:0 0 12px}.dcard[hidden]{display:none}
+.dcard.k-changed{border-color:#E08A3C}.dcard.k-who{border-color:#7B5CB5}.dcard.k-gone{border-color:#1B4F8C}.dcard.k-yellow{border-color:#C9A800}
+.dhead{display:flex;gap:8px;align-items:center;padding:10px 14px;background:#FDECEA;flex-wrap:wrap}.k-changed .dhead{background:#FFF1E3}.k-who .dhead{background:#F1EBFA}.k-gone .dhead{background:#E7F0FB}.k-yellow .dhead{background:#FFF9C4}
+.dhead .dn{font-size:13px;font-weight:700;color:var(--gray)}.dhead .dt{margin-inline-start:auto;border-radius:12px;padding:2px 10px;font-size:13px;font-weight:700;background:#fff}
+.dbody{padding:12px 14px;display:flex;flex-direction:column;gap:12px}.dq{margin:0;font-size:15px;color:#3A404C}
+.dtext{background:#F7F8FA;border-radius:10px;padding:10px 12px}.dtext small{display:block;font-weight:700;color:var(--gray);font-size:13px;margin-bottom:4px}
+.dtext p{margin:0;font-size:17px;line-height:1.6;white-space:pre-wrap}.dtext .dmeta{margin-top:6px;font-size:14px;color:var(--gray)}
+.dtext del{background:#FDE2E1;color:#8E1B1B}.dtext ins{background:#DFF5E3;color:#1D6B33;text-decoration:none}
+.dhist{font-size:14px}.dhist summary{cursor:pointer;color:#1B4F8C}.dhist ol{margin:6px 0 0;padding-inline-start:20px;line-height:1.7}
+.dchoices{display:flex;flex-direction:column;gap:6px}.dchoices label{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--gray-line);border-radius:10px;padding:11px 12px;min-height:44px;box-sizing:border-box;cursor:pointer;font-size:16px}
+.dchoices label.sug{border-color:#2E7D32}.dchoices label.sug::after{content:"מוצע";margin-inline-start:auto;font-size:12px;color:#2E7D32;font-weight:700}
+.dchoices input{width:22px;height:22px;margin:0;flex:none}.dchoices label:has(input:checked){background:#E8F5E9;border-color:#2E7D32;font-weight:700}
+.dchoices small{display:block;font-weight:400;color:var(--gray);font-size:13px}
+.dwho{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:700}.dwho select{min-height:44px;font-size:16px}
+.dnav{display:flex;gap:8px;padding:10px 14px;border-top:1px solid #EEF0F3}.dnav button{flex:1;min-height:46px}
+.pdone{text-align:center}.pdone button.primary{width:100%;min-height:52px;font-size:18px}.pdone button:disabled{opacity:.45;cursor:not-allowed}
+.pall td input:not([type=checkbox]),.pall td textarea,.pall td select{width:100%;box-sizing:border-box}.pall td.t{min-width:240px}
+</style>
+<div class="pw">
 {% if not draft %}<p class="flash">הפרוטוקול כבר פורסם{% if m['approved_by'] %} (אושר על ידי {{ m['approved_by'] }}){% endif %}. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
 {% for o in same_day %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">יש כבר פרוטוקול לאותו תאריך: <a href="{{ url_for('meeting_review', meeting_id=o['id']) if o['status'] != 'published' else url_for('meeting_view', meeting_id=o['id']) }}">{{ protocol_title(o) }}</a> ({{ 'פורסם' if o['status'] == 'published' else 'טיוטה' }}). אם זה אותו פרוטוקול, מחקו את הטיוטה הזו.</p>{% endfor %}
-<p><a href="{{ url_for('protocol_desk', site_id=m['site_id']) }}">חזרה למסך הפרוטוקולים</a></p>
+<p><a href="{{ url_for('protocol_desk', site_id=m['site_id']) }}">חזרה למסך הפרוטוקולים</a>{% if has_pdf %} · <a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">הקובץ המקורי (PDF)</a>{% else %} · <span class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה)</span>{% endif %}</p>
 <form method="post" id="pcform">
-<section class="pcstep"><h2>1. פרטי הפרוטוקול</h2>
-<div class="pc-head"><label>תאריך הפרוטוקול<input name="meeting_date" value="{{ day_txt }}" placeholder="dd/mm/yy" style="width:110px"></label>
-<label>שורת נושא<input name="title" value="{{ protocol_title(m) }}"></label>
-<span class="note">סוג: {{ m['kind'] }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></span></div>
-{% if history_only %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">פרוטוקול ישן: יש פרוטוקול מאוחר יותר שכבר פורסם, ולכן האישור יוסיף רק היסטוריה ולא ישנה יעד, אחראי או סטטוס של משימות קיימות.</p>{% endif %}
-</section>
-<section class="pcstep"><h2>2. שורות ומשימות <small>לכל שורה: מה יקרה בפרסום, לאיזו משימה היא שייכת ומי אחראי</small></h2>
-{% if draft and summary.doubt %}<p class="flash" style="background:#FDECEA;color:#8E1B1B">{{ summary.doubt }} שורות מסומנות "צריך הכרעה": המערכת מצאה משימות דומות ולא בטוחה. בחרו בעמודה "בפרסום" אם זו משימה חדשה או המשך של משימה קיימת. אם לא תבחרו, תתקבל ההצעה.</p>{% endif %}
-<div class="pc"><div class="pc-rows">
-<table class="cards"><tr><th>בפרסום</th><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא משימה</th><th>צהוב</th></tr>
-{% for r in rows %}{% set i = loop.index0 %}{% set pv = preview[i] if preview else None %}{% set x = extra[i] %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
-<td data-label="בפרסום" class="tagc">{% if pv %}<span class="pctag pc-{{ pv.tag }}">{{ tag_names[pv.tag] }}</span>{% if x.doubt %} <span class="pctag pc-doubt">צריך הכרעה</span>{% endif %}
-{% if pv.tag in ('same', 'changed') %}<div class="note">משימה {{ (pv.task)|pubno }}</div>{% endif %}
-{% if pv.tag == 'sub' and pv.parent %}<div class="note">תת-משימה של: {{ (pv.parent['text'] or '')[:60] }}</div>{% endif %}
-{% for f, (old, new) in pv.diff.items() %}<div class="pcdiff"><span class="note">{{ field_names[f] }} היה: {{ old }}</span> <button type="button" class="secondary" data-keep="{{ old }}" data-for="{{ f }}_{{ i }}">השאר הקודם</button></div>{% endfor %}
-{% if pv.tag != 'yellow' and pv.tag != 'skip' %}<select name="link_{{ i }}" aria-label="שיוך השורה" style="margin-top:4px">
-<option value="">לפי ההצעה</option>
-<option value="new" {% if x.link.mode == 'new' %}selected{% endif %}>משימה חדשה</option>
-{% for o in x.options %}<option value="task:{{ o.task['id'] }}" {% if x.link.mode == 'task' and x.link.id == o.task['id'] %}selected{% endif %}>המשך של {{ (o.task)|pubno }}{% if o.share %} ({{ o.share }}%){% endif %}: {{ (o.task['text'] or '')[:50] }}</option>
-<option value="sub:{{ o.task['id'] }}" {% if x.link.mode == 'sub' and x.link.id == o.task['id'] %}selected{% endif %}>תת-משימה של {{ (o.task)|pubno }}</option>{% endfor %}
-</select>{% endif %}{% endif %}</td>
-<td data-label="#" class="n"><input name="number_{{i}}" value="{{ r['number'] }}"></td>
-<td data-label="נושא" class="tp"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
-<td data-label="משימה" class="t"><textarea name="task_{{i}}" rows="3">{{ r['task'] }}</textarea></td>
-<td data-label="לטיפול" class="who"><input name="assignee_{{i}}" value="{{ r['assignee'] }}">
-{% if draft %}<select name="contact_{{ i }}" aria-label="אחראי מאנשי הקשר" data-search style="margin-top:4px"><option value="">{{ 'בלי אחראי מאושר' }}</option>{% for c in people %}<option value="{{ c['id'] }}" {% if c['id'] == x.cid %}selected{% endif %}>{{ c|person }}</option>{% endfor %}</select>{% endif %}</td>
-<td data-label="יעד" class="d"><input name="target_{{i}}" value="{{ r['target'] }}"></td>
-<td data-label="לא משימה"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
-<td data-label="צהוב">{% if r.get('flags') %}<div>{{ r['flags']|join(', ') }}</div><label><input type="checkbox" name="release_{{i}}"> שחרר צהוב</label>{% endif %}</td></tr>{% endfor %}</table>
+<section class="pbox"><h2>{{ protocol_title(m) }}</h2>
+<div style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:end">
+<label style="display:flex;flex-direction:column;font-weight:600;gap:4px">תאריך<input name="meeting_date" value="{{ day_txt }}" placeholder="dd/mm/yy" style="width:110px"></label>
+<label style="display:flex;flex-direction:column;font-weight:600;gap:4px;flex:1;min-width:220px">שורת נושא<input name="title" value="{{ protocol_title(m) }}"></label>
+<span class="note">סוג: {{ m['kind'] }}</span></div>
+{% if history_only %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">פרוטוקול ישן: יש פרוטוקול מאוחר יותר שכבר פורסם, ולכן האישור יוסיף רק היסטוריה ולא ישנה משימות קיימות.</p>{% endif %}
+{% if draft %}<div class="psum" style="margin-top:12px">
+<div><b>{{ summary.plain }}</b>ברורים, יאושרו כמו שהם</div>
+<div class="hot"><b>{{ cards|length }}</b>צריכים את ההכרעה שלך</div>
 </div>
-<div class="pc-pdf">{% if has_pdf %}<p><a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">פתיחת הקובץ המקורי בחלון נפרד</a></p>
-<iframe src="{{ url_for('meeting_original', meeting_id=m['id']) }}" title="הקובץ המקורי"></iframe>
-{% else %}<p class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה). השורות זמינות לעריכה.</p>{% endif %}</div></div>
+{% if cards %}<div class="pprog"><span class="bar"><i id="pbar"></i></span><span id="pcount">0 מתוך {{ cards|length }} הוכרעו</span></div>{% endif %}{% endif %}
 </section>
 {% if draft %}
-<section class="pcstep"><h2>3. משימות שלא הופיעו בפרוטוקול <small>פתוחות מפרוטוקול ביצוע קודם, ולא מופיעות בזה</small></h2>
-{% if gone %}<input type="hidden" name="gone_shown" value="1">
-<p class="note">ההצעה היא "בוצע", חוץ ממשימות "מעקב" ו"שוטף" שנשארות פתוחות. מה שתבחרו יבוצע באישור, ולא יחכה אחר כך בתיבת ההחלטות.</p>
-{% for t, sug in gone %}{% set cur = gone_saved.get(t['id']|string, sug) %}<div class="gone-row"><div class="gtx"><span class="note">{{ (t)|pubno }}</span> {% if t['topic'] %}<b>{{ t['topic'] }}:</b> {% endif %}{{ t['text'] }} <span class="note">· {{ t['status'] }}{% if t['assignee_text'] %} · {{ t['assignee_text'] }}{% endif %}</span></div>
-{% for a, lbl in gone_actions.items() %}<label><input type="radio" name="gone_{{ t['id'] }}" value="{{ a }}" {% if cur == a %}checked{% endif %}> {{ lbl }}</label>{% endfor %}</div>{% endfor %}
-{% elif history_only %}<p class="note">פרוטוקול ישן: האישור לא סוגר משימות.</p>
-{% else %}<p class="note">אין משימות כאלה.</p>{% endif %}
+{% for c in cards %}{% set n = loop.index %}
+<section class="dcard k-{{ c.kind }}" data-card {% if not loop.first %}hidden{% endif %}>
+<div class="dhead"><span class="dn">{{ n }} מתוך {{ cards|length }}</span>
+<b>{% if c.i is not none %}סעיף {{ c.row['number'] }}{% if c.row['topic'] %} · {{ c.row['topic'] }}{% endif %}{% else %}{{ c.task|pubno }}{% if c.task['topic'] %} · {{ c.task['topic'] }}{% endif %}{% endif %}</b>
+<span class="dt">{{ c.title }}</span></div>
+<div class="dbody">
+<p class="dq">{{ c.question }}</p>
+{% if c.kind == 'gone' %}
+<div class="dtext"><small>המשימה הפתוחה</small><p>{{ c.task['text'] }}</p><div class="dmeta">{{ c.other_line }}</div></div>
+{% else %}
+<div class="dtext"><small>בפרוטוקול הזה</small><p>{{ c.new_html }}</p>
+<div class="dmeta">לטיפול: {{ c.row['assignee'] or '—' }} · יעד: {{ c.row['target'] or '—' }}</div></div>
+{% if c.other is not none %}<div class="dtext"><small>{{ 'המשימה הקיימת' if c.kind != 'doubt' else 'המשימה הדומה ביותר' }} · {{ c.other|pubno }}{% if c.share %} · דמיון {{ c.share }}%{% endif %}</small><p>{{ c.old_html }}</p><div class="dmeta">{{ c.other_line }}</div></div>{% endif %}
+{% endif %}
+{% if c.history %}<details class="dhist"><summary>היסטוריה: הופיעה ב-{{ c.history|length }} פרוטוקולים</summary><ol>{% for d, tg in c.history %}<li>{{ d }}{% if tg %} · יעד: {{ tg }}{% endif %}</li>{% endfor %}</ol></details>{% endif %}
+{% if c.kind == 'gone' %}<div class="dchoices">{% for a, lbl in gone_actions.items() %}<label class="{{ 'sug' if a == c.sug }}"><input type="radio" name="gone_{{ c.task['id'] }}" value="{{ a }}" {% if c.picked == a %}checked{% endif %}> {{ lbl }}</label>{% endfor %}</div>
+{% elif c.choices %}<input type="hidden" name="card_{{ c.i }}" value="{{ c.kind }}"><input type="hidden" name="cardtask_{{ c.i }}" value="{{ c.other['id'] if c.other is not none else '' }}"><div class="dchoices">{% for v, lbl, sub, sug in c.choices %}<label class="{{ 'sug' if sug }}"><input type="radio" name="decide_{{ c.i }}" value="{{ v }}" {% if c.picked == v %}checked{% endif %}><span>{{ lbl }}{% if sub %}<small>{{ sub }}</small>{% endif %}</span></label>{% endfor %}</div>{% endif %}
+{% if c.i is not none %}<div class="dwho">אחראי מאושר
+<select name="contact_{{ c.i }}" data-search><option value="">בחר מאנשי הקשר…</option>{% for p in people %}<option value="{{ p['id'] }}" {% if p['id'] == c.x.cid %}selected{% endif %}>{{ p|person }}</option>{% endfor %}</select>
+{% if c.kind == 'who' %}<label style="font-weight:400"><input type="checkbox" name="nobody_{{ c.i }}" {% if c.row.get('no_contact_ok') %}checked{% endif %}> אין צורך באחראי לסעיף הזה</label>{% endif %}</div>{% endif %}
+</div>
+<div class="dnav"><button type="button" class="secondary" data-prev {% if loop.first %}disabled{% endif %}>→ הקודם</button><button type="button" data-next>{{ 'הבא ←' if not loop.last else 'לסיום ←' }}</button></div>
+</section>{% endfor %}
+<section class="pbox pdone" id="pdone" {% if cards %}hidden{% endif %}>
+<h2>{{ 'הכול הוכרע' if cards else 'אין סעיפים שצריכים הכרעה' }}</h2>
+<p class="note">באישור: {{ summary.new }} משימות חדשות, {{ summary.cont }} ממשיכות משימה קיימת, {{ summary.sub }} תתי-משימות{% if summary.gone %}, ו-{{ summary.gone }} משימות שלא הופיעו מקבלות את ההכרעה שלך{% endif %}.</p>
+{% if can_approve %}<p><button name="action" value="publish" class="primary" id="papprove" {% if cards %}disabled{% endif %} onclick="return confirm('לאשר את הפרוטוקול ואת כל המשימות שלו?')">אשר פרוטוקול ומשימות</button></p>
+<p id="pmissing" class="note" {% if not cards %}hidden{% endif %}></p>{% endif %}
+{% if cards %}<p><button type="button" class="secondary" data-back>חזרה לכרטיסים</button></p>{% endif %}
 </section>
-<section class="pcstep"><h2>4. אישור</h2>
-<div class="pcsum"><span><b>{{ summary.new }}</b> משימות חדשות</span><span><b>{{ summary.cont }}</b> ממשיכות משימה קיימת</span><span><b>{{ summary.sub }}</b> תתי-משימות</span>
-{% if summary.yellow %}<span><b>{{ summary.yellow }}</b> צהובות (יימחקו אם לא יתוקנו)</span>{% endif %}
-<span><b>{{ summary.close }}</b> ייסגרו כבוצע</span><span><b>{{ summary.nobody }}</b> בלי אחראי מאושר</span></div>
-{% if summary.nobody or summary.later %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">אחרי האישור יישארו לטיפול ב"החלטות שנשארו": {% if summary.nobody %}{{ summary.nobody }} משימות בלי אחראי{% endif %}{% if summary.nobody and summary.later %} ו-{% endif %}{% if summary.later %}{{ summary.later }} משימות שסומנו "להחליט אחר כך"{% endif %}. כדי שלא יישאר כלום, בחרו להן אחראי או הכרעה כאן.</p>{% endif %}
-<p class="note">הסיכום מתעדכן אחרי "שמירה". "אשר פרוטוקול ומשימות" שומר את כל מה שבמסך, מפרסם, ומבצע את כל ההכרעות בפעם אחת.</p>
-{% if can_approve %}<p><button name="action" value="save" class="secondary">שמירה</button> <button name="action" value="publish" class="primary" onclick="return confirm('לאשר את הפרוטוקול ואת כל המשימות שלו?')">אשר פרוטוקול ומשימות</button></p>{% endif %}
-</section>{% endif %}</form>
+{% endif %}
+<details class="pbox"><summary><b>כל הסעיפים ({{ rows|length }})</b> <span class="note">לתיקון נוסח, נושא, יעד או "לא משימה"</span></summary>
+<div style="overflow-x:auto"><table class="cards pall"><tr><th>#</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לא משימה</th>{% if draft %}<th>בפרסום</th>{% endif %}</tr>
+{% for r in rows %}{% set i = loop.index0 %}{% set pv = preview[i] if preview else None %}<tr style="{{ 'background:#FFF59D' if r.get('flags') else '' }}">
+<td data-label="#"><input name="number_{{i}}" value="{{ r['number'] }}" style="width:52px"></td>
+<td data-label="נושא"><input name="topic_{{i}}" value="{{ r['topic'] }}"></td>
+<td data-label="משימה" class="t"><textarea name="task_{{i}}" rows="3">{{ r['task'] }}</textarea></td>
+<td data-label="לטיפול"><input name="assignee_{{i}}" value="{{ r['assignee'] }}">{% if draft and i not in carded %}<select name="contact_{{ i }}" data-search style="margin-top:4px"><option value="">בלי אחראי מאושר</option>{% for p in people %}<option value="{{ p['id'] }}" {% if p['id'] == extra[i].cid %}selected{% endif %}>{{ p|person }}</option>{% endfor %}</select>{% endif %}</td>
+<td data-label="יעד"><input name="target_{{i}}" value="{{ r['target'] }}"></td>
+<td data-label="לא משימה"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
+{% if draft %}<td data-label="בפרסום">{% if pv %}{{ tag_names[pv.tag] }}{% if pv.task is not none %} · {{ pv.task|pubno }}{% endif %}{% endif %}</td>{% endif %}</tr>{% endfor %}</table></div>
+{% if draft and can_approve %}<p><button name="action" value="save" class="secondary">שמירת התיקונים</button></p>{% endif %}
+</details>
+{% if draft and can_approve %}<p><button name="action" value="save" class="secondary">שמירה והמשך אחר כך</button></p>{% endif %}
+</form>
 {% if draft and can_approve %}<form method="post" action="{{ url_for('site_drafts_delete', site_id=m['site_id']) }}" onsubmit="return confirm('למחוק את הטיוטה הזו? הפעולה אינה הפיכה.')">
 <input type="hidden" name="ids" value="{{ m['id'] }}"><button style="background:#fff;color:#C62828;border:1px solid #C62828">מחק טיוטה</button></form>{% endif %}
-<script>document.addEventListener('click', function(e){
-  var b = e.target.closest('[data-keep]'); if (!b) return;
-  var f = document.querySelector('[name="' + b.dataset.for + '"]'); if (!f) return;
-  f.value = b.dataset.keep; f.style.outline = '2px solid #1D6B33'; b.disabled = true; b.textContent = 'הוחזר';
-});</script>
+</div>
+<script>
+(function(){
+  var cards = Array.prototype.slice.call(document.querySelectorAll('[data-card]'));
+  var done = document.getElementById('pdone'); if (!done) return;
+  var cur = 0;
+  function decided(c){
+    if (c.querySelector('input[type=radio]:checked')) return true;
+    if (c.querySelector('input[type=radio]')) return false;
+    var sel = c.querySelector('select[name^=contact_]'), nb = c.querySelector('input[name^=nobody_]');
+    return !!((sel && sel.value) || (nb && nb.checked));
+  }
+  function refresh(){
+    var n = cards.filter(decided).length, total = cards.length;
+    var bar = document.getElementById('pbar'), cnt = document.getElementById('pcount');
+    if (bar) bar.style.width = (total ? Math.round(100 * n / total) : 100) + '%';
+    if (cnt) cnt.textContent = n + ' מתוך ' + total + ' הוכרעו';
+    var ok = n === total, btn = document.getElementById('papprove'), miss = document.getElementById('pmissing');
+    if (btn) btn.disabled = !ok;
+    if (miss) { miss.hidden = ok; miss.textContent = ok ? '' : 'נשארו ' + (total - n) + ' סעיפים בלי הכרעה. האישור ייפתח כשכולם יוכרעו.'; }
+  }
+  function show(k){
+    cur = k;
+    cards.forEach(function(c, j){ c.hidden = j !== k; });
+    done.hidden = k < cards.length;
+    var el = k < cards.length ? cards[k] : done;
+    el.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
+  document.addEventListener('click', function(e){
+    if (e.target.closest('[data-next]')) { var u = cards.findIndex(function(c, j){ return j > cur && !decided(c); }); show(u < 0 ? cards.length : u); }
+    if (e.target.closest('[data-prev]')) { show(Math.max(0, cur - 1)); }
+    if (e.target.closest('[data-back]')) { var f = cards.findIndex(function(c){ return !decided(c); }); show(f < 0 ? 0 : f); }
+  });
+  document.addEventListener('change', function(e){
+    refresh();
+    var c = e.target.closest('[data-card]');
+    if (c && e.target.type === 'radio') { setTimeout(function(){ var u = cards.findIndex(function(x, j){ return j > cur && !decided(x); }); show(u < 0 ? (cards.filter(decided).length === cards.length ? cards.length : cards.findIndex(function(x){ return !decided(x); })) : u); }, 250); }
+  });
+  var first = cards.findIndex(function(c){ return !decided(c); });
+  if (cards.length) { cur = first < 0 ? cards.length : first; cards.forEach(function(c, j){ c.hidden = j !== cur; }); done.hidden = cur < cards.length; }
+  refresh();
+})();
+</script>
 """
 
 
