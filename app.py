@@ -10394,7 +10394,7 @@ def meeting_review(meeting_id):
         if not r.get("skip") and (r.get("assignee") or "").strip()]) if f["likely"]] if draft else []
     carded = {c["i"] for c in cards if c["i"] is not None}
     summary["plain"] = sum(1 for i in live if i not in carded)
-    return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, cards=cards, roles=_site_role_choices(m["site_id"]), new_people=new_people,
+    return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, cards=cards, roles=_site_role_choices(m["site_id"]), new_people=new_people, same_people=people,
                 people_json=[{"id": p["id"], "label": person_label(p)} for p in people], carded=carded, rows=rows, m=m, day_txt=_ddmmyy_slash(m["meeting_date"]),
                 same_day=same_day, has_pdf=has_pdf, preview=preview, history_only=history_only,
                 tag_names=REVIEW_TAG_NAMES, field_names={"target": "יעד", "assignee": "אחראי", "task": "נוסח"},
@@ -10546,11 +10546,13 @@ NEW_ROLE = "__new__"
 # A role (תחום) list with no role chosen in advance and a way to open a new one: picking "+ תחום חדש" shows a box.
 ROLE_PICK_JS = Markup("""<script>(function(){if(window.__rolePick)return;window.__rolePick=true;
 function sync(sel){var box=sel.parentNode.querySelector('[data-role-new]');if(!box)return;var on=sel.value==='__new__';box.hidden=!on;if(on)box.focus();}
-document.addEventListener('change',function(e){if(e.target.matches&&e.target.matches('select[data-role]'))sync(e.target);});
+document.addEventListener('change',function(e){if(e.target.matches&&e.target.matches('select[data-role]'))sync(e.target);
+if(e.target.matches&&e.target.matches('select[data-same]')){var k=e.target.name.slice(5),c=e.target.form.querySelector('input[name=pick][value="'+k+'"]');if(c&&e.target.value)c.checked=false;}});
 document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('select[data-role]').forEach(sync);});
 document.addEventListener('submit',function(e){var f=e.target,all=f.querySelector&&f.querySelector('select[name=role_all]');if(!all)return;
 function val(sel){if(!sel||!sel.value)return '';if(sel.value!=='__new__')return sel.value;var b=sel.parentNode.querySelector('[data-role-new]');return b?b.value.trim():'';}
-var missing=[];f.querySelectorAll('input[name=pick]:checked').forEach(function(c){var k=c.value,sel=f.querySelector('select[name=role_'+k+']');
+var missing=[];f.querySelectorAll('input[name=pick]:checked').forEach(function(c){var k=c.value,sel=f.querySelector('select[name=role_'+k+']'),same=f.querySelector('select[name=same_'+k+']');
+if(same&&same.value)return;
 if(!val(sel)&&!val(all)){var n=f.querySelector('[name=first_'+k+']');missing.push(n?n.value:k);}});
 if(missing.length){e.preventDefault();var m=f.querySelector('[data-role-msg]');if(!m){m=document.createElement('p');m.setAttribute('data-role-msg','');m.className='flash';all.closest('.allbar').appendChild(m);}
 m.textContent='לא נוסף אף אחד: בחרו תחום למעלה, לכל המסומנים ('+missing.join(', ')+').';all.focus();all.scrollIntoView({block:'center'});}});})();</script>""")
@@ -10565,7 +10567,20 @@ def role_pick(name, roles, empty="בחרו תחום", label="תחום"):
                   f'<input name="{name}_new" data-role-new hidden placeholder="שם התחום, למשל קבלן" aria-label="שם התחום החדש" style="width:170px"></span>')
 
 
-app.jinja_env.globals.update(role_pick=role_pick, ROLE_PICK_JS=ROLE_PICK_JS)
+def same_pick(k, people, rows):
+    """'Same person as': a name written in a protocol ('גיל') that is someone already in the contacts ('אורנן גיל'),
+    or another name in the same list. Picking one keeps the written name as that person's name on the site and
+    links its tasks to them, instead of adding a new person."""
+    opts = "".join(f'<option value="{p["id"]}">{escape(person_label(p))}</option>' for p in people)
+    others = "".join(f'<option value="row:{j}">{escape((f["first"] + " " + f["last"]).strip())} (מהרשימה כאן)</option>'
+                     for j, f in enumerate(rows) if j != k)
+    groups = (f'<optgroup label="באנשי הקשר">{opts}</optgroup>' if opts else "") + \
+             (f'<optgroup label="מהרשימה כאן">{others}</optgroup>' if others else "")
+    return Markup(f'<select name="same_{k}" data-same aria-label="אותו אדם כמו" style="max-width:220px">'
+                  f'<option value="">אדם חדש</option>{groups}</select>')
+
+
+app.jinja_env.globals.update(role_pick=role_pick, ROLE_PICK_JS=ROLE_PICK_JS, same_pick=same_pick)
 
 
 def picked_role(form, name):
@@ -10607,10 +10622,11 @@ def missing_people_view(site_id):
         back = request.form.get("next", "")
         back = back if back.startswith("/meetings/") and "//" not in back else url_for("missing_people_view", site_id=site_id)
         all_role, all_org = picked_role(request.form, "role_all"), " ".join((request.form.get("org_all") or "").split())[:80]
-        picks = []
+        same = {k[5:]: v for k, v in request.form.items() if k.startswith("same_") and v}
+        picks, keys = [], []
         for k in request.form.getlist("pick"):
             first = " ".join((request.form.get(f"first_{k}") or "").split())[:60]
-            if not first:
+            if not first or k in same:
                 continue
             role = picked_role(request.form, f"role_{k}") or all_role
             if not role:
@@ -10618,19 +10634,39 @@ def missing_people_view(site_id):
                 return redirect(back)
             picks.append((first, " ".join((request.form.get(f"last_{k}") or "").split())[:60],
                           " ".join((request.form.get(f"org_{k}") or "").split())[:80] or all_org, role))
-        added = 0
-        for k, (first, last, org, role) in zip([k for k in request.form.getlist("pick")
-                                                 if " ".join((request.form.get(f"first_{k}") or "").split())], picks):
-            cid = add_site_contact(site_id, first, last, org, role)
+            keys.append(k)
+        added, made = 0, {}
+        for k, (first, last, org, role) in zip(keys, picks):
+            cid = made[k] = add_site_contact(site_id, first, last, org, role)
             written = " ".join((request.form.get(f"written_{k}") or "").split())[:60]
             if written and written != f"{first} {last}".strip():
                 # the name as the protocol wrote it, when it was corrected here: the next protocol links it by itself
                 db().execute("INSERT OR REPLACE INTO contact_aliases(site_id, alias, contact_id, created_at) VALUES (?,?,?,?)",
                              (site_id, written, cid, dt.datetime.now().isoformat(timespec="minutes")))
             added += 1
+        known = {p["id"] for p in site_people(site_id)}
+        tied, skipped = 0, []
+        for k, v in same.items():
+            written = " ".join((request.form.get(f"written_{k}") or "").split())[:60] or \
+                " ".join(f'{request.form.get(f"first_{k}") or ""} {request.form.get(f"last_{k}") or ""}'.split())[:60]
+            cid = made.get(v[4:]) if v.startswith("row:") else (int(v) if v.isdigit() and int(v) in known else None)
+            if not written:
+                continue
+            if cid is None:
+                skipped.append(written)  # 'same as' a row of the list that was not added
+                continue
+            db().execute("INSERT OR REPLACE INTO contact_aliases(site_id, alias, contact_id, created_at) VALUES (?,?,?,?)",
+                         (site_id, written, cid, dt.datetime.now().isoformat(timespec="minutes")))
+            audit(site_id, "אותו אדם", f"{written} = איש קשר {cid}")
+            tied += 1
         linked = _relink_site_tasks(site_id)
         db().commit()
-        flash(f"נוספו {added} אנשים לאנשי הקשר, ונוספו {linked} שיוכים למשימות.")
+        msg = f"נוספו {added} אנשים לאנשי הקשר"
+        if tied:
+            msg += f", {tied} שמות קושרו לאנשים שכבר ברשימה"
+        flash(msg + f", ונוספו {linked} שיוכים למשימות.")
+        if skipped:
+            flash("לא קושרו: " + ", ".join(skipped) + ". השורה שנבחרה עבורם לא סומנה להוספה.")
         return redirect(back)
     items = missing_people(site_id)
     return page("אחראים שחסרים באנשי הקשר - " + s["name"], """
@@ -10641,19 +10677,21 @@ def missing_people_view(site_id):
 <b style="width:100%">לכל המסומנים</b>
 <input name="org_all" placeholder="ארגון, למשל שם הקבלן" aria-label="ארגון לכל המסומנים" style="width:170px">{{ role_pick('role_all', roles, label='תחום לכל המסומנים') }}
 <span class="note" style="width:100%">אפשר לשנות לאדם מסוים בשורה שלו. שורה שנשארת "כמו למעלה" מקבלת את מה שנבחר כאן.</span></div>
-<div style="overflow-x:auto"><table class="cards"><tr><th>להוסיף</th><th>שם פרטי</th><th>שם משפחה</th><th>ארגון</th><th>תחום</th><th>משימות</th></tr>
+<div style="overflow-x:auto"><table class="cards"><tr><th>להוסיף</th><th>שם פרטי</th><th>שם משפחה</th><th>ארגון</th><th>תחום</th><th>או: אותו אדם כמו</th><th>משימות</th></tr>
 {% for f in items %}{% set k = loop.index0 %}<tr>
 <td data-label="להוסיף"><input type="checkbox" name="pick" value="{{ k }}" {% if f.likely %}checked{% endif %} aria-label="להוסיף את {{ f.first }}"></td>
 <td data-label="שם פרטי"><input type="hidden" name="written_{{ k }}" value="{{ (f.first ~ ' ' ~ f.last)|trim }}"><input name="first_{{ k }}" value="{{ f.first }}" style="width:120px"></td>
 <td data-label="שם משפחה"><input name="last_{{ k }}" value="{{ f.last }}" style="width:120px"></td>
 <td data-label="ארגון"><input name="org_{{ k }}" placeholder="כמו למעלה" style="width:140px"></td>
 <td data-label="תחום">{{ role_pick('role_' ~ k, roles, empty='כמו למעלה') }}</td>
+<td data-label="או: אותו אדם כמו">{{ same_pick(k, people, items) }}</td>
 <td data-label="משימות">{{ f.open }} פתוחות · {{ f.tasks }} בסך הכול<div class="note">{{ f.sample[:80] }}</div></td></tr>{% endfor %}</table></div>
+<p class="note">שם שהוא אדם שכבר ברשימה (למשל "גיל" שהוא "אורנן גיל"): בחרו אותו ב"אותו אדם כמו". השם יישמר ככינוי שלו, והמשימות שכתוב בהן "גיל" ישויכו אליו. שום משימה לא נמחקת.</p>
 <p><button class="primary">הוספת המסומנים ושיוך המשימות שלהם</button> <span class="note">מילים כמו "קבלן" או "כולם" לא מסומנות מראש.</span></p>
 </form>{% endif %}
 <p><a href="{{ url_for('site_contacts', site_id=s['id']) }}">לרשימת אנשי הקשר</a></p>
 {{ ROLE_PICK_JS }}
-""", s=s, items=items, roles=_site_role_choices(site_id))
+""", s=s, items=items, roles=_site_role_choices(site_id), people=site_people(site_id))
 
 
 @app.route("/sites/<int:site_id>/contacts/quick", methods=["POST"])
@@ -10790,6 +10828,7 @@ PROTOCOL_SCREEN_TPL = """
 <input type="checkbox" name="pick" value="{{ k }}" checked aria-label="להוסיף את {{ f.first }}">
 <input type="hidden" name="written_{{ k }}" value="{{ (f.first ~ ' ' ~ f.last)|trim }}"><input name="first_{{ k }}" value="{{ f.first }}" aria-label="שם פרטי" style="width:110px"><input name="last_{{ k }}" value="{{ f.last }}" placeholder="שם משפחה" aria-label="שם משפחה" style="width:110px">
 <input name="org_{{ k }}" placeholder="ארגון: כמו למעלה" aria-label="ארגון" style="width:150px">{{ role_pick('role_' ~ k, roles, empty='תחום: כמו למעלה') }}
+<label class="note" style="display:inline-flex;gap:6px;align-items:center">או אותו אדם כמו {{ same_pick(k, same_people, new_people) }}</label>
 <span class="note">{{ f.tasks }} סעיפים</span></div>{% endfor %}
 <p><button class="primary">הוספה לאנשי הקשר</button></p></form>{{ ROLE_PICK_JS }}</details>{% endif %}
 <form method="post" id="pcform">
