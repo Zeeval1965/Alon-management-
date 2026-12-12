@@ -3796,7 +3796,7 @@ button.igo{background:#2E7D32;border-color:#2E7D32;color:#fff}button.igo:hover{b
 @media (max-width:640px){.irow{flex-wrap:wrap}.iacts{width:100%;justify-content:stretch}.iacts>*{flex:1}.iacts button,.clmenu>summary{width:100%;justify-content:center;min-height:44px}.iacts form{flex:1}.ileft{margin:0}.igrp>header form{margin:0;width:100%}.igrp>header form button{width:100%}}
 </style>
 <!--INFO_MENU-->
-<p class="note" style="margin-top:0">כל מה שמחכה להחלטה על משימות האתר, במקום אחד. הכפתור הירוק הוא ההצעה של המערכת.</p>
+<p class="note" style="margin-top:0">מה שנשאר מפרוטוקולים שפורסמו לפני המסך האחד, או שלא הוכרע בו. פרוטוקול חדש מטפלים בו ב<a href="{{ url_for('protocol_desk', site_id=s['id']) }}">מסך הפרוטוקולים</a>. הכפתור הירוק הוא ההצעה של המערכת.</p>
 <div class="ibar"><span class="iseg">{% if latest %}<a {% if box.meeting_id == latest.id %}class="on" {% endif %}href="{{ url_for('site_inbox', site_id=s['id'], meeting=latest.id) }}">מהפרוטוקול {{ latest.date }}</a>{% endif %}<a {% if not box.meeting_id %}class="on" {% endif %}href="{{ url_for('site_inbox', site_id=s['id'], meeting='all') }}">הכול</a></span>
 {% if box.meetings|length > 1 %}<select aria-label="פרוטוקול אחר" onchange="if(this.value)location.href=this.value"><option value="">פרוטוקול אחר…</option>{% for m in box.meetings %}<option value="{{ url_for('site_inbox', site_id=s['id'], meeting=m.id) }}" {% if m.id == box.meeting_id %}selected{% endif %}>{{ m.date }} · {{ m.open }}</option>{% endfor %}</select>{% endif %}
 <span class="iprog" aria-hidden="true"><span id="iprog"></span></span> <span class="note" id="idone">טופלו 0 מתוך {{ box.total }}</span>
@@ -3886,7 +3886,7 @@ def site_inbox(site_id):
     meeting_id = None if want == "all" else (int(want) if want.isdigit() else latest_id)
     box = inbox.build_inbox(db(), site_id, meeting_id, _queue_items, heading_tasks)
     latest = next((m for m in box["meetings"] if m["id"] == latest_id), None)
-    return page("תיבת החלטות", INBOX_PAGE.replace("<!--INFO_MENU-->", INFO_MENU), s=s, box=box, latest=latest, groups=INBOX_GROUPS,
+    return page("החלטות שנשארו", INBOX_PAGE.replace("<!--INFO_MENU-->", INFO_MENU), s=s, box=box, latest=latest, groups=INBOX_GROUPS,
                 people=site_people(site_id), info_names=info_names_of(site_id), accept_text=_accept_text)
 
 
@@ -6056,7 +6056,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
     ("משימות", "פרוטוקולים לאישור", "protocol_desk", "protocols"),  # those who approve protocols only
-    ("משימות", "תיבת החלטות", "site_inbox", "tasks"),  # task managers only (see _side_menu)
+    ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols (see _side_menu)
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
     # Every other site screen is reached from the site management page (SITE_HUB),
@@ -6068,7 +6068,7 @@ SIDE_SITE_ITEMS = [
 # (label, endpoint, what it is for, count key or None)
 SITE_HUB = [
     ("מחכה להחלטה", [
-        ("תיבת החלטות", "site_inbox", "כל ההחלטות על משימות פתוחות, במקום אחד", "inbox"),
+        ("החלטות שנשארו", "site_inbox", "מפרוטוקולים שפורסמו לפני המסך האחד, או שלא הוכרעו בו", "inbox"),
         ("ממתינות לסגירה ותיקונים", "site_warnings", "לא הופיעו בפרוטוקול האחרון; סגירה של כמה יחד", "closure"),
         ("סעיפים צהובים", "yellow_view", "שורות שלא נקלטו בוודאות", "yellow"),
         ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
@@ -6187,8 +6187,8 @@ def _side_menu():
                     sections |= role_sections(role, site_id=site_id)
             seen_labels = set()
             for group, label, endpoint, section in SIDE_SITE_ITEMS:
-                if endpoint == "site_inbox" and not is_task_manager(me, site_id):
-                    continue
+                if endpoint == "site_inbox" and (not is_task_manager(me, site_id) or can_approve_protocols(me, site_id)):
+                    continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
                     continue
                 if (me["is_admin"] or section in sections) and label not in seen_labels:
@@ -9456,8 +9456,13 @@ def protocol_desk(site_id):
     drafts = [{"m": m, "rows": len([r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")])}
               for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' "
                                     "ORDER BY meeting_date IS NULL, meeting_date, id", (site_id,)).fetchall()]
+    left = inbox_count(site_id) if is_task_manager(current_contact(), site_id) else 0
     return page("מסך הפרוטוקולים - " + s["name"], """
 <p><a href="{{ url_for('site_protocols', site_id=s['id']) }}">חזרה לכל הפרוטוקולים</a></p>
+{% if left %}<div id="left" style="background:#FFF3E0;border:1px solid #F0C98A;border-radius:10px;padding:10px 14px;margin:0 0 12px">
+<b>החלטות שנשארו מפרוטוקולים קודמים ({{ left }})</b>
+<p class="note" style="margin:4px 0 8px">משימות מפרוטוקולים שפורסמו לפני שהמסך האחד נכנס, או שלא הוכרעו בו: שורות שלא זוהו, משימות שנעלמו ומשימות בלי אחראי. זו עבודה חד-פעמית. כשהיא תסתיים החלק הזה ייעלם, ופרוטוקול שמאושר במסך האחד לא מוסיף לכאן.</p>
+<a href="{{ url_for('site_inbox', site_id=s['id'], meeting='all') }}" style="display:inline-block;padding:8px 16px;background:#fff;border:1px solid var(--ink);color:var(--ink);border-radius:8px;text-decoration:none;font-weight:700">טיפול בהחלטות שנשארו</a></div>{% endif %}
 <h2>לטיפול ({{ held|length }})</h2>
 <p class="note">קבצים שהמערכת לא זיהתה לבד. בחרו סוג ותאריך, ולחצו "פתח ובדוק": הקובץ יהפוך לטיוטה שמופיעה למטה.</p>
 {% for r in held %}
@@ -9493,7 +9498,7 @@ def protocol_desk(site_id):
 <button>פרסם את הנבחרים</button>
 <button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הנבחרים</button></p>
 </form></details>{% endif %}
-""", s=s, held=held, drafts=drafts, kinds=PROTOCOL_KINDS)
+""", s=s, held=held, drafts=drafts, kinds=PROTOCOL_KINDS, left=left)
 
 
 @app.route("/sites/<int:site_id>/protocols")
@@ -9968,13 +9973,18 @@ def meeting_review(meeting_id):
             cid = inbox.match_contact(db(), m["site_id"], r.get("assignee"))
         extra.append({"options": options, "doubt": doubt, "link": link, "cid": cid})
     live = [i for i, r in enumerate(rows) if not r.get("skip")]
+    confirmed = {r[0] for r in db().execute(
+        "SELECT DISTINCT a.task_id FROM task_assignments a JOIN tasks t ON t.id = a.task_id "
+        "WHERE t.site_id=? AND a.confirmed=1", (m["site_id"],)).fetchall()}
     summary = {
         "new": sum(1 for i in live if preview and preview[i]["tag"] == "new"),
         "cont": sum(1 for i in live if preview and preview[i]["tag"] in ("same", "changed")),
         "sub": sum(1 for i in live if preview and preview[i]["tag"] == "sub"),
         "yellow": sum(1 for i in live if preview and preview[i]["tag"] == "yellow"),
         "doubt": sum(1 for i in live if extra[i]["doubt"]),
-        "nobody": sum(1 for i in live if not extra[i]["cid"] and preview and preview[i]["tag"] not in ("yellow",)),
+        "nobody": sum(1 for i in live if not extra[i]["cid"] and preview and preview[i]["tag"] != "yellow"
+                      and not (preview[i]["task"] is not None and preview[i]["task"]["id"] in confirmed)),
+        "later": sum(1 for t, sug in gone if gone_saved.get(str(t["id"]), sug) == "later"),
         "close": sum(1 for t, sug in gone if gone_saved.get(str(t["id"]), sug) == "done"),
         "gone": len(gone),
     }
@@ -10052,6 +10062,7 @@ PROTOCOL_SCREEN_TPL = """
 <div class="pcsum"><span><b>{{ summary.new }}</b> משימות חדשות</span><span><b>{{ summary.cont }}</b> ממשיכות משימה קיימת</span><span><b>{{ summary.sub }}</b> תתי-משימות</span>
 {% if summary.yellow %}<span><b>{{ summary.yellow }}</b> צהובות (יימחקו אם לא יתוקנו)</span>{% endif %}
 <span><b>{{ summary.close }}</b> ייסגרו כבוצע</span><span><b>{{ summary.nobody }}</b> בלי אחראי מאושר</span></div>
+{% if summary.nobody or summary.later %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">אחרי האישור יישארו לטיפול ב"החלטות שנשארו": {% if summary.nobody %}{{ summary.nobody }} משימות בלי אחראי{% endif %}{% if summary.nobody and summary.later %} ו-{% endif %}{% if summary.later %}{{ summary.later }} משימות שסומנו "להחליט אחר כך"{% endif %}. כדי שלא יישאר כלום, בחרו להן אחראי או הכרעה כאן.</p>{% endif %}
 <p class="note">הסיכום מתעדכן אחרי "שמירה". "אשר פרוטוקול ומשימות" שומר את כל מה שבמסך, מפרסם, ומבצע את כל ההכרעות בפעם אחת.</p>
 {% if can_approve %}<p><button name="action" value="save" class="secondary">שמירה</button> <button name="action" value="publish" class="primary" onclick="return confirm('לאשר את הפרוטוקול ואת כל המשימות שלו?')">אשר פרוטוקול ומשימות</button></p>{% endif %}
 </section>{% endif %}</form>
