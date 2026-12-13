@@ -1,5 +1,6 @@
-"""על מי הכדור (option ב2): a card per party holding open tasks, worst first, one LED per open task by its state,
-the task held longest, a per-party filter, days held on each row, one site only, managers only."""
+"""על מי הכדור (option ג): only the critical open tasks, in words, grouped by party (organisation, else person).
+Critical = appeared in CRITICAL_SEEN protocols or more, or CRITICAL_MERGES earlier tasks merged into it. No time
+limit: the older, the more important, so the oldest comes first. One site only, managers only, no averages."""
 import datetime as dt
 
 from test_app import AppTestCase
@@ -15,19 +16,25 @@ class BallInCourtTests(AppTestCase):
             d = A.db()
             d.execute("INSERT INTO sites(name) VALUES ('בית העמודים')")
             d.execute("INSERT INTO contacts(email, first_name, last_name, org) VALUES ('avi@x','אבי','לוי','ש.ב. קבלנות')")
-            d.execute("INSERT INTO contacts(email, first_name, last_name, org) VALUES ('moshe@x','משה','כהן','ש.ב. קבלנות')")
             d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('rina@x','רינה','אדריכלית')")
-            avi, moshe, rina = (d.execute("SELECT id FROM contacts WHERE email=?", (e,)).fetchone()[0]
-                                for e in ("avi@x", "moshe@x", "rina@x"))
+            avi, rina = (d.execute("SELECT id FROM contacts WHERE email=?", (e,)).fetchone()[0] for e in ("avi@x", "rina@x"))
             d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'קבלן')", (avi,))
-            rows = [("b1", "הגשת תכנית אינסטלציה", past(30), past(40), avi),
-                    ("b2", "אישור ספק חלונות", past(10), past(12), moshe),
-                    ("b3", "פרט מעקה", None, past(5), rina),
-                    ("b4", "סעיף בלי איש", None, past(2), None)]
-            for no, text, target, created, cid in rows:
-                d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, target_date, created_at) "
-                          "VALUES (1,?,'כללי',?,'פתוחה',?,?)", (no, text, target, created))
-                tid = d.execute("SELECT id FROM tasks WHERE public_no=?", (no,)).fetchone()[0]
+            meetings = [d.execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,'ביצוע',?,'published')",
+                                  (past(70 - 7 * i),)).lastrowid for i in range(6)]
+            # (no, text, created, who, protocols it appeared in, tasks merged into it)
+            rows = [("b1", "הגשת תכנית אינסטלציה", past(200), avi, 6, 0),
+                    ("b2", "אישור ספק חלונות", past(400), avi, 2, 3),
+                    ("b3", "פרט מעקה", past(100), rina, 5, 0),
+                    ("b4", "סעיף שהופיע פעמיים", past(500), rina, 2, 0),
+                    ("b5", "בלי איש", past(50), None, 5, 0)]
+            for no, text, created, cid, n_seen, n_merged in rows:
+                tid = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, target_date) "
+                                "VALUES (1,?,'כללי',?,'פתוחה',?,'0202-01-01')", (no, text, created)).lastrowid
+                for m in meetings[:n_seen]:
+                    d.execute("INSERT INTO task_occurrences(task_id, meeting_id) VALUES (?,?)", (tid, m))
+                for k in range(n_merged):
+                    d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, merged_into, created_at) "
+                              "VALUES (1,?,'כללי','ישנה','בוטלה',?,?)", (f"{no}m{k}", tid, past(600 + k)))
                 if cid:
                     d.execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed, is_responsible) "
                               "VALUES (?,?,'',1,1)", (tid, cid))
@@ -41,17 +48,29 @@ class BallInCourtTests(AppTestCase):
         h = self.html
         return h[h.index('id="ball-h"'):h.index("</section>", h.index('id="ball-h"'))]
 
-    def test_party_by_org_worst_first_with_leds(self):
+    def test_only_critical_tasks_oldest_first_in_words(self):
         s = self.section()
-        self.assertIn('<span class="tname">ש.ב. קבלנות</span>', s)
-        self.assertLess(s.index("ש.ב. קבלנות"), s.index("רינה אדריכלית"))
+        self.assertNotIn("סעיף שהופיע פעמיים", s)  # old, but neither repeated nor merged enough
+        self.assertIn("פרט מעקה", s)
+        self.assertLess(s.index("ש.ב. קבלנות"), s.index("רינה אדריכלית"))  # holds the oldest critical task
         self.assertLess(s.index("רינה אדריכלית"), s.index("בלי אחראי"))  # no one is always last
         card = s[s.index("ש.ב. קבלנות"):s.index("רינה אדריכלית")]
-        self.assertEqual(card.count('class="bled l-late"'), 2)
-        self.assertIn("2 באיחור · ממוצע 20 ימים", card)
-        self.assertIn("קבלן", card)  # the site role
-        self.assertIn("הכי ותיקה אצלו: הגשת תכנית אינסטלציה · 40 ימים", card)
-        self.assertIn('class="bcard t-hot" href="/sites/1?f=all&amp;who=%D7%A9', s)
+        self.assertLess(card.index("אישור ספק חלונות"), card.index("הגשת תכנית אינסטלציה"))  # oldest first
+        self.assertIn("3 איחודים", card)
+        self.assertIn("6 פרוטוקולים", card)
+        opened = (dt.date.today() - dt.timedelta(days=602)).strftime("%d.%m.%y")
+        self.assertIn(f"פתוחה מ-{opened}", card)  # the oldest of the merged tasks
+        self.assertIn("2 קריטיות", card)
+        self.assertNotIn("ממוצע", s)
+        self.assertNotIn("bled", s)
+        self.assertIn('href="/sites/1?f=all&amp;who=%D7%A9', s)
+
+    def test_a_bad_year_is_not_a_date(self):
+        self.assertIsNone(A.parse_date("1.1.202"))
+        self.assertNotIn("באיחור 664", self.html)
+        with A.app.test_request_context():
+            sched = A.task_schedules(1)
+        self.assertTrue(all(v["days"] is None or abs(v["days"]) < 5000 for v in sched.values()))
 
     def test_other_site_not_shown(self):
         self.assertNotIn("גורם זר", self.html)
@@ -62,7 +81,7 @@ class BallInCourtTests(AppTestCase):
         self.assertIn("אצל: <b>ש.ב. קבלנות</b>", h)
         self.assertIn("אישור ספק חלונות", rows)
         self.assertNotIn("פרט מעקה", rows)
-        self.assertIn("40 ימים אצלו", rows)
+        self.assertIn("ימים אצלו", rows)
 
     def test_worker_does_not_see_section(self):
         h = self.login("cons@test").get("/sites/1").get_data(as_text=True)

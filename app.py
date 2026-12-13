@@ -633,6 +633,8 @@ def parse_date(text):
     d, mth, y = (int(x) for x in m.groups())
     if y < 100:
         y += 2000
+    if not 2000 <= y <= 2100:  # a typo such as 1.1.202 is not a date: it would make a task late by centuries
+        return None
     try:
         return dt.date(y, mth, d).isoformat()
     except ValueError:
@@ -678,6 +680,8 @@ def task_schedules(site_id, today=None):
         if t["target_date"] and (not seq or seq[-1] != t["target_date"]):
             seq.append(t["target_date"])  # set by hand on the site, after the last protocol
         current = t["target_date"] or (seq[-1] if seq else None)
+        if current and not "2000" <= current[:4] <= "2100":
+            current = None  # a date saved before the year check: not a real target
         days = (dt.date.fromisoformat(current) - today).days if current else None
         if t["status"] in CLOSED_STATUSES + INFO_STATUSES:
             # a closed task raises no flag: its date no longer means anything, only when it was closed
@@ -6765,6 +6769,10 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .bcard.t-hot .bhead{background:#C62828}.bcard.t-warm .bhead{background:#B85C00}.bcard.t-cool .bhead{background:#1565C0}.bcard.noone .bhead{background:#5B6B80}
 .bbody{display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px}
 .bcard:hover{border-color:#9AA3AF}.bcard.on{outline:2px solid var(--ink)}
+.party{background:#fff;border:1px solid var(--line);border-radius:12px;margin:0 0 10px;padding:10px 14px}.party.on{outline:2px solid var(--ink)}
+.party h3{margin:0 0 6px;font-size:18px}.party h3 a{color:var(--ink)}.party h3 small{color:var(--gray);font-weight:400;font-size:14px}
+.crow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:6px 0;border-top:1px solid #F0F1F3;font-size:16px}
+@media (max-width:640px){.crow{grid-template-columns:1fr}}
 .leds{display:flex;flex-wrap:wrap;gap:3px}.bled{display:inline-block;width:9px;height:14px;border-radius:2px;background:#43A047}
 .l-late{background:#E53935}.l-unt{background:#FB8C00}.l-back{background:#1E88E5}.l-ok{background:#43A047}.l-def{background:#B0BEC5}
 .wlegend .bled{height:12px;margin-inline-start:8px}.held{display:block}
@@ -8171,47 +8179,46 @@ def ball_days(open_t):
     return out
 
 
-def ball_court(site_id, open_t, holders, held, sched, late_ids, untreated_ids, returned_ids):
-    """Cards per party holding open tasks, worst first: one LED per open task by its state, counts, the average days
-    late, and the task they have held the longest."""
+CRITICAL_SEEN = 5  # an open task that appeared in this many protocols is critical
+CRITICAL_MERGES = 3  # or one that this many earlier tasks were merged into
+
+
+def merged_count_and_oldest(task):
+    """How many earlier tasks were merged into this one (at any depth), and the oldest opening date among them all."""
+    dates = [task["created_at"] or ""]
+
+    def walk(ns):
+        n = 0
+        for x in ns:
+            dates.append(x["task"]["created_at"] or "")
+            n += 1 + walk(x["children"])
+        return n
+    n = walk(merged_branches(task["id"]))
+    known = [d[:10] for d in dates if re.match(r"\d{4}-\d{2}-\d{2}", d)]
+    return n, (min(known) if known else "")
+
+
+def ball_critical(site_id, open_t, holders, seen):
+    """על מי הכדור, in words: per party (organisation, else person), its critical open tasks, each written out with
+    how many protocols it appeared in, how many earlier tasks were merged into it and since when it is open.
+    No time limit: the older a task, the more important, so each party's oldest comes first. Parties with none are
+    left out; the party holding the oldest comes first, no one last."""
     by = {}
     for t in open_t:
-        by.setdefault(holders[t["id"]]["key"], []).append(t)
-    cards = []
+        n_seen = (seen.get(t["id"]) or {}).get("count", 0)
+        n_merged, since = merged_count_and_oldest(t)
+        if n_seen < CRITICAL_SEEN and n_merged < CRITICAL_MERGES:
+            continue
+        by.setdefault(holders[t["id"]]["key"], []).append(
+            {"t": t, "seen": n_seen, "merged": n_merged, "since": since, "since_txt": _ddmmyy(since)})
+    out = []
     for key, rows in by.items():
-        def state(t):
-            if t["id"] in late_ids:
-                return "late"
-            if t["id"] in untreated_ids:
-                return "unt"
-            if t["id"] in returned_ids:
-                return "back"
-            return "def" if t["status"] == DEFERRED_STATUS else "ok"
-        st = {t["id"]: state(t) for t in rows}
-        order = ["late", "unt", "back", "ok", "def"]
-        rows.sort(key=lambda t: (order.index(st[t["id"]]), -held.get(t["id"], 0)))
-        n = Counter(st.values())
-        days = [-sched[t["id"]]["days"] for t in rows if st[t["id"]] == "late"
-                and sched.get(t["id"], {}).get("days") is not None and sched[t["id"]]["days"] < 0]
-        oldest = max(rows, key=lambda t: held.get(t["id"], 0))
-        roles = Counter(holders[t["id"]]["role"] for t in rows if holders[t["id"]]["role"])
-        chips = []
-        if n["late"]:
-            chips.append({"tone": "hot", "text": f"{n['late']} באיחור" + (f" · ממוצע {round(sum(days) / len(days))} ימים" if days else "")})
-        if n["unt"]:
-            chips.append({"tone": "warm", "text": f"{n['unt']} לא טופלו"})
-        if n["back"]:
-            chips.append({"tone": "cool", "text": f"{n['back']} חוזרות לטיפול"})
-        if n["def"]:
-            chips.append({"tone": "", "text": f"{n['def']} נדחו לטיפול בהמשך"})
-        tone = "hot" if n["late"] else "warm" if n["unt"] else "cool" if n["back"] else "ok"
-        cards.append({"key": key, "role": roles.most_common(1)[0][0] if roles else "", "open": len(rows),
-                      "leds": [{"s": st[t["id"]], "title": f"{task_label(t['public_no'])} · {BALL_LED[st[t['id']]]}"} for t in rows],
-                      "chips": chips, "tone": tone, "noone": key == BALL_NOONE,
-                      "oldest": f"{(oldest['text'] or '')[:50]} · {held.get(oldest['id'], 0)} ימים" if held.get(oldest["id"]) else "",
-                      "_k": (key == BALL_NOONE, -n["late"], -n["unt"], -n["back"], -len(rows), key)})
-    cards.sort(key=lambda c: c["_k"])
-    return cards
+        rows.sort(key=lambda r: (r["since"] or "9999", -r["seen"], -r["merged"], r["t"]["id"]))
+        roles = Counter(holders[r["t"]["id"]]["role"] for r in rows if holders[r["t"]["id"]]["role"])
+        out.append({"key": key, "role": roles.most_common(1)[0][0] if roles else "", "rows": rows,
+                    "noone": key == BALL_NOONE, "url": url_for("site_view", site_id=site_id, f="all", who=key) + "#open-h"})
+    out.sort(key=lambda p: (p["noone"], p["rows"][0]["since"] or "9999", -len(p["rows"]), p["key"]))
+    return out
 
 
 WATCH_CARDS_SHOWN = 5  # the worst topics shown at once; the rest under "המשך"
@@ -8428,11 +8435,10 @@ def site_view(site_id):
                                            returned_ids, topic_cards)
     # Who holds the ball: per party (organisation, else person), what is open with them and for how long.
     holders, held = ball_holders(site_id, open_t), ball_days(open_t)
-    ball_cards = ball_court(site_id, open_t, holders, held, sched, late_ids, set(untreated), returned_ids) if can_manage else []
+    ball_cards = ball_critical(site_id, open_t, holders, seen) if can_manage else []
     who = (request.args.get("who") or "").strip()
     for c in ball_cards:
         c["on"] = c["key"] == who
-        c["url"] = url_for("site_view", site_id=site_id, f="all", who=c["key"]) + "#open-h"
     keep = dict((k, ids) for k, _, ids in filters)[f]
     shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)
                and (not who or holders[t["id"]]["key"] == who)]
@@ -8510,14 +8516,12 @@ def site_view(site_id):
 {% else %}<p class="note">אין נושאים עם משימות פתוחות.</p>{% endif %}
 {% if quiet_cards %}<details class="more"><summary>נושאים בלי פתוחות ({{ quiet_cards|length }})</summary><div class="topics">{% for c in quiet_cards %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
 </section>{% endif %}
-{% if ball_cards %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">נורה לכל משימה פתוחה, מהתקוע ביותר</span></h2>
-{% macro bcard(c) %}<a class="bcard t-{{ c.tone }}{% if c.noone %} noone{% endif %}{% if c.on %} on{% endif %}" href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}><span class="whead bhead"><span class="tname">{{ c.key }}</span>{% if c.role %}<span class="brole">{{ c.role }}</span>{% endif %}<small>{{ c.open }} פתוחות</small></span>
-<span class="bbody"><span class="leds" role="img" aria-label="{% for l in c.leds %}{{ l.title }}{% if not loop.last %}, {% endif %}{% endfor %}">{% for l in c.leds %}<span class="bled l-{{ l.s }}" title="{{ l.title }}"></span>{% endfor %}</span>
-{% if c.chips %}<span class="wchips">{% for ch in c.chips %}<span class="wchip {{ ch.tone }}">{{ ch.text }}</span>{% endfor %}</span>{% endif %}
-{% if c.oldest %}<small class="wworst">הכי ותיקה אצלו: {{ c.oldest }}</small>{% endif %}</span></a>{% endmacro %}
-<div class="wcards">{% for c in ball_cards[:ball_more] %}{{ bcard(c) }}{% endfor %}</div>
-{% if ball_cards|length > ball_more %}<details class="more"><summary>המשך: עוד {{ ball_cards|length - ball_more }} גורמים עם פתוחות</summary><div class="wcards">{% for c in ball_cards[ball_more:] %}{{ bcard(c) }}{% endfor %}</div></details>{% endif %}
-<p class="note wlegend">{% for k, v in ball_led.items() %}<span class="bled l-{{ k }}"></span> {{ v }} {% endfor %}</p>
+{% if can_manage %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">המשימות הקריטיות, הישנה ביותר קודם: פתוחות שהופיעו ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליהן {{ crit_merges }} משימות או יותר</span></h2>
+{% macro party(c) %}<div class="party{% if c.on %} on{% endif %}"><h3><a href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.key }}</a>{% if c.role %} <small>{{ c.role }}</small>{% endif %} <small>· {{ c.rows|length }} קריטיות</small></h3>
+{% for r in c.rows %}<div class="crow"><span class="ctext">{{ r.t['text'] }}{% if r.t['topic'] %} <small class="note">· {{ r.t['topic']|ctopic }}</small>{% endif %}</span><span class="wchips">{% if r.since_txt %}<span class="wchip">פתוחה מ-{{ r.since_txt }}</span>{% endif %}{% if r.seen %}<span class="wchip hot">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.merged %}<span class="wchip warm">{{ r.merged }} איחודים</span>{% endif %}</span></div>{% endfor %}</div>{% endmacro %}
+{% if ball_cards %}{% for c in ball_cards[:ball_more] %}{{ party(c) }}{% endfor %}
+{% if ball_cards|length > ball_more %}<details class="more"><summary>המשך: עוד {{ ball_cards|length - ball_more }} גורמים עם משימות קריטיות</summary>{% for c in ball_cards[ball_more:] %}{{ party(c) }}{% endfor %}</details>{% endif %}
+{% else %}<p class="note">אין משימות קריטיות פתוחות.</p>{% endif %}
 </section>{% endif %}
 </div>
 <aside class="sitestats" aria-labelledby="wait-h">
@@ -8845,6 +8849,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         kind_links=kind_links, work_kind=work_kind, kind_on=kind_on, comments=task_comments_map([t["id"] for t in open_t]),
         ball_cards=ball_cards, ball_more=BALL_CARDS_SHOWN, who=who, held=held, ball_led=BALL_LED,
+        crit_seen=CRITICAL_SEEN, crit_merges=CRITICAL_MERGES,
         clear_who=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         topic_cards=topic_cards, watch_cards=watch_cards, quiet_cards=quiet_cards, watch_more=WATCH_CARDS_SHOWN, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
