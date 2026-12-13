@@ -192,6 +192,9 @@ def extract_rows_checked(pdf_path, image_dir=None, layout=None):
     admin can map its columns by hand. Nothing is skipped without being reported."""
     rows = []
     unknown = []  # header cells of tables with no readable column layout
+    if isinstance(layout, dict):  # a person's mapping of a table the reader does not know
+        return extract_mapped(pdf_path, layout.get("columns") or [], layout.get("strategy", "lines"),
+                              layout.get("header")), []
     manual = {field: idx for idx, field in enumerate(layout) if field} if layout else None
     colmap = None  # field -> column index, from the last header row seen (it can be on an earlier page)
     pictures = []  # (row index, file name, page number)
@@ -274,6 +277,162 @@ def extract_rows_checked(pdf_path, image_dir=None, layout=None):
     for r in rows:
         r.setdefault("images", [])
     return rows, unknown
+
+
+# ---- Mapping the columns of a table the reader does not know ----------------------------------------
+# A file whose table has no '#' and 'משימה' header, or no lines at all, is scanned for its columns and
+# rows; a person then says what each column is, and the rows are read by that mapping.
+TEXT_TABLES = {"vertical_strategy": "text", "horizontal_strategy": "text", "snap_tolerance": 3,
+               "intersection_tolerance": 5}
+_HEADER_WORDS = [  # (label start, field), checked in order: a header cell is matched by its first words
+    ("מס", "number"), ("#", "number"), ("סעיף", "number"),
+    ("משימה", "task"), ("תיאור", "task"), ("פירוט", "task"), ("הנושא", "task"), ("פעולה", "task"),
+    ("לטיפול", "assignee"), ("אחראי", "assignee"), ("באחריות", "assignee"), ("אחריות", "assignee"),
+    ("גורם", "assignee"), ("מבצע", "assignee"),
+    ("יעד", "target"), ("תאריך", "target"), ("מועד", "target"), ('לו"ז', "target"), ("לוז", "target"),
+    ("עדכון", "update"), ("הערות", "update"), ("סטטוס", "update"), ("מצב", "update"),
+    ("נושא", "topic"), ("תחום", "topic"), ("פרק", "topic"),
+]
+_NUM = re.compile(r"^\d{1,3}(\.\d{1,2})?\.?$")
+_DATEISH = re.compile(r"\d{1,2}[./]\d{1,2}([./]\d{2,4})?")
+
+
+def _header_field(text):
+    t = " ".join((text or "").replace("'", "").split())
+    for word, field in _HEADER_WORDS:
+        if t == word or t.startswith(word):
+            return field
+    return ""
+
+
+def _tables_of(page, strategy):
+    try:
+        return page.find_tables(TEXT_TABLES) if strategy == "text" else page.find_tables()
+    except Exception:  # a page the table finder cannot read is skipped, never fatal
+        return []
+
+
+def guess_columns(header, sample):
+    """The likely field of each column: by its header label first, then by its content
+    (dates -> target, short numbers -> number, the longest text -> task). Each field is used once."""
+    n = max([len(header or [])] + [len(r) for r in sample] or [0])
+    guess = [""] * n
+    used = set()
+    for i, h in enumerate(header or []):
+        f = _header_field(h)
+        if f and f not in used:
+            guess[i], used = f, used | {f}
+    cols = [[(r[i] if i < len(r) else "") for r in sample] for i in range(n)]
+
+    def share(i, rx):
+        vals = [c for c in cols[i] if c]
+        return sum(bool(rx.search(c) if rx is _DATEISH else rx.match(c)) for c in vals) / len(vals) if vals else 0
+    for field, rx in (("number", _NUM), ("target", _DATEISH)):
+        if field in used:
+            continue
+        best = max((i for i in range(n) if not guess[i]), key=lambda i: share(i, rx), default=None)
+        if best is not None and share(best, rx) >= 0.6:
+            guess[best], used = field, used | {field}
+    if "task" not in used:
+        free = [i for i in range(n) if not guess[i]]
+        if free:
+            best = max(free, key=lambda i: sum(len(c) for c in cols[i]))
+            guess[best], used = "task", used | {"task"}
+    if "assignee" not in used:  # names: a column of one to three words that are not dates or numbers
+        def names(i):
+            vals = [c for c in cols[i] if c]
+            ok = [c for c in vals if 1 <= len(c.split()) <= 3 and not _DATEISH.search(c) and not _NUM.match(c)]
+            return len(ok) / len(vals) if vals else 0
+        free = [i for i in range(n) if not guess[i]]
+        best = max(free, key=names, default=None)
+        if best is not None and names(best) >= 0.6:
+            guess[best] = "assignee"
+    return guess
+
+
+def scan_tables(pdf_path, sample_rows=8):
+    """What the file holds, for mapping its columns by hand: whether it has text at all (a scanned image has
+    none), and its tables, as they are drawn (lines) or, when there are none, as aligned text. The widest
+    common shape is first. Each: strategy, columns, header (cells of a first row that names columns), sample
+    rows, total rows, and the guessed field of each column."""
+    shapes = {}
+    has_text = False
+    with pdfplumber.open(pdf_path) as pdf:
+        for strategy in ("lines", "text"):
+            for page in pdf.pages:
+                if page.chars:
+                    has_text = True
+                for table in _tables_of(page, strategy):
+                    data = [[fix_visual(c or "") for c in row] for row in (table.extract() or []) if row]
+                    data = [r for r in data if any(r)]
+                    if not data or len(data[0]) < 2:
+                        continue
+                    key = (strategy, len(data[0]))
+                    shape = shapes.setdefault(key, {"strategy": strategy, "columns": len(data[0]), "header": None,
+                                                    "sample": [], "rows": 0})
+                    for r in data:
+                        if len(r) != shape["columns"]:
+                            continue
+                        if shape["header"] is None and sum(bool(_header_field(c)) for c in r) >= 2:
+                            shape["header"] = r
+                            continue
+                        if shape["header"] is not None and r == shape["header"]:
+                            continue  # the header repeated on every page
+                        shape["rows"] += 1
+                        if len(shape["sample"]) < sample_rows:
+                            shape["sample"].append(r)
+            if any(k[0] == strategy and v["rows"] >= 2 for k, v in shapes.items()):
+                break  # drawn tables found: aligned text is not needed
+    tables = sorted((v for v in shapes.values() if v["rows"] >= 1),
+                    key=lambda v: (v["strategy"] != "lines", -v["rows"] * min(v["columns"], 8)))
+    for t in tables:
+        t["guess"] = guess_columns(t["header"], t["sample"])
+    return {"has_text": has_text, "tables": tables[:3]}
+
+
+def extract_mapped(pdf_path, columns, strategy="lines", header=None):
+    """Rows read by a person's mapping: columns is the field of each column, left to right ('' to ignore).
+    Without a number column the rows are numbered in order. A row with wording only in the task column
+    continues the task above it (a long task wraps onto the next line in a table without lines)."""
+    idx = {f: i for i, f in enumerate(columns) if f}
+    if "task" not in idx:
+        return []
+    rows = []
+    with pdfplumber.open(pdf_path) as pdf:
+        current_date = None
+        for page in pdf.pages:
+            tables = _tables_of(page, strategy)
+            current_date = (meeting_date_of_page(page) or header_date_of_page(page, tables, current_date is None)
+                            or current_date)
+            for table in tables:
+                for raw in table.extract() or []:
+                    if not raw or len(raw) < len(columns):
+                        continue
+                    cells = [fix_visual(c or "") for c in raw]
+                    if header and cells[:len(header)] == list(header):
+                        continue  # the header row the person marked, repeated on each page
+                    get = lambda f: cells[idx[f]] if f in idx else ""
+                    task = get("task")
+                    if not task or sum(bool(_header_field(c)) for c in cells) >= 2:
+                        continue  # an empty row, or the header row
+                    number = get("number").rstrip(".")
+                    others = [get(f) for f in ("assignee", "target", "topic", "update") if f in idx]
+                    if "number" in idx and not _NUM.match(number or "-"):
+                        if rows and not any(others):
+                            rows[-1]["task"] += " " + task  # the task wraps onto a row without a number
+                        continue
+                    if "number" not in idx:
+                        if rows and not any(others) and strategy == "text":
+                            rows[-1]["task"] += " " + task
+                            continue
+                        number = str(len(rows) + 1)
+                    row = {"number": number, "topic": get("topic"), "task": task, "assignee": get("assignee"),
+                           "update": get("update"), "target": get("target"), "meeting_date": current_date,
+                           "images": []}
+                    row["subject"] = subject_of(task)
+                    row["flags"] = flags_of(row)
+                    rows.append(row)
+    return rows
 
 
 if __name__ == "__main__":

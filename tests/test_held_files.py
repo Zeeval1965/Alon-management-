@@ -40,7 +40,9 @@ class HeldFilesTests(AppTestCase):
 
     def test_advice_for_a_file_without_rows(self):
         self.held(reason="לא נמצאו שורות בקובץ", filename="אישור יציקה.pdf")
-        self.assertIn("נראה שזה לא פרוטוקול", self.page())
+        html = self.page()
+        self.assertIn("מיפוי עמודות", html)  # the table may just be unread: mapping its columns is offered
+        self.assertIn("התעלם", html)
 
     def test_date_is_required_when_the_file_has_none(self):
         self.held()
