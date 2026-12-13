@@ -6,3 +6,5 @@ gunicorn
 google-api-python-client
 google-auth
 flask-wtf
+reportlab
+python-bidi
