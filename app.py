@@ -3041,7 +3041,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -4960,6 +4960,82 @@ def site_print_clear(site_id):
     return redirect(url_for("site_print", site_id=site_id))
 
 
+PDF_SECTIONS = [  # status group -> section title, in the order they appear in the file
+    ("open", "משימות פתוחות"), ("info", "לידיעה"), ("decision", "החלטות"),
+    ("done", "בוצעו"), ("cancel", "בוטלו"),
+]
+
+
+def _pdf_group(status):
+    if status == "לידיעה":
+        return "info"
+    if status == "החלטה":
+        return "decision"
+    if status == "בוצע":
+        return "done"
+    if status == "בוטלה":
+        return "cancel"
+    return "open"
+
+
+@app.route("/sites/<int:site_id>/tasks.pdf")
+def site_tasks_pdf(site_id):
+    """Every task of the site as a PDF: open, for information, decisions, done and cancelled. Decisions
+    recorded apart from tasks and rows of protocols not yet approved are added only for those who may see them."""
+    import tasks_pdf
+    from urllib.parse import quote
+    from flask import Response
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    people = _linked_people(site_id)
+    heads = {t["id"]: t for t in tasks}
+
+    def target_of(t):
+        txt = (t["target_text"] or "").strip()
+        return txt or (_ddmmyy_dot(t["target_date"]) if t["target_date"] else "")
+
+    def row_of(t):
+        text = t["text"] or ""
+        parent = heads.get(t["parent_task_id"]) if t["parent_task_id"] else None
+        if parent is not None:
+            text = f"(תת-משימה של {task_label(parent, site_id)}) {text}"
+        names = ", ".join(p["name"] for p in people.get(t["id"], []) if p["name"])
+        return {"no": task_label(t, site_id), "topic": clean_topic(t["topic"]) or "", "text": text,
+                "people": names or (t["assignee_text"] or ""), "target": target_of(t), "status": t["status"] or ""}
+
+    groups = {k: [] for k, _ in PDF_SECTIONS}
+    for t in sorted(tasks, key=lambda t: (clean_topic(t["topic"]) or "￿", t["seq"] or 0, t["public_no"] or "")):
+        groups[_pdf_group(t["status"])].append(row_of(t))
+    if may_open(me, site_id, "decisions_view"):
+        for d in db().execute("SELECT * FROM decisions WHERE site_id=? ORDER BY topic, decided_on, id",
+                              (site_id,)).fetchall():
+            groups["decision"].append({"no": _ddmmyy_dot(d["decided_on"]) if d["decided_on"] else "", "topic": clean_topic(d["topic"]) or "",
+                                       "text": d["text"] or "", "people": "", "target": "", "status": "החלטה"})
+    sections = [(title, "", groups[k]) for k, title in PDF_SECTIONS]
+    # Rows of protocols not yet approved: only for those who take in protocols (others see nothing before approval).
+    drafts = []
+    if may_open(me, site_id, "protocol_desk"):
+        for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status='draft' ORDER BY meeting_date, id",
+                              (site_id,)).fetchall():
+            src = f"{_ddmmyy_dot(m['meeting_date']) if m['meeting_date'] else 'ללא תאריך'} · {protocol_title(m)}"
+            for r in json.loads(m["staged_rows"] or "[]"):
+                if r.get("skip"):
+                    continue
+                drafts.append({"no": f"{r.get('number') or ''} · {src}".strip(" ·"), "topic": clean_topic(r.get("topic")) or "",
+                               "text": r.get("task") or "", "people": r.get("assignee") or "",
+                               "target": r.get("target") or "", "status": "טרם אושרה"})
+        sections.append(("טרם אושרו לפרסום", "שורות מפרוטוקולים שעדיין לא אושרו. הן אינן משימות עד האישור.", drafts))
+    total = sum(len(g) for g in groups.values())
+    summary = f"סה\"כ {total}: " + ", ".join(f"{title} {len(groups[k])}" for k, title in PDF_SECTIONS)
+    if drafts:
+        summary += f". טרם אושרו לפרסום: {len(drafts)}"
+    data = tasks_pdf.build_tasks_pdf(s["name"], dt.datetime.now().strftime("%d.%m.%Y %H:%M"), sections, summary)
+    fname = f"משימות - {s['name']} - {dt.date.today().strftime('%d.%m.%y')}.pdf"
+    return Response(data, mimetype="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename=\"tasks-site-{site_id}.pdf\"; filename*=UTF-8''{quote(fname)}"})
+
+
 def _wants_json():
     """Forms sent by the page's script (fetch) want a result, not a redirect."""
     return request.headers.get("X-Requested-With") == "fetch"
@@ -5756,6 +5832,7 @@ def site_search(site_id, embed=False):
 <a href="{{ url_for('site_search', site_id=s['id'], view='info') }}">לידיעה</a>
 <a href="{{ url_for('site_search', site_id=s['id'], kind='החלטות') }}">כל ההחלטות</a>
 <a href="{{ url_for('site_search', site_id=s['id'], view='repeat3') }}">חזרו 3 פעמים ומעלה</a>
+<a href="{{ url_for('site_tasks_pdf', site_id=s['id']) }}" download>ייצוא כל המשימות ל-PDF</a>
 <a href="{{ url_for('site_protocol_search', site_id=s['id']) }}">חיפוש בכל הפרוטוקולים</a>
 <a href="{{ url_for('site_warnings', site_id=s['id']) }}">ללא שיוך</a>
 </div>
@@ -8496,7 +8573,7 @@ def site_view(site_id):
 <option value="late" {% if sort == 'late' %}selected{% endif %}>ימים עד היעד (באיחור קודם)</option>
 <option value="moves" {% if sort == 'moves' %}selected{% endif %}>מספר דחיות (הרבה קודם)</option>
 <option value="opened" {% if sort == 'opened' %}selected{% endif %}>תאריך פתיחה (הוותיקות קודם)</option>
-</select> <button>מיין</button></form></div>
+</select> <button>מיין</button></form><a class="pdfx" href="{{ url_for('site_tasks_pdf', site_id=s['id']) }}" download title="כל המשימות של האתר, בכל הסטטוסים">ייצוא כל המשימות ל-PDF</a></div>
 {% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}{% if who %}<p class="topicon">אצל: <b>{{ who }}</b> <a href="{{ clear_who }}">הצגת כולם ✕</a></p>{% endif %}
 {% if unit_links %}<nav class="chips" aria-label="לפי בניין ודירה"><a href="{{ url_for('site_view', site_id=s['id'], f=f, topic=topic, sort=sort or None) }}#open-h"{% if not unit %} class="on"{% endif %}>כל הדירות</a>{% for c in unit_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
@@ -8747,6 +8824,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
 .zgrid .zmoved{background:#FDE7D2;color:#8A3F00}
 .late-pill{background:#FDE2E1;color:#8E1B1B}
 .otop form{margin:0}
+.pdfx{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid #5B2C91;border-radius:999px;color:#5B2C91;background:#fff;text-decoration:none;font-size:14px;white-space:nowrap}
 </style>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
         s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
