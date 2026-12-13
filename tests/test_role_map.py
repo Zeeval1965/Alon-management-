@@ -94,3 +94,38 @@ class RoleMapPageTests(AppTestCase):
         self.assertEqual(role("el@x"), "יועץ חשמל")  # not marked: unchanged
         self.assertEqual(self.db_val("SELECT role FROM contacts WHERE email='arch@x'"), "אדריכלית")
         self.assertIsNotNone(self.db_val("SELECT 1 FROM audit_log WHERE action='שינוי תפקיד'"))
+
+
+class RolesFromContactsListTests(AppTestCase):
+    """The roles proposed come from the contacts list: the role on each person's card."""
+
+    def test_names_from_the_contacts_file(self):
+        cases = {'מנה"פ קבלן': A.PM_CON, "מהנדס ביצוע - שגרוואי": "קבלן", "מהנדסת ביצוע": "קבלן",
+                 "שינוי דיירים": "קבלן", "פיתוח": "יועצים", "תיאום מערכות": "יועצים", "מנהל בים": "יועצים",
+                 "פיקוח": "מפקח", "קבלן פיתוח": None, "מנהלה": None}
+        for name, want in cases.items():
+            self.assertEqual(A.fixed_role(name)[0], want, name)
+        self.assertEqual(A.fixed_role('מנה"פ'), (A.PM_DEV, True))
+        self.assertEqual(A._site_role_of("פיקוח"), "פיקוח")  # an import never makes a supervisor
+
+    def test_plan_uses_the_card_role_and_never_premarks_a_supervisor(self):
+        with A.app.app_context():
+            d = A.db()
+            rows = {}
+            for email, first, site_role, card in [("a@x", "סאלח", "יועצים", 'מנה"פ קבלן'),
+                                                  ("b@x", "זאב", "פיקוח", "פיקוח"),
+                                                  ("c@x", "ארי", "קבלן", "קבלן")]:
+                cid = d.execute("INSERT INTO contacts(email, first_name, role) VALUES (?,?,?)", (email, first, card)).lastrowid
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,?)", (cid, site_role))
+                rows[first] = cid
+            d.commit()
+        h = self.login("admin@test").get("/admin/role-map").get_data(as_text=True)
+        self.assertIn("סאלח", h)
+        self.assertIn("בכרטיס: מנה\"פ קבלן", h.replace("&#34;", '"').replace("&quot;", '"'))
+        self.assertIn("נותן הרשאת עריכה", h)
+        self.assertNotIn("ארי", h)  # nothing to change
+        with A.app.app_context():
+            plan = {p["name"]: p for p in A.role_map_plan()}
+        self.assertEqual(plan["סאלח"]["to"], A.PM_CON)
+        self.assertEqual(plan["זאב"]["to"], "מפקח")
+        self.assertTrue(plan["זאב"]["edit"])
