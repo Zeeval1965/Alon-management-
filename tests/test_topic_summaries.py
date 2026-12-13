@@ -88,3 +88,37 @@ class TopicSummaryTests(AppTestCase):
         self.assertNotRegex(split, r'name="task" value="\d+" checked')
         self.assertIn("/sites/1/topic-model", c.get("/sites/1/manage").get_data(as_text=True))
         self.assertIn("/sites/1/summaries", c.get("/sites/1/manage").get_data(as_text=True))
+
+    def test_bundle_links_the_tasks_and_shows_status_today(self):
+        c = self.login("sup@test")
+        self._save(c, title="שחרור עשן - מקבץ")
+        sid = self.db_val("SELECT id FROM topic_summaries")
+        c.post(f"/tasks/{self.ids[0]}/status", data={"status": "בוצע"})
+        page = c.get(f"/sites/1/summaries/{sid}").get_data(as_text=True)
+        self.assertIn("2 עדיין פתוחות", page)
+        self.assertIn("בוצע", page)
+        home = c.get("/sites/1").get_data(as_text=True)
+        self.assertIn("במקבץ: <a", home)
+        self.assertIn(f"/sites/1/summaries/{sid}\"", home)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE merged_into IS NOT NULL"), 0)  # nothing merged
+        self.assertEqual(self.login("owner@test").get(f"/sites/1/summaries/{sid}").status_code, 200)
+        self.login("sup@test").post("/sites/1/summaries", data={"action": "delete", "summary_id": sid})
+        self.assertNotIn("במקבץ:", self.login("sup@test").get("/sites/1").get_data(as_text=True))
+
+    def test_merge_checked_into_the_oldest(self):
+        c = self.login("sup@test")
+        r = c.post("/sites/1/topic-model", data={"action": "set_topic", "back": "split", "topic": "שחרור עשן",
+                                                 "merge": "1", "task": [str(i) for i in self.ids + [self.other]]})
+        self.assertEqual(r.status_code, 302)
+        head = self.ids[1]  # created 2026-01-01, the oldest
+        self.assertIsNone(self.db_val("SELECT merged_into FROM tasks WHERE id=?", (head,)))
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE merged_into=?", (head,)), 2)
+        self.assertIsNone(self.db_val("SELECT merged_into FROM tasks WHERE id=?", (self.other,)))  # other site untouched
+        self.assertIsNone(self.db_val("SELECT topic_set FROM tasks WHERE id=?", (head,)))  # merge does not set topics
+
+    def test_merge_needs_two_and_the_supervisor(self):
+        self.login("sup@test").post("/sites/1/topic-model", data={"action": "set_topic", "merge": "1", "task": [str(self.ids[0])]})
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE merged_into IS NOT NULL"), 0)
+        r = self.login("owner@test").post("/sites/1/topic-model", data={"merge": "1", "task": [str(i) for i in self.ids]})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE merged_into IS NOT NULL"), 0)
