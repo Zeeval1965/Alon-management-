@@ -87,7 +87,7 @@ def _cell(text, width, style):
     return Paragraph("<br/>".join(escape(visual(ln)) for ln in lines) or "&nbsp;", style)
 
 
-def build_tasks_pdf(site_name, made_on, sections, summary=""):
+def build_tasks_pdf(site_name, made_on, sections, summary="", doc_heading=None, label="משימות"):
     """sections: [(title, note, rows)], rows: dicts with the COLUMNS keys. Returns the PDF as bytes.
     Columns are laid out right to left, so the first column of COLUMNS is the rightmost one."""
     _register_fonts()
@@ -103,7 +103,7 @@ def build_tasks_pdf(site_name, made_on, sections, summary=""):
     widths = [w * cm for _, _, w in cols]
     pad = 4
 
-    story = [Paragraph(escape(visual(f"משימות האתר – {site_name}")), title),
+    story = [Paragraph(escape(visual(doc_heading or f"משימות האתר – {site_name}")), title),
              Paragraph(escape(visual(f"הופק {made_on}")), sub)]
     if summary:
         story.append(Paragraph(escape(visual(summary)), sub))
@@ -133,13 +133,13 @@ def build_tasks_pdf(site_name, made_on, sections, summary=""):
         canvas.saveState()
         canvas.setFont(FONT, 8)
         canvas.setFillColor(colors.HexColor("#777777"))
-        canvas.drawRightString(PAGE[0] - MARGIN, 0.55 * cm, visual(f"{site_name} · משימות · הופק {made_on}"))
+        canvas.drawRightString(PAGE[0] - MARGIN, 0.55 * cm, visual(f"{site_name} · {label} · הופק {made_on}"))
         canvas.drawString(MARGIN, 0.55 * cm, visual(f"עמוד {doc.page}"))
         canvas.restoreState()
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=PAGE, leftMargin=MARGIN, rightMargin=MARGIN,
-                            topMargin=MARGIN, bottomMargin=MARGIN, title=f"משימות - {site_name}",
+                            topMargin=MARGIN, bottomMargin=MARGIN, title=doc_heading or f"משימות - {site_name}",
                             author="ניהול פרוטוקולים")
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()

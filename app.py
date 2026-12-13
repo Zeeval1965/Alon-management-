@@ -158,6 +158,11 @@ CREATE TABLE IF NOT EXISTS task_keywords (
   task_id INTEGER NOT NULL, keyword TEXT NOT NULL, PRIMARY KEY(task_id, keyword)
 );
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS topic_summaries (
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
+  created_by TEXT, rows TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS topic_summaries_site ON topic_summaries(site_id, created_at);
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, site_id INTEGER, actor TEXT, action TEXT NOT NULL, detail TEXT
 );
@@ -3045,7 +3050,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -4982,6 +4987,86 @@ def _pdf_group(status):
     return "open"
 
 
+def topic_summaries_latest(site_id, n=10):
+    return db().execute("SELECT id, title, created_at, created_by, rows FROM topic_summaries WHERE site_id=? "
+                        "ORDER BY created_at DESC, id DESC LIMIT ?", (site_id, n)).fetchall()
+
+
+@app.route("/sites/<int:site_id>/summaries", methods=["GET", "POST"])
+def topic_summaries_view(site_id):
+    """Topic summaries: the items checked on the topic page, kept as a document under a title, each exported as PDF.
+    The wording is frozen as it was on the day of saving. Saving and deleting: the supervisor (task managers)."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    manage = is_task_manager(me, site_id)
+    if request.method == "POST":
+        if not manage:
+            abort(403)
+        if request.form.get("action") == "delete":
+            sid = request.form.get("summary_id", type=int)
+            row = db().execute("SELECT title FROM topic_summaries WHERE id=? AND site_id=?", (sid, site_id)).fetchone()
+            if row:
+                db().execute("DELETE FROM topic_summaries WHERE id=?", (sid,))
+                audit(site_id, "מחיקת סיכום", row["title"])
+                db().commit()
+                flash(f"הסיכום \"{row['title']}\" נמחק.")
+            return redirect(url_for("topic_summaries_view", site_id=site_id))
+        title = (request.form.get("summary_title") or "").strip().strip("-– ").strip()[:200]
+        ids = [int(x) for x in request.form.getlist("task") if x.isdigit()]
+        tasks = db().execute(f"SELECT * FROM tasks WHERE site_id=? AND id IN ({','.join('?' * len(ids)) or 'NULL'})",
+                             (site_id, *ids)).fetchall() if ids else []
+        if not title or not tasks:
+            flash("לא נשמר: צריך כותרת וסעיף מסומן אחד לפחות.")
+            return redirect(url_for("topic_model_view", site_id=site_id) + "#split")
+        people = _linked_people(site_id)
+        rows = []
+        for t in sorted(tasks, key=lambda t: (t["created_at"] or "", t["id"])):
+            names = ", ".join(p["name"] for p in people.get(t["id"], []) if p["name"])
+            rows.append({"no": task_label(t, site_id), "date": _ddmmyy_dot(t["created_at"][:10]) if t["created_at"] else "",
+                         "topic": clean_topic(t["topic"]) or "", "text": t["text"] or "",
+                         "people": names or (t["assignee_text"] or ""), "status": t["status"] or "", "task_id": t["id"],
+                         "target": (t["target_text"] or "").strip() or (_ddmmyy_dot(t["target_date"]) if t["target_date"] else "")})
+        who = f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]
+        cur = db().execute("INSERT INTO topic_summaries(site_id, title, created_at, created_by, rows) VALUES (?,?,?,?,?)",
+                           (site_id, title, dt.datetime.now().isoformat(timespec="minutes"), who,
+                            json.dumps(rows, ensure_ascii=False)))
+        audit(site_id, "שמירת סיכום", f"{title}: {len(rows)} סעיפים")
+        db().commit()
+        flash(f"הסיכום \"{title}\" נשמר עם {len(rows)} סעיפים.")
+        return redirect(url_for("topic_summaries_view", site_id=site_id, new=cur.lastrowid))
+    items = db().execute("SELECT * FROM topic_summaries WHERE site_id=? ORDER BY created_at DESC, id DESC", (site_id,)).fetchall()
+    return page("סיכומי נושא", """
+<p class="note">סעיפים שסומנו במסך <a href="{{ url_for('topic_model_view', site_id=s['id']) }}">זיהוי נושאים</a> ונשמרו כמסמך עם כותרת.
+הנוסח נשמר כפי שהיה ביום השמירה. כל סיכום יוצא כקובץ PDF.</p>
+{% if items %}<table class="cards"><tr><th>כותרת</th><th>נשמר</th><th>סעיפים</th><th>קובץ</th>{% if manage %}<th></th>{% endif %}</tr>
+{% for x in items %}<tr{% if x['id'] == new %} style="background:#FFF8E1"{% endif %}><td data-label="כותרת"><b>{{ x['title'] }}</b></td>
+<td data-label="נשמר">{{ x['created_at'][:10]|ddmmyy }}{% if x['created_by'] %} · {{ x['created_by'] }}{% endif %}</td>
+<td data-label="סעיפים">{{ counts[x['id']] }}</td>
+<td data-label="קובץ"><a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=x['id']) }}" download>הורדת PDF</a></td>
+{% if manage %}<td><form method="post" onsubmit="return confirm('למחוק את הסיכום?')" style="margin:0"><input type="hidden" name="action" value="delete"><input type="hidden" name="summary_id" value="{{ x['id'] }}"><button class="secondary">מחיקה</button></form></td>{% endif %}</tr>{% endfor %}</table>
+{% else %}<p>עדיין אין סיכומים. מסמנים סעיפים במסך זיהוי נושאים ולוחצים "שמירת המסומנות כסיכום".</p>{% endif %}
+""", s=s, items=items, manage=manage, new=request.args.get("new", type=int),
+                counts={x["id"]: len(json.loads(x["rows"] or "[]")) for x in items})
+
+
+@app.route("/sites/<int:site_id>/summaries/<int:summary_id>.pdf")
+def topic_summary_pdf(site_id, summary_id):
+    import tasks_pdf
+    from urllib.parse import quote
+    from flask import Response
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    x = db().execute("SELECT * FROM topic_summaries WHERE id=? AND site_id=?", (summary_id, site_id)).fetchone() or abort(404)
+    rows = json.loads(x["rows"] or "[]")
+    saved = _ddmmyy_dot(x["created_at"][:10])
+    data = tasks_pdf.build_tasks_pdf(
+        s["name"], saved, [("סעיפים", "", rows)],
+        summary=f"{s['name']} · נשמר {saved}" + (f" על ידי {x['created_by']}" if x["created_by"] else "") + f" · {len(rows)} סעיפים · הנוסח כפי שהיה ביום השמירה",
+        doc_heading=x["title"], label=x["title"][:60])
+    fname = f"{x['title']} - {saved}.pdf".replace("/", "-")
+    return Response(data, mimetype="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename=\"summary-{summary_id}.pdf\"; filename*=UTF-8''{quote(fname)}"})
+
+
 @app.route("/sites/<int:site_id>/tasks.pdf")
 def site_tasks_pdf(site_id):
     """Every task of the site as a PDF: open, for information, decisions, done and cancelled. Decisions
@@ -6896,6 +6981,7 @@ SITE_HUB = [
     ("מעקב ורצף לאורך פרוטוקולים", [
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
         ("זיהוי נושאים", "topic_model_view", "הצעות: פירוק נושאים גדולים, נושא למשימות בלי נושא, משימות חדשות", None),
+        ("סיכומי נושא", "topic_summaries_view", "סעיפים שנשמרו כמסמך עם כותרת, להורדה כ-PDF", None),
         ("חוטי נושא", "topic_threads_view", "כל ההיסטוריה של נושא אחד", None),
     ]),
     ("משימות ואנשים", [
@@ -8523,6 +8609,10 @@ def site_view(site_id):
 {% if ball_cards|length > ball_more %}<details class="more"><summary>המשך: עוד {{ ball_cards|length - ball_more }} גורמים עם משימות קריטיות</summary>{% for c in ball_cards[ball_more:] %}{{ party(c) }}{% endfor %}</details>{% endif %}
 {% else %}<p class="note">אין משימות קריטיות פתוחות.</p>{% endif %}
 </section>{% endif %}
+<section aria-labelledby="sum-h"><h2 id="sum-h">סיכומי נושא <span class="note"><a href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">כל הסיכומים</a> · <a href="{{ url_for('topic_model_view', site_id=s['id']) }}">זיהוי נושאים</a></span></h2>
+{% if summaries %}<div class="panel" style="padding:6px 14px">{% for x in summaries %}<div style="display:flex;gap:8px;align-items:baseline;padding:6px 0;border-top:{{ '0' if loop.first else '1px solid #F0F1F3' }}"><a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=x['id']) }}" download>{{ x['title'] }}</a><small class="note" style="margin-inline-start:auto;white-space:nowrap">{{ x['created_at'][:10]|ddmmyy }}</small></div>{% endfor %}</div>
+{% else %}<p class="note">עדיין אין סיכומים. מסמנים סעיפים במסך זיהוי נושאים ושומרים אותם כסיכום.</p>{% endif %}
+</section>
 </div>
 <aside class="sitestats" aria-labelledby="wait-h">
 <h2 id="wait-h">מחכה לטיפולך</h2>
@@ -8849,7 +8939,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         kind_links=kind_links, work_kind=work_kind, kind_on=kind_on, comments=task_comments_map([t["id"] for t in open_t]),
         ball_cards=ball_cards, ball_more=BALL_CARDS_SHOWN, who=who, held=held, ball_led=BALL_LED,
-        crit_seen=CRITICAL_SEEN, crit_merges=CRITICAL_MERGES,
+        crit_seen=CRITICAL_SEEN, crit_merges=CRITICAL_MERGES, summaries=topic_summaries_latest(site_id),
         clear_who=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         topic_cards=topic_cards, watch_cards=watch_cards, quiet_cards=quiet_cards, watch_more=WATCH_CARDS_SHOWN, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
         clear_topic=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
@@ -9813,8 +9903,9 @@ def topic_model_view(site_id):
 {% for g in splits %}<div class="panel"><h3 style="margin-top:0">{{ g.topic }} <span class="note">{{ g.size }} משימות</span></h3>
 {% for sub in g.subs %}<details class="more"><summary>{{ sub.label }} · {{ sub.ids|length }} משימות{% if sub.existing %} <span class="pill s-done">נושא קיים</span>{% else %} <span class="note">לפי הצירוף "{{ sub.phrase }}"</span>{% endif %}</summary>
 <form method="post"><input type="hidden" name="action" value="set_topic"><input type="hidden" name="back" value="split">
-{% for tid in sub.ids %}<label class="tmrow"><input type="checkbox" name="task" value="{{ tid }}" checked> <span>{{ by_id[tid]['public_no']|pubno }} · {{ by_id[tid]['text'] }}</span></label>{% endfor %}
-<p class="tmact"><label>שם הנושא <input name="topic" value="{{ sub.label }}" list="tm-topics" required></label> <button class="primary">העברת המסומנות לנושא</button></p></form></details>{% endfor %}
+{% for tid in sub.ids %}<label class="tmrow"><input type="checkbox" name="task" value="{{ tid }}"> <span>{{ by_id[tid]['public_no']|pubno }} · {{ by_id[tid]['text'] }}</span></label>{% endfor %}
+<p class="tmact"><label>שם הנושא <input name="topic" value="{{ sub.label }}" list="tm-topics" required></label> <button class="primary">העברת המסומנות לנושא</button></p>
+<p class="tmact"><label>כותרת לסיכום <input name="summary_title" value="{{ sub.label }} - " maxlength="200" style="min-width:280px"></label> <button class="secondary" formaction="{{ url_for('topic_summaries_view', site_id=s['id']) }}">שמירת המסומנות כסיכום (PDF)</button></p></form></details>{% endfor %}
 </div>{% else %}<p class="note">אין נושא גדול שאפשר לפרק.</p>{% endfor %}
 
 <h2 id="none">משימות בלי נושא</h2>
