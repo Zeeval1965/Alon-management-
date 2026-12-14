@@ -27,7 +27,7 @@ import topic_model
 import search_engine
 import threads as thread_engine
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
-                             extract_supervision_items, fix_visual, looks_like_heading)
+                             extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped)
 
 DB_PATH = os.environ.get("APP_DB", os.path.join(os.path.dirname(__file__), "app.db"))
 SCHEMA = """
@@ -73,6 +73,10 @@ CREATE TABLE IF NOT EXISTS mail_review (
   id INTEGER PRIMARY KEY, message_id TEXT, received TEXT, sender TEXT, subject TEXT,
   site_id INTEGER, kind TEXT, reason TEXT, filename TEXT, file_path TEXT, recipients TEXT,
   status TEXT DEFAULT 'ממתין'
+);
+CREATE TABLE IF NOT EXISTS column_templates (
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, signature TEXT NOT NULL, layout TEXT NOT NULL,
+  created_at TEXT, created_by TEXT, UNIQUE(site_id, signature)
 );
 CREATE TABLE IF NOT EXISTS intake_log (
   id INTEGER PRIMARY KEY, created_at TEXT, site_id INTEGER, meeting_id INTEGER,
@@ -3077,7 +3081,7 @@ SECTION_OF = {
     "supervision_view": "supervision",
     "plans_view": "plans", "plan_file": "plans",
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
-    "yellow_view": "protocols", "protocol_desk": "protocols", "catch_up_check": "protocols", "catch_up": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
+    "yellow_view": "protocols", "protocol_desk": "protocols", "catch_up_check": "protocols", "catch_up": "protocols", "review_columns": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
@@ -9114,7 +9118,7 @@ def admin_overview():
 אתר: <select name="site_id" required><option value="" {% if not r['site_id'] %}selected{% endif %}>בחר אתר</option>{% for s in sites_kw %}<option value="{{ s['id'] }}" {% if s['id']==r['site_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}</select>
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
-<p style="margin:8px 0 4px"><button name="mode" value="open" class="primary">פתח ובדוק</button>
+<p style="margin:8px 0 4px">{% if needs_mapping(r) %}<a href="{{ url_for('review_columns', review_id=r['id']) }}" class="primary" style="padding:8px 12px;border-radius:8px;text-decoration:none">מיפוי עמודות</a> {% endif %}<button name="mode" value="open" class="primary">פתח ובדוק</button>
 <button formaction="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" formnovalidate class="secondary">התעלם</button></p>
 <details><summary class="note" style="cursor:pointer">עוד אפשרויות</summary>
 <p style="margin:6px 0"><button name="mode" value="keep_both" class="secondary">קלוט</button> <span class="note">שמירה כטיוטה בלי לפתוח אותה</span></p>
@@ -9192,8 +9196,9 @@ HELD_ADVICE = [
     ("כבר יש סיכום אחר לאותו תאריך", "אם זו פגישה נוספת באותו יום (למשל פגישת תיאום אחרת), לחצו 'פתח ובדוק' "
                                       "או 'קלוט': שני הסיכומים יישמרו. אם זו גרסה מתוקנת של אותו סיכום, "
                                       "בחרו ב'עוד אפשרויות' את 'קלוט והחלף טיוטה קיימת'."),
-    ("לא נמצאו שורות בקובץ", "נראה שזה לא פרוטוקול (אין בו טבלת משימות). לחצו 'התעלם'."),
-    ("תבנית טבלה לא מזוהה", "בחרו לכל עמודה מה היא מכילה, ואז לחצו 'פתח ובדוק'."),
+    ("לא נמצאו שורות בקובץ", "הטבלה בקובץ לא נקראה. לחצו 'מיפוי עמודות' ואמרו מה כל עמודה. "
+                             "אם זה לא סיכום פגישה (למשל אישור יציקה), לחצו 'התעלם'."),
+    ("תבנית טבלה לא מזוהה", "לחצו 'מיפוי עמודות' ובחרו לכל עמודה מה היא מכילה."),
     ("התאריך בשם הקובץ שונה", "בחרו את התאריך הנכון ולחצו 'פתח ובדוק'."),
     ("מייל בלי קובץ PDF", "אין כאן קובץ לקלוט. לחצו 'התעלם'."),
 ]
@@ -9281,6 +9286,12 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
 def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, meta, mode,
                    fallback_date, layout, force_date):
     rows = extract_rows(tmp_path, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)), layout=layout)
+    if not rows and layout is None:
+        saved = saved_column_layout(site_id, tmp_path)  # a table of this shape was mapped once on this site
+        if saved:
+            layout = saved
+            rows = extract_rows(tmp_path, layout=saved)
+            _log_intake(site_id, "מיפוי עמודות שמור", f"{filename}: נקרא לפי המיפוי השמור ({len(rows)} שורות)")
     kind = norm_kind(kind)
     group = kind_group(kind)
     kmarks = ",".join("?" * len(group))
@@ -10473,6 +10484,150 @@ def mail_poll_now():
 """, text=json.dumps(result, ensure_ascii=False, indent=1))
 
 
+MAP_REASONS = ("לא נמצאו שורות בקובץ", "תבנית טבלה לא מזוהה")
+
+
+def needs_mapping(r):
+    """A held file whose table the reader could not read: its columns are mapped by a person."""
+    return (r["reason"] or "").startswith(MAP_REASONS)
+
+
+app.jinja_env.globals["needs_mapping"] = needs_mapping
+
+
+def column_signature(t):
+    """The shape of a scanned table, to know it again in the next file: how it was found, how many
+    columns, and its header row if it has one."""
+    return "|".join([t["strategy"], str(t["columns"])] + list(t["header"] or []))
+
+
+def saved_column_layout(site_id, path):
+    """The mapping saved on this site for a table of the same shape as one in the file, or None."""
+    if not db().execute("SELECT 1 FROM column_templates WHERE site_id=? LIMIT 1", (site_id,)).fetchone():
+        return None
+    try:
+        scan = scan_tables(path)
+    except Exception:
+        return None
+    for t in scan["tables"]:
+        row = db().execute("SELECT layout FROM column_templates WHERE site_id=? AND signature=?",
+                           (site_id, column_signature(t))).fetchone()
+        if row:
+            return json.loads(row["layout"])
+    return None
+
+
+MAP_FIELDS = [("", "להתעלם"), ("task", "משימה"), ("assignee", "אחראי / לטיפול"), ("target", "תאריך יעד"),
+              ("topic", "נושא"), ("number", "מספר סעיף"), ("update", "עדכון / הערות")]
+
+
+@app.route("/review/<int:review_id>/columns", methods=["GET", "POST"])
+def review_columns(review_id):
+    """Mapping the columns of a held file whose table was not read: the file is scanned for its columns and
+    rows, each column gets a guessed field, the tasks it would give are shown, and it is taken in by that
+    mapping. The mapping can be kept for the site, so the next file of the same shape is read by itself."""
+    r = db().execute("SELECT * FROM mail_review WHERE id=?", (review_id,)).fetchone() or abort(404)
+    site_id = r["site_id"]
+    if site_id is None:
+        if not current_contact()["is_admin"]:
+            abort(403)
+    elif not is_task_manager(current_contact(), site_id):
+        abort(403)
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() if site_id else None
+    back = url_for("protocol_desk", site_id=site_id) if site_id else url_for("admin_overview")
+    if r["status"] != "ממתין":
+        flash(f"הקובץ {r['filename']} כבר טופל.")
+        return redirect(back)
+    path = upload_file(r["file_path"]) if r["file_path"] else None
+    if path is None:
+        flash(f"הקובץ {r['filename']} כבר לא שמור בשרת. יש להעלות אותו שוב.")
+        return redirect(back)
+    try:
+        scan = scan_tables(path)
+    except Exception as exc:
+        scan = {"has_text": False, "tables": [], "error": str(exc)[:120]}
+    tables = scan["tables"]
+    form = request.form if request.method == "POST" else request.args
+    ti = min(max(form.get("table", 0, type=int), 0), max(len(tables) - 1, 0))
+    t = tables[ti] if tables else None
+    cols, header_row, rows = [], False, []
+    if t:
+        if any(f"col_{i}" in form for i in range(t["columns"])):
+            cols = [form.get(f"col_{i}", "") for i in range(t["columns"])]
+            header_row = form.get("header") == "1"
+        else:
+            cols = list(t["guess"])
+            header_row = t["header"] is not None
+        cols = [c if c in COLUMN_FIELDS else "" for c in cols]
+        if header_row and t["header"] is None and t["sample"]:
+            header_cells = t["sample"][0]
+        else:
+            header_cells = t["header"] if header_row else None
+        layout = {"columns": cols, "strategy": t["strategy"], "header": header_cells}
+        rows = extract_mapped(path, cols, t["strategy"], header_cells) if "task" in cols else []
+    if request.method == "POST" and t and form.get("go") == "1":
+        if "task" not in cols:
+            flash("צריך לבחור איזו עמודה היא המשימה.")
+        elif not site_id:
+            flash("קודם בוחרים אתר לקובץ במסך הניהול.")
+        else:
+            data = open(path, "rb").read()
+            meta = {"message_id": r["message_id"], "received": r["received"], "sender": r["sender"], "subject": r["subject"]}
+            typed = _normalize_day((form.get("date") or "").strip()) if form.get("date") else None
+            ids = _ingest_pdf(site_id, data, r["filename"], kind=norm_kind(r["kind"] or "ביצוע"),
+                              recipients=r["recipients"] or "", meta=meta, mode="keep_both",
+                              fallback_date=typed, layout=layout)
+            if form.get("remember") == "1":
+                db().execute("INSERT INTO column_templates(site_id, signature, layout, created_at, created_by) "
+                             "VALUES (?,?,?,?,?) ON CONFLICT(site_id, signature) DO UPDATE SET layout=excluded.layout",
+                             (site_id, column_signature(t), json.dumps(layout, ensure_ascii=False),
+                              dt.datetime.now().isoformat(timespec="seconds"), current_contact()["email"]))
+            if ids:
+                db().execute("UPDATE mail_review SET status='טופל' WHERE id=?", (review_id,))
+                audit(site_id, "מיפוי עמודות וקליטה", f"{r['filename']}: {len(rows)} שורות, נוצרו {len(ids)} טיוטות")
+                db().commit()
+                return redirect(url_for("meeting_review", meeting_id=ids[0]))
+            db().commit()
+            again = db().execute("SELECT reason FROM mail_review WHERE filename=? AND status='ממתין' AND id!=? "
+                                 "ORDER BY id DESC LIMIT 1", (r["filename"], review_id)).fetchone()
+            if again:  # taken in again but held for another reason (e.g. no date): the new item replaces this one
+                db().execute("UPDATE mail_review SET status='נדחה' WHERE id=?", (review_id,))
+                db().commit()
+                flash(f"העמודות נקראו, אבל הקובץ נעצר שוב: {again['reason']}")
+                return redirect(back)
+            flash("לא נוצרה טיוטה מהמיפוי הזה. בדקו את העמודות שנבחרו.")
+    labels = dict(MAP_FIELDS)
+    return page("מיפוי עמודות", """
+<style>.mapt{border-collapse:collapse;width:100%;font-size:14px}.mapt td,.mapt th{border:1px solid #DADDE3;padding:6px;vertical-align:top;text-align:right}
+.mapt th{background:#EEF2F7;min-width:110px}.mapt select{width:100%;min-height:36px;border:1.5px solid #1B4F8C;border-radius:6px}
+.mtask{border:1px solid #DADDE3;border-radius:10px;padding:8px 10px;margin:6px 0;background:#fff}</style>
+<p><b><bdi class="fname">{{ r['filename'] }}</bdi></b>{% if s %} · {{ s['name'] }}{% endif %}</p>
+{% if not t %}
+{% if not scan.has_text %}<p class="note" style="font-weight:700">הקובץ סרוק כתמונה, בלי טקסט, ולכן אי אפשר לקרוא ממנו עמודות. אם זה פרוטוקול, צריך את הקובץ המקורי (PDF שנשמר מהתוכנה), לא סריקה.</p>
+{% else %}<p class="note" style="font-weight:700">לא נמצאה בקובץ טבלה, גם לא טבלה בלי קווים. כנראה זה לא סיכום פגישה (למשל אישור או מכתב).</p>{% endif %}
+<form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ back }}"><button class="secondary">התעלם מהקובץ</button></form>
+{% else %}
+<p class="note">נמצאה טבלה: {{ t.columns }} עמודות, {{ t.rows }} שורות{% if t.strategy == 'text' %} (טבלה בלי קווים){% endif %}. מתחת לכל עמודה בחרו מה היא. הניחוש כבר מסומן. העמודות מוצגות באותו סדר כמו בקובץ.</p>
+{% if tables|length > 1 %}<p class="note">יש בקובץ עוד צורות טבלה: {% for x in tables %}{% if loop.index0 != ti %}<a href="?table={{ loop.index0 }}">{{ x.columns }} עמודות, {{ x.rows }} שורות</a> {% endif %}{% endfor %}</p>{% endif %}
+<form method="post" id="mapform"><input type="hidden" name="table" value="{{ ti }}">
+<div style="overflow-x:auto"><table class="mapt" dir="ltr"><tr>{% for c in cols %}<th dir="rtl"><select name="col_{{ loop.index0 }}" aria-label="עמודה {{ loop.index }}" onchange="this.form.submit()">{% for v, lbl in fields %}<option value="{{ v }}" {% if v == c %}selected{% endif %}>{{ lbl }}</option>{% endfor %}</select></th>{% endfor %}</tr>
+{% if t.header %}<tr>{% for h in t.header %}<td dir="rtl" style="font-weight:700">{{ h }}</td>{% endfor %}</tr>{% endif %}
+{% for row in t.sample[:6] %}<tr>{% for c in row %}<td dir="rtl">{{ c[:80] }}</td>{% endfor %}</tr>{% endfor %}</table></div>
+<p><label><input type="checkbox" name="header" value="1" {% if header_row %}checked{% endif %} onchange="this.form.submit()"> השורה הראשונה היא כותרת, לא משימה</label></p>
+<h3 style="margin:14px 0 4px">כך זה ייקלט: {{ rows|length }} משימות</h3>
+{% if 'task' not in cols %}<p class="note" style="font-weight:700">בחרו איזו עמודה היא המשימה.</p>{% endif %}
+{% for x in rows[:12] %}<div class="mtask"><b>{{ x.number }}.</b> {{ x.task }}{% if x.assignee %} · <b>{{ x.assignee }}</b>{% endif %}{% if x.target %} · עד {{ x.target }}{% endif %}{% if x.topic %} <span class="note">({{ x.topic }})</span>{% endif %}</div>{% endfor %}
+{% if rows|length > 12 %}<p class="note">ועוד {{ rows|length - 12 }}.</p>{% endif %}
+{% if rows and not rows[0].meeting_date and not named_date %}<p><label>תאריך הפגישה (לא נמצא בקובץ): <input name="date" placeholder="dd.mm.yy" required></label></p>{% endif %}
+<p><label><input type="checkbox" name="remember" value="1" checked> לזכור את המיפוי לקבצים הבאים באתר הזה באותה תבנית</label></p>
+<p><button class="primary" name="go" value="1" style="width:100%;min-height:48px;font-size:17px" {% if not rows %}disabled{% endif %}>קליטה ופתיחת הפרוטוקול</button></p></form>
+<form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ back }}"><button class="secondary">זה לא פרוטוקול: התעלם</button></form>
+{% endif %}
+<p><a href="{{ back }}">חזרה</a></p>
+""", r=r, s=s, scan=scan, t=t, tables=tables, ti=ti, cols=cols, rows=rows, header_row=header_row, back=back,
+                fields=MAP_FIELDS, named_date=date_from_filename(r["filename"]))
+
+
 @app.route("/admin/mail-review/<int:review_id>/ingest", methods=["POST"])
 def mail_review_ingest(review_id):
     """Decision on a kept attachment: take it as a draft for the chosen site and kind.
@@ -10594,7 +10749,7 @@ def catch_up_report(site_id):
             day = named or (inner[-1] if inner else None)
             item["day"] = day.isoformat() if hasattr(day, "isoformat") else day
             if not rows:
-                item.update(what="לא נמצאו שורות", action="למפות את עמודות הטבלה, או להתעלם")
+                item.update(what="לא נמצאו שורות", action="למפות את עמודות הטבלה, או להתעלם", map=True)
                 items.append(item)
                 continue
             if day is None:
@@ -10763,7 +10918,7 @@ def catch_up_check(site_id):
 <div style="overflow-x:auto"><table class="cards"><tr><th>תאריך</th><th>מה</th><th>קובץ</th><th>מה זה</th><th>מוצע</th><th>משימות</th><th>מול סיכומים באותו תאריך</th></tr>
 {% for i in items %}<tr><td data-label="תאריך">{{ i.day|ddmmyy if i.day else '—' }}</td><td data-label="מה">{{ i.source }}</td>
 <td data-label="קובץ">{% if i.mid %}<a href="{{ url_for('meeting_review', meeting_id=i.mid) }}">{{ i.name }}</a>{% else %}{{ i.name }}{% endif %}</td>
-<td data-label="מה זה"><b>{{ i.what }}</b></td><td data-label="מוצע">{{ i.action }}</td>
+<td data-label="מה זה"><b>{{ i.what }}</b></td><td data-label="מוצע">{{ i.action }}{% if i.map %} <a href="{{ url_for('review_columns', review_id=i.rid) }}">מיפוי עמודות</a>{% endif %}</td>
 <td data-label="משימות">{% if i.counts %}{% set c = i.counts %}{{ c.same + c.changed }} ממשיכות ({{ c.changed }} עם שינוי) · {{ c.sub }} תת-משימות · {{ c.new }} חדשות{% if c.yellow %} · <b>{{ c.yellow }} לא ברורות</b>{% endif %}{% if c.history_only %}<div class="note">ישן מהפרוטוקול האחרון: יוסיף היסטוריה בלבד</div>{% endif %}{% else %}—{% endif %}</td>
 <td data-label="מול סיכומים באותו תאריך">{% for o in i.others %}<div>{{ o.title }} ({{ o.status }}): {{ o.kind }}, {{ o.share }}% שורות זהות</div>{% else %}—{% endfor %}</td></tr>{% endfor %}</table></div>{% endif %}
 <p><a href="{{ url_for('protocol_desk', site_id=s['id']) }}">חזרה למסך הפרוטוקולים</a></p>
@@ -11008,8 +11163,8 @@ HELD_STATE = [
     (NO_DATE_REASON, "חסר תאריך", "להזין תאריך"),
     ("קובץ זהה כבר נקלט", "כבר נקלט", "להתעלם"),
     ("כבר יש סיכום אחר לאותו תאריך", "יש כבר סיכום לאותו תאריך", "להשוות ולהחליט"),
-    ("לא נמצאו שורות בקובץ", "אין בו טבלת משימות", "להתעלם"),
-    ("תבנית טבלה לא מזוהה", "טבלה לא מזוהה", "לבדוק את הקובץ"),
+    ("לא נמצאו שורות בקובץ", "הטבלה לא נקראה", "למפות עמודות או להתעלם"),
+    ("תבנית טבלה לא מזוהה", "טבלה לא מזוהה", "למפות עמודות"),
     ("התאריך בשם הקובץ שונה", "שני תאריכים שונים", "לבחור תאריך"),
     ("מייל בלי קובץ PDF", "אין קובץ", "להתעלם"),
 ]
@@ -11091,7 +11246,7 @@ def protocol_desk(site_id):
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="site_id" value="{{ s['id'] }}"><input type="hidden" name="next" value="{{ url_for('protocol_desk', site_id=s['id']) }}">
 {{ review_date_field(r) }}
 <label>סוג <select name="kind">{% for k in kinds %}<option {% if (r['kind'] or 'ביצוע') == k %}selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
-<button name="mode" value="open" class="primary">פתח ובדוק</button>
+{% if needs_mapping(r) %}<a href="{{ url_for('review_columns', review_id=r['id']) }}" class="primary" style="padding:8px 12px;border-radius:8px;text-decoration:none">מיפוי עמודות</a>{% else %}<button name="mode" value="open" class="primary">פתח ובדוק</button>{% endif %}
 <button formaction="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" formnovalidate class="secondary">התעלם</button>
 {% if it.same_day %}<button name="mode" value="replace" class="secondary">קלוט והחלף טיוטה קיימת</button>{% endif %}
 </form></details>
@@ -11195,7 +11350,7 @@ def site_protocols(site_id):
 <form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}">
 סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
 {{ review_date_field(r) }}
-<p style="margin:8px 0 4px"><button name="mode" value="open" class="primary">פתח ובדוק</button>
+<p style="margin:8px 0 4px">{% if needs_mapping(r) %}<a href="{{ url_for('review_columns', review_id=r['id']) }}" class="primary" style="padding:8px 12px;border-radius:8px;text-decoration:none">מיפוי עמודות</a> {% endif %}<button name="mode" value="open" class="primary">פתח ובדוק</button>
 <button formaction="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" formnovalidate class="secondary">התעלם</button></p>
 <details><summary class="note" style="cursor:pointer">עוד אפשרויות</summary>
 <p style="margin:6px 0"><button name="mode" value="keep_both" class="secondary">קלוט</button> <span class="note">שמירה כטיוטה בלי לפתוח אותה</span></p>
