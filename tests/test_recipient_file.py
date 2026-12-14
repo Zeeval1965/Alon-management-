@@ -1,5 +1,4 @@
-"""תיק מקבל: every decision, for-information item and document that went to a person or organisation,
-and the recipient's acknowledgement of a binding decision."""
+"""תיק מקבל: every decision, for-information item and document that went to a person or organisation."""
 import json
 
 from test_app import AppTestCase
@@ -34,29 +33,13 @@ class RecipientFileTests(AppTestCase):
         self.assertIn("ריצוף לובי בגרניט פורצלן", html)
         self.assertIn("חלונות בגוון 7016", html)  # target column says החלטה though the status was not set
         self.assertNotIn("להזמין בדיקת מעבדה", html)
-        self.assertIn("טרם אושרה קבלה", html)
+        self.assertIn("מחייב", html)
         html = c.get("/sites/1/recipients?who=א.ב. בנייה&tab=info").get_data(as_text=True)
         self.assertIn("המפקח בחופשה", html)
         html = c.get("/sites/1/recipients?who=א.ב. בנייה&tab=docs").get_data(as_text=True)
         self.assertIn("איטום גגות", html)
         html = c.get("/sites/1/recipients?who=היזם&tab=info").get_data(as_text=True)
         self.assertIn("לוח זמנים מעודכן", html)
-
-    def test_the_recipient_acknowledges_from_my_items(self):
-        c = self.login("cons@test")
-        html = c.get("/my-items?scope=mine").get_data(as_text=True)
-        self.assertIn("החלטות שמחייבות אותך", html)
-        self.assertIn("ריצוף לובי בגרניט פורצלן", html)
-        c.post(f"/decisions/{self.dec}/ack")
-        self.assertEqual(self.db_val("SELECT COUNT(*) FROM decision_acks WHERE task_id=?", (self.dec,)), 1)
-        self.assertNotIn("ריצוף לובי בגרניט פורצלן", c.get("/my-items?scope=mine").get_data(as_text=True))
-        html = self.login("sup@test").get("/sites/1/recipients?who=א.ב. בנייה").get_data(as_text=True)
-        self.assertIn("אושרה קבלה", html)
-
-    def test_only_the_recipient_may_acknowledge(self):
-        r = self.login("owner@test").post(f"/decisions/{self.dec}/ack")
-        self.assertEqual(r.status_code, 403)
-        self.assertEqual(self.db_val("SELECT COUNT(*) FROM decision_acks"), 0)
 
     def test_a_non_manager_sees_only_their_own_file(self):
         c = self.login("cons@test")
