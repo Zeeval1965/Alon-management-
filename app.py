@@ -241,12 +241,21 @@ def _add_csrf_field(resp):
 
 @app.errorhandler(CSRFError)
 def _csrf_failed(_):
-    msg = "הטופס פג תוקף או נשלח ממקום אחר. רעננו את הדף ונסו שוב."
+    """A form from a page that was open too long (the sign-in ended, the server was updated, or the tab was
+    restored after the browser closed). Nothing is saved; instead of a dead end, the person is taken back:
+    to the sign-in when they are no longer signed in, otherwise to the page they came from, freshly loaded."""
+    msg = "הדף היה פתוח זמן רב ורוענן. בצעו שוב את הפעולה."
     if request.headers.get("X-Requested-With") == "fetch":
-        return jsonify(ok=False, message=msg), 400
-    return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><title>יש לרענן את הדף</title>'
-            f'<body style="font-family:Arial;padding:24px"><h1 style="color:#C62828">יש לרענן את הדף</h1>'
-            f'<p>{msg}</p><p><a href="javascript:history.back()">חזרה</a></p></body></html>'), 400
+        return jsonify(ok=False, message="הדף היה פתוח זמן רב. רעננו את הדף ונסו שוב."), 400
+    if "cid" not in session or request.endpoint == "login":
+        return redirect(url_for("login", expired=1))  # the sign-in page says the earlier sign-in ended
+    from urllib.parse import urlsplit
+    ref = urlsplit(request.referrer or "")
+    back = None
+    if ref.path and (not ref.netloc or ref.netloc == request.host):
+        back = _safe_next(ref.path + (f"?{ref.query}" if ref.query else ""), None)
+    flash(msg)
+    return redirect(back or url_for("sites"))
 
 
 @app.errorhandler(413)
@@ -3101,11 +3110,15 @@ def is_manager(contact):
 # signing in, the server ends it, even if the browser kept its cookie (a browser that restores its tabs).
 SESSION_IDLE_HOURS = float(os.environ.get("SESSION_IDLE_HOURS", "8"))
 SESSION_MAX_HOURS = float(os.environ.get("SESSION_MAX_HOURS", "24"))
+app.config["PERMANENT_SESSION_LIFETIME"] = dt.timedelta(hours=SESSION_MAX_HOURS)
 
 
 def start_session(contact_id):
     """A fresh sign-in: nothing of the previous one is kept (no last site), so it starts from the site choice."""
     session.clear()
+    # The cookie outlives closing the browser (phones close it often); the server still ends the
+    # sign-in after SESSION_IDLE_HOURS unused or SESSION_MAX_HOURS in all.
+    session.permanent = True
     now = dt.datetime.now().timestamp()
     session["cid"] = contact_id
     session["since"] = session["seen"] = now
@@ -8742,11 +8755,16 @@ def site_view(site_id):
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
 <input type="hidden" name="next" value="{{ request.full_path }}">
 <input type="checkbox" {% if t['print_flag'] %}checked{% endif %} onchange="this.form.submit()" title="סמן להדפסה" aria-label="סימון להדפסה"></form></td></tr>{% endfor %}</table>
-{% else %}<div class="empty-state">{% if topic and not topic_open_n %}<p><b>אין משימות פתוחות בנושא {{ topic }}.</b> כל המשימות בנושא סגורות או לידיעה.</p><p><a href="{{ clear_topic }}">הצגת כל הנושאים</a></p>
+{% else %}<div class="empty-state">{% if topic and not topic_open_n %}<p><b>אין משימות פתוחות בנושא {{ topic }}.</b> {% if topic_rest %}<a href="#topic-rest">{{ topic_rest|length }} המשימות של הנושא, שנסגרו או לידיעה, מופיעות למטה.</a>{% else %}כל המשימות בנושא סגורות או לידיעה.{% endif %}</p><p><a href="{{ clear_topic }}">הצגת כל הנושאים</a></p>
 {% elif f != 'all' %}<p><b>אין משימות "{{ f_label }}"{% if topic %} בנושא {{ topic }}{% endif %}.</b>{% if topic %} בנושא יש {{ topic_open_n }} משימות פתוחות.{% endif %}</p><p><a href="{{ all_url }}">הצגת כל הפתוחות{% if topic %} בנושא{% endif %}</a></p>
 {% else %}<p><b>אין משימות פתוחות{% if topic %} בנושא {{ topic }}{% endif %}.</b></p>{% endif %}</div>{% endif %}
 {% if pages > 1 %}<nav class="pager" aria-label="עמודים">{% if page_no > 1 %}<a href="{{ page_url(page_no - 1) }}">הקודם</a>{% endif %}<span>עמוד {{ page_no }} מתוך {{ pages }}</span>{% if page_no < pages %}<a href="{{ page_url(page_no + 1) }}">הבא</a>{% endif %}</nav>{% endif %}
 </section>
+{% if topic and topic_rest %}<section aria-labelledby="topic-rest"><h2 id="topic-rest">כל השאר בנושא {{ topic }} <span class="note">{{ topic_rest|length }} שנסגרו, החלטות ולידיעה</span></h2>
+<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>סטטוס</th></tr>
+{% for t in topic_rest %}<tr><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה ב-{{ a.count }} פרוטוקולים{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}</td>
+<td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}{{ a['name'] }}<br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td>
+<td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['closed_at'] %}<br><span class="note">{{ t['closed_at']|ddmmyy }}</span>{% endif %}{% if t['info_for'] %}<br><span class="note">לידיעת {{ t['info_for'] }}</span>{% endif %}</td></tr>{% endfor %}</table></section>{% endif %}
 {% if worker_first %}<details class="more site-about"><summary>על האתר: נושאים, נתונים כלליים ותמונה</summary>{{ site_top }}</details>{% endif %}
 {% if page_t %}{% set a0 = page_t[0]['id'] %}{% if can_manage %}<div id="bulk-bar" class="bulk-bar" hidden><b>נבחרו <span id="bulk-n">0</span></b>
 <form class="seg" method="post" action="{{ url_for('task_status', task_id=a0) }}" data-fast data-bulk aria-label="עדכון לכל הנבחרות">{% for o in fast_main %}<button name="status" value="{{ o }}">{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="bulk">עוד…</button></form>
@@ -8994,6 +9012,8 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         open_attachable={t["id"] for t in open_t if _can_edit_task_files(current_contact(), t)},
         can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, topic_open_n=len(in_topic),
+        topic_rest=sorted((t for t in tasks if topic and topic_of.get(t["id"]) == topic and t["id"] not in {o["id"] for o in open_t}),
+                          key=lambda t: (t["closed_at"] or t["created_at"] or "", t["id"]), reverse=True),
         f_label=next(lbl for k, lbl, _ in filters if k == f), all_url=url_for("site_view", site_id=site_id, f="all", topic=topic or None, sort=sort or None) + "#open-h", page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         kind_links=kind_links, work_kind=work_kind, kind_on=kind_on, comments=task_comments_map([t["id"] for t in open_t]), bundles=task_bundles(site_id),
