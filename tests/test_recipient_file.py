@@ -51,3 +51,36 @@ class RecipientFileTests(AppTestCase):
         r = self.login("sup@test").get("/sites/1/recipients.pdf?who=א.ב. בנייה")
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.data.startswith(b"%PDF"))
+
+
+class DecisionIndexMenuTests(RecipientFileTests):
+    def test_the_index_is_in_the_menu_after_the_dashboard(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn("אינדקס החלטות", html)
+        self.assertLess(html.index("לוח בקרה"), html.index("אינדקס החלטות"))
+
+
+class DecisionIndexOverviewTests(RecipientFileTests):
+    def test_overview_has_a_card_per_recipient_with_role_and_latest_five(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("UPDATE memberships SET site_role='קבלן' WHERE contact_id=?", (self.cons,))
+            m = d.execute("SELECT id FROM meetings LIMIT 1").fetchone()[0]
+            for n in range(6):
+                t = d.execute("INSERT INTO tasks(site_id, public_no, text, status, last_meeting_id) VALUES (1,?,?,'החלטה',?)",
+                              (f"X{n}", f"החלטה מספר {n}", m)).lastrowid
+                d.execute("INSERT INTO task_assignments(task_id, contact_id, confirmed) VALUES (?,?,1)", (t, self.cons))
+            d.commit()
+        html = self.login("sup@test").get("/sites/1/recipients").get_data(as_text=True)
+        self.assertIn("קבלן <small>א.ב. בנייה</small>", html)
+        self.assertIn("החלטה מספר 5", html)
+        self.assertNotIn("החלטה מספר 0", html)  # only the latest five of each recipient
+        self.assertIn("כל ה-", html)
+        self.assertIn("היזם", html)  # a for-information mark gets a card of its own
+        # the full file is one click away
+        self.assertIn("/sites/1/recipients?who=", html)
+
+    def test_a_non_manager_goes_straight_to_their_own_file(self):
+        html = self.login("cons@test").get("/sites/1/recipients").get_data(as_text=True)
+        self.assertNotIn('class="dxcard"', html)
+        self.assertIn("ריצוף לובי בגרניט פורצלן", html)
