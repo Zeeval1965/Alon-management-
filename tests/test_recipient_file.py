@@ -51,3 +51,10 @@ class RecipientFileTests(AppTestCase):
         r = self.login("sup@test").get("/sites/1/recipients.pdf?who=א.ב. בנייה")
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.data.startswith(b"%PDF"))
+
+
+class DecisionIndexMenuTests(RecipientFileTests):
+    def test_the_index_is_in_the_menu_after_the_dashboard(self):
+        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.assertIn("אינדקס החלטות", html)
+        self.assertLess(html.index("לוח בקרה"), html.index("אינדקס החלטות"))

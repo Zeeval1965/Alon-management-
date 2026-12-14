@@ -3819,7 +3819,7 @@ def my_items():
 """, buckets=buckets, sites=sites, scopes=scopes, managed=managed)
 
 
-# ---------- תיק מקבל: everything that went to one person or organisation ----------
+# ---------- אינדקס החלטות (per recipient): everything that went to one person or organisation ----------
 
 RECIPIENT_TABS = (("decisions", "החלטות"), ("info", "לידיעה"), ("docs", "מסמכים"))
 
@@ -3909,14 +3909,14 @@ def recipient_file(site_id):
     keys, who = _recipient_choice(site_id, me, files)
     tab = request.args.get("tab") if request.args.get("tab") in dict(RECIPIENT_TABS) else "decisions"
     f = files.get(who) or {k: [] for k, _ in RECIPIENT_TABS}
-    return page("תיק מקבל", """
+    return page("אינדקס החלטות", """
 {% if keys|length > 1 %}<form method="get" class="rfpick"><label>מקבל <select name="who" onchange="this.form.submit()">
 {% for k in keys %}<option value="{{ k }}"{% if k == who %} selected{% endif %}>{{ k }} ({{ files[k].decisions|length }} החלטות, {{ files[k].info|length }} לידיעה, {{ files[k].docs|length }} מסמכים)</option>{% endfor %}
 </select></label><input type="hidden" name="tab" value="{{ tab }}"><noscript><button>הצג</button></noscript></form>{% endif %}
 {% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו למקבל{% if not manager %} שלך{% endif %} באתר הזה.</p>{% else %}
 <h2 style="margin:6px 0">{{ who }}</h2>
 <nav class="chips rftabs" aria-label="סוג">{% for k, lbl in tabs %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ f[k]|length }}</a>{% endfor %}
-<a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who) }}" download>הורדת PDF של התיק</a></nav>
+<a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who) }}" download>הורדת PDF</a></nav>
 {% if tab == 'decisions' %}<p class="note">החלטה מחייבת את מי שקיבל אותה ונשארת כאן לתמיד.</p>{% endif %}
 {% for i in f[tab] %}{% if tab == 'docs' %}<div class="rfitem"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=i.id) }}">{{ i.title }}</a>
 <div class="note">נשמר {{ i.date|ddmmyy }} · {{ i.count }} סעיפים · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=i.id) }}" download>PDF</a></div></div>
@@ -3955,9 +3955,9 @@ def recipient_file_pdf(site_id):
     made = dt.datetime.now().strftime("%d.%m.%Y %H:%M")
     data = tasks_pdf.build_tasks_pdf(s["name"], made, sections,
                                      summary=f"{s['name']} · {len(f['decisions'])} החלטות, {len(f['info'])} לידיעה, {len(f['docs'])} מסמכים",
-                                     doc_heading=f"תיק מקבל – {who}", label=who[:60])
+                                     doc_heading=f"אינדקס החלטות – {who}", label=who[:60])
     return Response(data, mimetype="application/pdf", headers={
-        "Content-Disposition": f"attachment; filename=\"recipient-{site_id}.pdf\"; filename*=UTF-8''{quote(f'תיק {who}.pdf')}"})
+        "Content-Disposition": f"attachment; filename=\"recipient-{site_id}.pdf\"; filename*=UTF-8''{quote(f'אינדקס החלטות {who}.pdf')}"})
 
 
 @app.route("/switch-site", methods=["GET", "POST"])
@@ -7169,6 +7169,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
 
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
+    ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
     ("משימות", "פרוטוקולים לאישור", "protocol_desk", "protocols"),  # those who approve protocols only
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols (see _side_menu)
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
@@ -7198,7 +7199,6 @@ SITE_HUB = [
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
         ("זיהוי נושאים", "topic_model_view", "הצעות: פירוק נושאים גדולים, נושא למשימות בלי נושא, משימות חדשות", None),
         ("סיכומי נושא", "topic_summaries_view", "סעיפים שנשמרו כמסמך עם כותרת, להורדה כ-PDF", None),
-        ("תיק מקבל", "recipient_file", "כל ההחלטות, הלידיעה והמסמכים שעברו לאדם או לארגון", None),
         ("חוטי נושא", "topic_threads_view", "כל ההיסטוריה של נושא אחד", None),
     ]),
     ("משימות ואנשים", [
