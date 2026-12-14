@@ -65,10 +65,34 @@ class CsrfTests(AppTestCase):
         A.app.config["WTF_CSRF_ENABLED"] = False
         super().tearDown()
 
-    def test_post_without_token_is_refused_with_a_clear_page(self):
-        r = A.app.test_client().post("/login", data={"email": "sup@test", "password": "pw"})
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("יש לרענן את הדף", r.get_data(as_text=True))
+    def test_post_without_token_is_refused_and_returns_to_sign_in(self):
+        c = A.app.test_client()
+        r = c.post("/login", data={"email": "sup@test", "password": "pw"})
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("/login", r.headers["Location"])
+        with c.session_transaction() as s:
+            self.assertNotIn("cid", s)  # not signed in by a refused form
+        self.assertIn("יש להיכנס שוב", c.get(r.headers["Location"]).get_data(as_text=True))
+
+    def test_stale_form_of_a_signed_in_person_goes_back_to_its_page(self):
+        c = A.app.test_client()
+        token = TOKEN.search(c.get("/login").get_data(as_text=True)).group(1)
+        c.post("/login", data={"email": "sup@test", "password": "pw", "csrf_token": token})
+        r = c.post("/sites/1/held/dismiss", data={"ids": "1", "csrf_token": "old"},
+                   headers={"Referer": "http://localhost/sites/1/protocol-desk"})
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.headers["Location"].endswith("/sites/1/protocol-desk"))
+        self.assertIn("בצעו שוב את הפעולה", c.get(r.headers["Location"]).get_data(as_text=True))
+        # a referrer on another host is never followed
+        r = c.post("/sites/1/held/dismiss", data={"csrf_token": "old"}, headers={"Referer": "https://evil.test/x"})
+        self.assertNotIn("evil", r.headers["Location"])
+
+    def test_sign_in_cookie_survives_closing_the_browser(self):
+        c = A.app.test_client()
+        token = TOKEN.search(c.get("/login").get_data(as_text=True)).group(1)
+        r = c.post("/login", data={"email": "sup@test", "password": "pw", "csrf_token": token})
+        cookie = r.headers.get("Set-Cookie", "")
+        self.assertIn("Expires=", cookie)
 
     def test_fetch_post_without_token_gets_json(self):
         r = A.app.test_client().post("/login", data={"email": "sup@test", "password": "pw"},
@@ -96,8 +120,11 @@ class CsrfTests(AppTestCase):
     def test_token_of_another_browser_is_refused(self):
         other = A.app.test_client()
         stolen = TOKEN.search(other.get("/login").get_data(as_text=True)).group(1)
-        r = A.app.test_client().post("/login", data={"email": "sup@test", "password": "pw", "csrf_token": stolen})
-        self.assertEqual(r.status_code, 400)
+        c = A.app.test_client()
+        r = c.post("/login", data={"email": "sup@test", "password": "pw", "csrf_token": stolen})
+        self.assertIn("/login", r.headers.get("Location", ""))
+        with c.session_transaction() as s:
+            self.assertNotIn("cid", s)
 
     def test_scheduled_runs_are_get_and_not_affected(self):
         for endpoint in ("mail_poll", "tasks_auto_merge_all"):

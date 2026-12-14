@@ -237,12 +237,21 @@ def _add_csrf_field(resp):
 
 @app.errorhandler(CSRFError)
 def _csrf_failed(_):
-    msg = "הטופס פג תוקף או נשלח ממקום אחר. רעננו את הדף ונסו שוב."
+    """A form from a page that was open too long (the sign-in ended, the server was updated, or the tab was
+    restored after the browser closed). Nothing is saved; instead of a dead end, the person is taken back:
+    to the sign-in when they are no longer signed in, otherwise to the page they came from, freshly loaded."""
+    msg = "הדף היה פתוח זמן רב ורוענן. בצעו שוב את הפעולה."
     if request.headers.get("X-Requested-With") == "fetch":
-        return jsonify(ok=False, message=msg), 400
-    return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><title>יש לרענן את הדף</title>'
-            f'<body style="font-family:Arial;padding:24px"><h1 style="color:#C62828">יש לרענן את הדף</h1>'
-            f'<p>{msg}</p><p><a href="javascript:history.back()">חזרה</a></p></body></html>'), 400
+        return jsonify(ok=False, message="הדף היה פתוח זמן רב. רעננו את הדף ונסו שוב."), 400
+    if "cid" not in session or request.endpoint == "login":
+        return redirect(url_for("login", expired=1))  # the sign-in page says the earlier sign-in ended
+    from urllib.parse import urlsplit
+    ref = urlsplit(request.referrer or "")
+    back = None
+    if ref.path and (not ref.netloc or ref.netloc == request.host):
+        back = _safe_next(ref.path + (f"?{ref.query}" if ref.query else ""), None)
+    flash(msg)
+    return redirect(back or url_for("sites"))
 
 
 @app.errorhandler(413)
@@ -3097,11 +3106,15 @@ def is_manager(contact):
 # signing in, the server ends it, even if the browser kept its cookie (a browser that restores its tabs).
 SESSION_IDLE_HOURS = float(os.environ.get("SESSION_IDLE_HOURS", "8"))
 SESSION_MAX_HOURS = float(os.environ.get("SESSION_MAX_HOURS", "24"))
+app.config["PERMANENT_SESSION_LIFETIME"] = dt.timedelta(hours=SESSION_MAX_HOURS)
 
 
 def start_session(contact_id):
     """A fresh sign-in: nothing of the previous one is kept (no last site), so it starts from the site choice."""
     session.clear()
+    # The cookie outlives closing the browser (phones close it often); the server still ends the
+    # sign-in after SESSION_IDLE_HOURS unused or SESSION_MAX_HOURS in all.
+    session.permanent = True
     now = dt.datetime.now().timestamp()
     session["cid"] = contact_id
     session["since"] = session["seen"] = now
