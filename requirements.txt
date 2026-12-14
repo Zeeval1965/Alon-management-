@@ -8,3 +8,4 @@ google-auth
 flask-wtf
 reportlab
 python-bidi
+anthropic

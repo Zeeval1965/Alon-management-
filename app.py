@@ -27,7 +27,9 @@ import topic_model
 import search_engine
 import threads as thread_engine
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
-                             extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped)
+                             extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
+                             scan_picture_tables, guess_columns)
+import scan_reader
 
 DB_PATH = os.environ.get("APP_DB", os.path.join(os.path.dirname(__file__), "app.db"))
 SCHEMA = """
@@ -1952,6 +1954,7 @@ QUEUE_REVIEW_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 # folder is replaced at every deploy, while the database sits on the lasting disk.
 CODE_UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 UPLOAD_DIR = os.environ.get("APP_UPLOAD_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "uploads")
+scan_reader.CACHE_DIR = os.path.join(UPLOAD_DIR, "scan_cache")  # a picture-only file is read once
 
 
 def bring_old_uploads(old=CODE_UPLOAD_DIR, new=None):
@@ -10498,7 +10501,27 @@ app.jinja_env.globals["needs_mapping"] = needs_mapping
 def column_signature(t):
     """The shape of a scanned table, to know it again in the next file: how it was found, how many
     columns, and its header row if it has one."""
+    if t["strategy"] == "ocr":  # headings read from pictures can differ by a letter: what they mean counts
+        return "|".join(["ocr", str(t["columns"])] + guess_columns(t["header"], []))
     return "|".join([t["strategy"], str(t["columns"])] + list(t["header"] or []))
+
+
+def scan_with_pictures(path):
+    """scan_tables, and for a file of page pictures, the table read from the pictures (when reading pictures
+    is set up). scan_error says why a picture file could not be read."""
+    scan = scan_tables(path)
+    if scan["has_text"] or scan["tables"]:
+        return scan
+    try:
+        with open(path, "rb") as fh:
+            known = scan_reader.cached(fh.read()) is not None
+        if not known and not scan_reader.available():
+            scan["scan_error"] = "no_key"
+            return scan
+        scan["tables"] = scan_picture_tables(path)
+    except scan_reader.ScanReaderUnavailable as exc:
+        scan["scan_error"] = str(exc)[:200]
+    return scan
 
 
 def saved_column_layout(site_id, path):
@@ -10506,7 +10529,7 @@ def saved_column_layout(site_id, path):
     if not db().execute("SELECT 1 FROM column_templates WHERE site_id=? LIMIT 1", (site_id,)).fetchone():
         return None
     try:
-        scan = scan_tables(path)
+        scan = scan_with_pictures(path)
     except Exception:
         return None
     for t in scan["tables"]:
@@ -10543,7 +10566,7 @@ def review_columns(review_id):
         flash(f"הקובץ {r['filename']} כבר לא שמור בשרת. יש להעלות אותו שוב.")
         return redirect(back)
     try:
-        scan = scan_tables(path)
+        scan = scan_with_pictures(path)
     except Exception as exc:
         scan = {"has_text": False, "tables": [], "error": str(exc)[:120]}
     tables = scan["tables"]
@@ -10603,14 +10626,16 @@ def review_columns(review_id):
 .mtask{border:1px solid #DADDE3;border-radius:10px;padding:8px 10px;margin:6px 0;background:#fff}</style>
 <p><b><bdi class="fname">{{ r['filename'] }}</bdi></b>{% if s %} · {{ s['name'] }}{% endif %}</p>
 {% if not t %}
-{% if not scan.has_text %}<p class="note" style="font-weight:700">הקובץ סרוק כתמונה, בלי טקסט, ולכן אי אפשר לקרוא ממנו עמודות. אם זה פרוטוקול, צריך את הקובץ המקורי (PDF שנשמר מהתוכנה), לא סריקה.</p>
+{% if not scan.has_text and scan.scan_error == 'no_key' %}<p class="note" style="font-weight:700">הקובץ שמור כתמונות, בלי טקסט. קריאת תמונות עוד לא מוגדרת בשרת: צריך להוסיף בהגדרות Render את ANTHROPIC_API_KEY. אחרי זה הקובץ ייקרא כאן.</p>
+{% elif not scan.has_text and scan.scan_error %}<p class="note" style="font-weight:700">הקובץ שמור כתמונות, וקריאת התמונות לא הצליחה ({{ scan.scan_error }}). נסו שוב בעוד כמה דקות.</p>
+{% elif not scan.has_text %}<p class="note" style="font-weight:700">הקובץ שמור כתמונות, ולא נמצאה בו טבלת משימות. כנראה זה לא סיכום פגישה.</p>
 {% else %}<p class="note" style="font-weight:700">לא נמצאה בקובץ טבלה, גם לא טבלה בלי קווים. כנראה זה לא סיכום פגישה (למשל אישור או מכתב).</p>{% endif %}
 <form method="post" action="{{ url_for('mail_review_dismiss', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ back }}"><button class="secondary">התעלם מהקובץ</button></form>
 {% else %}
-<p class="note">נמצאה טבלה: {{ t.columns }} עמודות, {{ t.rows }} שורות{% if t.strategy == 'text' %} (טבלה בלי קווים){% endif %}. מתחת לכל עמודה בחרו מה היא. הניחוש כבר מסומן. העמודות מוצגות באותו סדר כמו בקובץ.</p>
+<p class="note">נמצאה טבלה: {{ t.columns }} עמודות, {{ t.rows }} שורות{% if t.strategy == 'text' %} (טבלה בלי קווים){% elif t.strategy == 'ocr' %} (נקראה מתמונות הקובץ: כדאי לעבור על המשימות לפני האישור){% endif %}. מתחת לכל עמודה בחרו מה היא. הניחוש כבר מסומן. העמודות מוצגות באותו סדר כמו בקובץ.</p>
 {% if tables|length > 1 %}<p class="note">יש בקובץ עוד צורות טבלה: {% for x in tables %}{% if loop.index0 != ti %}<a href="?table={{ loop.index0 }}">{{ x.columns }} עמודות, {{ x.rows }} שורות</a> {% endif %}{% endfor %}</p>{% endif %}
 <form method="post" id="mapform"><input type="hidden" name="table" value="{{ ti }}">
-<div style="overflow-x:auto"><table class="mapt" dir="ltr"><tr>{% for c in cols %}<th dir="rtl"><select name="col_{{ loop.index0 }}" aria-label="עמודה {{ loop.index }}" onchange="this.form.submit()">{% for v, lbl in fields %}<option value="{{ v }}" {% if v == c %}selected{% endif %}>{{ lbl }}</option>{% endfor %}</select></th>{% endfor %}</tr>
+<div style="overflow-x:auto"><table class="mapt" dir="{{ 'rtl' if t.strategy == 'ocr' else 'ltr' }}"><tr>{% for c in cols %}<th dir="rtl"><select name="col_{{ loop.index0 }}" aria-label="עמודה {{ loop.index }}" onchange="this.form.submit()">{% for v, lbl in fields %}<option value="{{ v }}" {% if v == c %}selected{% endif %}>{{ lbl }}</option>{% endfor %}</select></th>{% endfor %}</tr>
 {% if t.header %}<tr>{% for h in t.header %}<td dir="rtl" style="font-weight:700">{{ h }}</td>{% endfor %}</tr>{% endif %}
 {% for row in t.sample[:6] %}<tr>{% for c in row %}<td dir="rtl">{{ c[:80] }}</td>{% endfor %}</tr>{% endfor %}</table></div>
 <p><label><input type="checkbox" name="header" value="1" {% if header_row %}checked{% endif %} onchange="this.form.submit()"> השורה הראשונה היא כותרת, לא משימה</label></p>
