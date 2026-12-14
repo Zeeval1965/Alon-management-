@@ -3077,7 +3077,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3817,6 +3817,147 @@ def my_items():
 .myrow:hover{background:var(--gray-light)}.mytop{display:flex;gap:8px;align-items:center}.mytop small{margin-inline-start:auto;color:#4A5260;font-size:13px}
 .mywho{font-size:13px;color:#36404D}.sitetag{color:#fff;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;white-space:nowrap}.mytext{font-size:16px}</style>
 """, buckets=buckets, sites=sites, scopes=scopes, managed=managed)
+
+
+# ---------- תיק מקבל: everything that went to one person or organisation ----------
+
+RECIPIENT_TABS = (("decisions", "החלטות"), ("info", "לידיעה"), ("docs", "מסמכים"))
+
+
+def party_of_contact(c):
+    """The name a person's file is kept under: their organisation, else their name."""
+    return clean_topic(c["org"] or "") or f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
+
+
+def task_parties(site_id):
+    """task_id -> the recipients of the task: the organisation (else the name) of everyone linked to it as
+    responsible or confirmed; a task with no one linked goes under the name written on it."""
+    out = {}
+    for r in db().execute(
+            """SELECT a.task_id, c.org, c.first_name, c.last_name FROM task_assignments a
+               JOIN tasks t ON t.id = a.task_id JOIN contacts c ON c.id = a.contact_id
+               WHERE t.site_id=? AND (a.confirmed=1 OR a.is_responsible=1)""", (site_id,)).fetchall():
+        key = party_of_contact(r)
+        if key and key not in out.setdefault(r[0], []):
+            out[r[0]].append(key)
+    return out
+
+
+def recipient_files(site_id):
+    """party -> {"decisions", "info", "docs"} for the site. A decision stays in its recipient's file for good
+    (it binds them). A for-information item also goes to the name it is marked for.
+    A document (topic summary) goes to everyone responsible for one of its items."""
+    parties = task_parties(site_id)
+    files = {}
+
+    def box(key):
+        return files.setdefault(key, {k: [] for k, _ in RECIPIENT_TABS})
+
+    for t in db().execute(
+            """SELECT t.*, m.meeting_date, m.kind AS meeting_kind FROM tasks t LEFT JOIN meetings m ON m.id = t.last_meeting_id
+               WHERE t.site_id=? AND t.merged_into IS NULL AND COALESCE(t.status, '') != 'בוטלה'
+                 AND (t.status IN ('החלטה', 'לידיעה') OR t.target_text LIKE '%החלטה%' OR t.target_text LIKE '%לידיעה%')""",
+            (site_id,)).fetchall():
+        keys = list(parties.get(t["id"], []))
+        if not keys and clean_topic(t["assignee_text"] or ""):
+            keys = [clean_topic(t["assignee_text"])]
+        # by status; a row whose target column says 'החלטה' or 'לידיעה' counts too, whatever its status
+        kind = "decisions" if t["status"] == "החלטה" or (t["status"] != "לידיעה" and "החלטה" in (t["target_text"] or "")) else "info"
+        if kind == "info" and clean_topic(t["info_for"] or "") and clean_topic(t["info_for"]) not in keys:
+            keys.append(clean_topic(t["info_for"]))
+        item = {"id": t["id"], "no": t["public_no"], "topic": clean_topic(t["topic"]) or "", "text": t["text"] or "",
+                "date": t["meeting_date"] or (t["closed_at"] or "")[:10], "meeting": t["meeting_kind"] or "",
+                }
+        for k in keys:
+            box(k)[kind].append(item)
+    for x in db().execute("SELECT * FROM topic_summaries WHERE site_id=? ORDER BY created_at DESC, id DESC",
+                          (site_id,)).fetchall():
+        rows = json.loads(x["rows"] or "[]")
+        keys = []
+        for r in rows:
+            for k in parties.get(r.get("task_id"), []) or ([clean_topic(r.get("people") or "")] if r.get("people") else []):
+                if k and k not in keys:
+                    keys.append(k)
+        for k in keys:
+            box(k)["docs"].append({"id": x["id"], "title": x["title"], "date": x["created_at"][:10], "count": len(rows)})
+    for f in files.values():
+        for kind in ("decisions", "info"):
+            f[kind].sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
+    return files
+
+
+def _recipient_choice(site_id, me, files):
+    """The recipients this person may open, and the one chosen. A manager of the site sees every file;
+    anyone else sees only their own (their organisation, or their name)."""
+    keys = sorted(files, key=lambda k: (-len(files[k]["decisions"]) - len(files[k]["info"]) - len(files[k]["docs"]), k))
+    if not is_task_manager(me, site_id):
+        mine = party_of_contact(me)
+        keys = [k for k in keys if k == mine]
+    who = request.args.get("who", "")
+    if who not in keys:
+        who = keys[0] if keys else ""
+    return keys, who
+
+
+@app.route("/sites/<int:site_id>/recipients")
+def recipient_file(site_id):
+    """Option א: one recipient's file in three tabs: decisions (binding), for information,
+    and documents (topic summaries) that went to them."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    files = recipient_files(site_id)
+    keys, who = _recipient_choice(site_id, me, files)
+    tab = request.args.get("tab") if request.args.get("tab") in dict(RECIPIENT_TABS) else "decisions"
+    f = files.get(who) or {k: [] for k, _ in RECIPIENT_TABS}
+    return page("תיק מקבל", """
+{% if keys|length > 1 %}<form method="get" class="rfpick"><label>מקבל <select name="who" onchange="this.form.submit()">
+{% for k in keys %}<option value="{{ k }}"{% if k == who %} selected{% endif %}>{{ k }} ({{ files[k].decisions|length }} החלטות, {{ files[k].info|length }} לידיעה, {{ files[k].docs|length }} מסמכים)</option>{% endfor %}
+</select></label><input type="hidden" name="tab" value="{{ tab }}"><noscript><button>הצג</button></noscript></form>{% endif %}
+{% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו למקבל{% if not manager %} שלך{% endif %} באתר הזה.</p>{% else %}
+<h2 style="margin:6px 0">{{ who }}</h2>
+<nav class="chips rftabs" aria-label="סוג">{% for k, lbl in tabs %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ f[k]|length }}</a>{% endfor %}
+<a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who) }}" download>הורדת PDF של התיק</a></nav>
+{% if tab == 'decisions' %}<p class="note">החלטה מחייבת את מי שקיבל אותה ונשארת כאן לתמיד.</p>{% endif %}
+{% for i in f[tab] %}{% if tab == 'docs' %}<div class="rfitem"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=i.id) }}">{{ i.title }}</a>
+<div class="note">נשמר {{ i.date|ddmmyy }} · {{ i.count }} סעיפים · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=i.id) }}" download>PDF</a></div></div>
+{% else %}<div class="rfitem">{% if tab == 'decisions' %}<span class="rfchip bind">מחייב</span><br>{% endif %}
+{{ i.text }}<div class="note">{% if i.date %}{{ i.date|ddmmyy }} · {% endif %}{% if i.meeting %}{{ i.meeting }} · {% endif %}{{ i.no|pubno }}{% if i.topic %} · נושא: {{ i.topic }}{% endif %}</div></div>{% endif %}
+{% else %}<p class="note">אין כאן פריטים.</p>{% endfor %}{% endif %}
+<style>.rfpick select{max-width:100%}.rftabs a{min-height:36px}.rfitem{background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin:0 0 8px}
+.rfchip{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12.5px;margin-inline-end:6px}.rfchip.bind{background:#FDE2E2;color:#9B1C1C}</style>
+""", s=s, keys=keys, who=who, files=files, f=f, tab=tab, tabs=RECIPIENT_TABS, manager=is_task_manager(me, site_id))
+
+
+@app.route("/sites/<int:site_id>/recipients.pdf")
+def recipient_file_pdf(site_id):
+    import tasks_pdf
+    from urllib.parse import quote
+    from flask import Response
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    files = recipient_files(site_id)
+    keys, who = _recipient_choice(site_id, current_contact(), files)
+    if not who:
+        abort(404)
+    f = files[who]
+
+    def row(i, status):
+        return {"no": f"{_ddmmyy_dot(i['date'])} · {i['no']}" if i["date"] else (i["no"] or ""), "topic": i["topic"],
+                "text": i["text"], "people": who, "target": "", "status": status}
+
+    sections = [
+        ("החלטות", "החלטה מחייבת את מקבלה.",
+         [row(i, "החלטה") for i in f["decisions"]]),
+        ("לידיעה", "", [row(i, "לידיעה") for i in f["info"]]),
+        ("מסמכים", "סיכומי נושא שנשמרו, שמקבל זה אחראי על אחד מסעיפיהם.",
+         [{"no": _ddmmyy_dot(d["date"]), "topic": "", "text": d["title"], "people": who, "target": "",
+           "status": f"{d['count']} סעיפים"} for d in f["docs"]]),
+    ]
+    made = dt.datetime.now().strftime("%d.%m.%Y %H:%M")
+    data = tasks_pdf.build_tasks_pdf(s["name"], made, sections,
+                                     summary=f"{s['name']} · {len(f['decisions'])} החלטות, {len(f['info'])} לידיעה, {len(f['docs'])} מסמכים",
+                                     doc_heading=f"תיק מקבל – {who}", label=who[:60])
+    return Response(data, mimetype="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename=\"recipient-{site_id}.pdf\"; filename*=UTF-8''{quote(f'תיק {who}.pdf')}"})
 
 
 @app.route("/switch-site", methods=["GET", "POST"])
@@ -7057,6 +7198,7 @@ SITE_HUB = [
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
         ("זיהוי נושאים", "topic_model_view", "הצעות: פירוק נושאים גדולים, נושא למשימות בלי נושא, משימות חדשות", None),
         ("סיכומי נושא", "topic_summaries_view", "סעיפים שנשמרו כמסמך עם כותרת, להורדה כ-PDF", None),
+        ("תיק מקבל", "recipient_file", "כל ההחלטות, הלידיעה והמסמכים שעברו לאדם או לארגון", None),
         ("חוטי נושא", "topic_threads_view", "כל ההיסטוריה של נושא אחד", None),
     ]),
     ("משימות ואנשים", [
