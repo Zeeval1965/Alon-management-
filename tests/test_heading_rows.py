@@ -70,3 +70,46 @@ class HeadingIntakeTests(unittest.TestCase):
                          ["", v("אלון"), v("תכנון"), "", "3"]])
         self.assertEqual([r["number"] for r in rows], ["2", "3"])
         self.assertEqual(rows[0]["task"], "לעדכן מיגון בהתאמה לשינוי")
+
+
+class HeadingWithoutNumberTests(unittest.TestCase):
+    """Most headings have no number. They used to be glued onto the end of the task above them."""
+
+    def _read(self, *pages):
+        from unittest import mock
+        from test_column_mapping import _PDF, _Page
+        with mock.patch.object(P.pdfplumber, "open", return_value=_PDF([_Page(p) for p in pages])):
+            return P.extract_rows_checked("fake.pdf")[0]
+
+    v = staticmethod(lambda t: t[::-1])  # the PDF holds Hebrew in visual order
+
+    def header(self):
+        v = self.v
+        return [v("יעד"), v("לטיפול"), v("משימה"), v("נושא"), "#"]
+
+    def test_five_words_is_still_a_heading(self):
+        self.assertTrue(P.looks_like_heading("עבודות נוספות בדירות הדיירים בבניין"))
+        self.assertFalse(P.looks_like_heading("עבודות נוספות בדירות הדיירים בבניין הצפוני"))
+
+    def test_a_heading_without_a_number_is_skipped_not_glued(self):
+        v = self.v
+        rows = self._read([self.header(),
+                           [v("מיידי"), v("אלון"), v("לעדכן מיגון בהתאמה לשינוי"), "", "1"],
+                           ["", "", v("חריגים מאושרים"), "", ""],
+                           [v("מיידי"), v("אלון"), v("להזמין בדיקת מעבדה"), "", "2"]])
+        self.assertEqual([r["task"] for r in rows], ["לעדכן מיגון בהתאמה לשינוי", "להזמין בדיקת מעבדה"])
+
+    def test_a_long_row_without_a_number_still_continues_the_task(self):
+        v = self.v
+        rows = self._read([self.header(),
+                           [v("מיידי"), v("אלון"), v("לעדכן מיגון"), "", "1"],
+                           ["", "", v("בהתאמה לשינוי שנדרש בתוכנית הקונסטרוקציה האחרונה"), "", ""]])
+        self.assertEqual(rows[0]["task"], "לעדכן מיגון בהתאמה לשינוי שנדרש בתוכנית הקונסטרוקציה האחרונה")
+
+    def test_a_task_that_wraps_onto_the_next_page_continues(self):
+        v = self.v
+        rows = self._read([self.header(), [v("מיידי"), v("אלון"), v("לעדכן מיגון"), "", "1"]],
+                          [["", "", v("ולתאם עם המפקח"), "", ""],
+                           [v("מיידי"), v("אלון"), v("להזמין בדיקה"), "", "2"]])
+        self.assertEqual(rows[0]["task"], "לעדכן מיגון ולתאם עם המפקח")
+        self.assertEqual(len(rows), 2)

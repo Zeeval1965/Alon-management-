@@ -59,7 +59,7 @@ _WORD = re.compile(r"[^\s\-–—]+")
 
 def looks_like_heading(task, assignee="", target="", update=""):
     """A section heading written in the task column ('חריגים מאושרים', 'תכנון', 'עבודות נוספות - חריגים'):
-    up to four words, no colon and no digits, and nothing to do, no one, no target and no update."""
+    up to five words, no colon and no digits, and nothing to do, no one, no target and no update."""
     task = (task or "").strip()
     if not task or (assignee or "").strip() or (target or "").strip() or (update or "").strip():
         return False
@@ -68,7 +68,18 @@ def looks_like_heading(task, assignee="", target="", update=""):
     words = _WORD.findall(task)
     if words and words[0].startswith("ל") and len(words[0]) >= 4 and words[0] not in ("לקוחות", "לוחות", "לובי"):
         return False  # an instruction ('לבצע ניקיון', 'להעביר תוכניות') is a task, however short
-    return len(words) <= 4
+    return len(words) <= 5
+
+
+def heading_between_rows(task, assignee="", target="", update="", first_in_table=False):
+    """A row without a number that is a section heading, not the rest of the task above it. Most headings
+    have no number, so without this check they were glued onto the end of the previous task.
+    The first row of a table may be a task that wrapped onto the next page: a row that starts with
+    'ו' ('ולתאם...') there continues the task above."""
+    if not looks_like_heading(task, assignee, target, update):
+        return False
+    first = (_WORD.findall(task.strip()) or [""])[0]
+    return not (first_in_table and first.startswith("ו"))
 
 
 def _is_header(cells):
@@ -240,6 +251,8 @@ def extract_rows_checked(pdf_path, image_dir=None, layout=None):
                     if re.match(r"^\d+(\.\d+)?$", number or "") and looks_like_heading(task, assignee, target, update):
                         continue  # a section heading in the task column, not a task
                     if not re.match(r"^\d+(\.\d+)?$", number or ""):
+                        if heading_between_rows(task, assignee, target, update, first_in_table=(i == 0)):
+                            continue  # a section heading without a number, not the rest of the task above
                         # continuation row or noise: attach to previous row
                         if rows and task:
                             rows[-1]["task"] += " " + task
@@ -444,10 +457,16 @@ def extract_mapped(pdf_path, columns, strategy="lines", header=None):
         number = get("number").rstrip(".")
         others = [get(f) for f in ("assignee", "target", "topic", "update") if f in idx]
         if "number" in idx and not _NUM.match(number or "-"):
+            if strategy != "text" and heading_between_rows(task, *(get(f) for f in ("assignee", "target", "update"))):
+                continue  # a section heading without a number (in a table without lines a task wraps onto short rows)
             if rows and not any(others):
                 rows[-1]["task"] += " " + task  # the task wraps onto a row without a number
             continue
+        if "number" in idx and looks_like_heading(task, get("assignee"), get("target"), get("update")):
+            continue  # a numbered section heading
         if "number" not in idx:
+            if strategy != "text" and heading_between_rows(task, get("assignee"), get("target"), get("update")):
+                continue  # a section heading
             if rows and not any(others) and strategy == "text":
                 rows[-1]["task"] += " " + task
                 continue

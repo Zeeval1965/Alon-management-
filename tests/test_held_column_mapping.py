@@ -64,7 +64,7 @@ class ScanTests(AppTestCase):
                          P.guess_columns(["מס'", "תיאור", "אחראי", "תאריך"], [["1", "x", "y", "1.1.26"]]))
 
     def test_number_column_keeps_numbers_and_joins_wrapped_rows(self):
-        rows = [["#", "task", "who"], ["1", "first task here", "dani"], ["", "goes on", ""], ["2", "second", "avi"]]
+        rows = [["#", "task", "who"], ["1", "first task here", "dani"], ["", "goes on and on to the end", ""], ["2", "second", "avi"]]
         from reportlab.lib.pagesizes import A4
         from reportlab.pdfgen import canvas
         from reportlab.platypus import Table, TableStyle
@@ -78,7 +78,7 @@ class ScanTests(AppTestCase):
         path = tmp(buf.getvalue())
         try:
             got = P.extract_mapped(path, ["number", "task", "assignee"], "lines")
-            self.assertEqual([("1", "first task here goes on", "dani"), ("2", "second", "avi")],
+            self.assertEqual([("1", "first task here goes on and on to the end", "dani"), ("2", "second", "avi")],
                              [(r["number"], r["task"], r["assignee"]) for r in got])
         finally:
             os.unlink(path)
