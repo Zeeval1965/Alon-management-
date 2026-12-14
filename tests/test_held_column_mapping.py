@@ -140,7 +140,7 @@ class MappingScreenTests(AppTestCase):
     def test_scanned_file_is_explained(self):
         rid = self._held(pdf(text=False))
         html = self.login("sup@test").get(f"/review/{rid}/columns").get_data(as_text=True)
-        self.assertIn("סרוק כתמונה", html)
+        self.assertIn("שמור כתמונות", html)
 
     def test_other_site_supervisor_gets_403(self):
         with A.app.app_context():

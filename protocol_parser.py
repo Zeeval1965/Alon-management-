@@ -286,7 +286,7 @@ TEXT_TABLES = {"vertical_strategy": "text", "horizontal_strategy": "text", "snap
                "intersection_tolerance": 5}
 _HEADER_WORDS = [  # (label start, field), checked in order: a header cell is matched by its first words
     ("מס", "number"), ("#", "number"), ("סעיף", "number"),
-    ("משימה", "task"), ("תיאור", "task"), ("פירוט", "task"), ("הנושא", "task"), ("פעולה", "task"),
+    ("משימה", "task"), ("תיאור", "task"), ("תאור", "task"), ("פירוט", "task"), ("הנושא", "task"), ("פעולה", "task"),
     ("לטיפול", "assignee"), ("אחראי", "assignee"), ("באחריות", "assignee"), ("אחריות", "assignee"),
     ("גורם", "assignee"), ("מבצע", "assignee"),
     ("יעד", "target"), ("תאריך", "target"), ("מועד", "target"), ('לו"ז', "target"), ("לוז", "target"),
@@ -390,14 +390,16 @@ def scan_tables(pdf_path, sample_rows=8):
     return {"has_text": has_text, "tables": tables[:3]}
 
 
-def extract_mapped(pdf_path, columns, strategy="lines", header=None):
-    """Rows read by a person's mapping: columns is the field of each column, left to right ('' to ignore).
-    Without a number column the rows are numbered in order. A row with wording only in the task column
-    continues the task above it (a long task wraps onto the next line in a table without lines)."""
-    idx = {f: i for i, f in enumerate(columns) if f}
-    if "task" not in idx:
-        return []
-    rows = []
+def _cells_of(pdf_path, strategy, width):
+    """(cells, meeting date) for every table row of the file, cells in logical order."""
+    if strategy == "ocr":
+        import scan_reader
+        data = scan_reader.read_scan(pdf_path)
+        day = _norm_day(data.get("meeting_date"))
+        for r in data.get("rows") or []:
+            if len(r) >= width:
+                yield [" ".join((c or "").split()) for c in r], day
+        return
     with pdfplumber.open(pdf_path) as pdf:
         current_date = None
         for page in pdf.pages:
@@ -406,33 +408,73 @@ def extract_mapped(pdf_path, columns, strategy="lines", header=None):
                             or current_date)
             for table in tables:
                 for raw in table.extract() or []:
-                    if not raw or len(raw) < len(columns):
-                        continue
-                    cells = [fix_visual(c or "") for c in raw]
-                    if header and cells[:len(header)] == list(header):
-                        continue  # the header row the person marked, repeated on each page
-                    get = lambda f: cells[idx[f]] if f in idx else ""
-                    task = get("task")
-                    if not task or sum(bool(_header_field(c)) for c in cells) >= 2:
-                        continue  # an empty row, or the header row
-                    number = get("number").rstrip(".")
-                    others = [get(f) for f in ("assignee", "target", "topic", "update") if f in idx]
-                    if "number" in idx and not _NUM.match(number or "-"):
-                        if rows and not any(others):
-                            rows[-1]["task"] += " " + task  # the task wraps onto a row without a number
-                        continue
-                    if "number" not in idx:
-                        if rows and not any(others) and strategy == "text":
-                            rows[-1]["task"] += " " + task
-                            continue
-                        number = str(len(rows) + 1)
-                    row = {"number": number, "topic": get("topic"), "task": task, "assignee": get("assignee"),
-                           "update": get("update"), "target": get("target"), "meeting_date": current_date,
-                           "images": []}
-                    row["subject"] = subject_of(task)
-                    row["flags"] = flags_of(row)
-                    rows.append(row)
+                    if raw and len(raw) >= width:
+                        yield [fix_visual(c or "") for c in raw], current_date
+
+
+def _norm_day(text):
+    """'13.12.26', '13/12/2026' -> '13.12.26'; anything else -> None."""
+    m = _ANY_DATE.search(text or "")
+    if not m:
+        return None
+    day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3)[-2:])
+    try:
+        datetime.date(2000 + year, month, day)
+    except ValueError:
+        return None
+    return f"{day:02d}.{month:02d}.{year:02d}"
+
+
+def extract_mapped(pdf_path, columns, strategy="lines", header=None):
+    """Rows read by a person's mapping: columns is the field of each column ('' to ignore), in the order the
+    reader gives them (left to right for a PDF with text, right to left for pictures read by scan_reader).
+    Without a number column the rows are numbered in order. A row with wording only in the task column
+    continues the task above it (a long task wraps onto the next line in a table without lines)."""
+    idx = {f: i for i, f in enumerate(columns) if f}
+    if "task" not in idx:
+        return []
+    rows = []
+    for cells, current_date in _cells_of(pdf_path, strategy, len(columns)):
+        if header and cells[:len(header)] == list(header):
+            continue  # the header row the person marked, repeated on each page
+        get = lambda f: cells[idx[f]] if f in idx else ""
+        task = get("task")
+        if not task or sum(bool(_header_field(c)) for c in cells) >= 2:
+            continue  # an empty row, or the header row
+        number = get("number").rstrip(".")
+        others = [get(f) for f in ("assignee", "target", "topic", "update") if f in idx]
+        if "number" in idx and not _NUM.match(number or "-"):
+            if rows and not any(others):
+                rows[-1]["task"] += " " + task  # the task wraps onto a row without a number
+            continue
+        if "number" not in idx:
+            if rows and not any(others) and strategy == "text":
+                rows[-1]["task"] += " " + task
+                continue
+            number = str(len(rows) + 1)
+        row = {"number": number, "topic": get("topic"), "task": task, "assignee": get("assignee"),
+               "update": get("update"), "target": get("target"), "meeting_date": current_date,
+               "images": []}
+        row["subject"] = subject_of(task)
+        row["flags"] = flags_of(row)
+        rows.append(row)
     return rows
+
+
+def scan_picture_tables(pdf_path, sample_rows=8):
+    """The table of a picture-only PDF, read by scan_reader, in the shape scan_tables gives (strategy 'ocr',
+    columns right to left). Raises scan_reader.ScanReaderUnavailable when it cannot be read."""
+    import scan_reader
+    data = scan_reader.read_scan(pdf_path)
+    header = [" ".join((c or "").split()) for c in data.get("columns") or []]
+    rows = [[" ".join((c or "").split()) for c in r] for r in data.get("rows") or []]
+    rows = [r for r in rows if any(r) and r != header]
+    if not header or not rows:
+        return []
+    t = {"strategy": "ocr", "columns": len(header), "header": header, "sample": rows[:sample_rows],
+         "rows": len(rows)}
+    t["guess"] = guess_columns(header, rows[:sample_rows])
+    return [t]
 
 
 if __name__ == "__main__":
