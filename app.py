@@ -3886,6 +3886,22 @@ def recipient_files(site_id):
     return files
 
 
+def party_roles(site_id):
+    """party -> the role shown for it (קבלן, אדריכל, יזם...): the most common site role of its people on this
+    site, else the role on their contact card."""
+    count = {}
+    for r in db().execute(
+            """SELECT c.org, c.first_name, c.last_name, COALESCE(NULLIF(m.site_role, ''), c.role, '') AS role
+               FROM task_assignments a JOIN tasks t ON t.id = a.task_id JOIN contacts c ON c.id = a.contact_id
+               LEFT JOIN memberships m ON m.contact_id = c.id AND m.site_id = t.site_id
+               WHERE t.site_id=? AND (a.confirmed=1 OR a.is_responsible=1)""", (site_id,)).fetchall():
+        role = clean_topic(r["role"] or "")
+        if role:
+            per = count.setdefault(party_of_contact(r), {})
+            per[role] = per.get(role, 0) + 1
+    return {k: max(v, key=v.get) for k, v in count.items()}
+
+
 def _recipient_choice(site_id, me, files):
     """The recipients this person may open, and the one chosen. A manager of the site sees every file;
     anyone else sees only their own (their organisation, or their name)."""
@@ -3907,9 +3923,32 @@ def recipient_file(site_id):
     me = current_contact()
     files = recipient_files(site_id)
     keys, who = _recipient_choice(site_id, me, files)
+    if is_task_manager(me, site_id) and "who" not in request.args:
+        # the overview: a card per recipient, by role, with their five latest decisions and items for information
+        roles = party_roles(site_id)
+        cards = []
+        for k in keys:
+            items = [dict(i, kind="החלטה") for i in files[k]["decisions"]] + [dict(i, kind="לידיעה") for i in files[k]["info"]]
+            items.sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
+            cards.append({"key": k, "role": roles.get(k, ""), "items": items[:5], "total": len(items),
+                          "dec": len(files[k]["decisions"]), "info": len(files[k]["info"]), "docs": len(files[k]["docs"])})
+        return page("אינדקס החלטות", """
+<p class="note">ההחלטות והסעיפים לידיעה מכל הפרוטוקולים, לפי מי שקיבל אותם. בכל כרטיס 5 האחרונים; לחיצה על "כל ה..." פותחת את התיק המלא, עם המסמכים.</p>
+{% for c in cards %}<section class="dxcard" aria-labelledby="dx-{{ loop.index }}"><h2 id="dx-{{ loop.index }}">{% if c.role and c.role != c.key %}{{ c.role }} <small>{{ c.key }}</small>{% else %}{{ c.key }}{% endif %}
+<span class="dxn">{{ c.dec }} החלטות · {{ c.info }} לידיעה{% if c.docs %} · {{ c.docs }} מסמכים{% endif %}</span></h2>
+{% for i in c['items'] %}<div class="dxrow"><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span>{{ i.text }}<div class="note">{% if i.date %}{{ i.date|ddmmyy }}{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</div></div>{% endfor %}
+<a class="dxmore" href="{{ url_for('recipient_file', site_id=s['id'], who=c.key) }}">{% if c.total > 5 %}כל ה-{{ c.total }}{% else %}לתיק המלא{% endif %} ›</a></section>
+{% else %}<p class="note">אין עדיין החלטות או סעיפים לידיעה שעברו למקבל כלשהו באתר הזה.</p>{% endfor %}
+<style>.dxcard{background:#fff;border:1px solid var(--line);border-inline-start:4px solid #5B2C91;border-radius:10px;margin:0 0 12px;overflow:hidden}
+.dxcard h2{margin:0;padding:8px 12px;font-size:17px;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}.dxcard h2 small{font-weight:400;color:#4A5260;font-size:13px}
+.dxn{margin-inline-start:auto;font-size:12.5px;font-weight:400;color:#36404D}.dxrow{padding:7px 12px;border-top:1px solid #EEF1F5}
+.dxchip{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;margin-inline-end:6px}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}
+.dxmore{display:block;text-align:center;padding:8px;border-top:1px solid #EEF1F5;min-height:20px}</style>
+""", s=s, cards=cards)
     tab = request.args.get("tab") if request.args.get("tab") in dict(RECIPIENT_TABS) else "decisions"
     f = files.get(who) or {k: [] for k, _ in RECIPIENT_TABS}
     return page("אינדקס החלטות", """
+{% if keys|length > 1 %}<p class="subnav"><a href="{{ url_for('recipient_file', site_id=s['id']) }}">‹ כל המקבלים</a></p>{% endif %}
 {% if keys|length > 1 %}<form method="get" class="rfpick"><label>מקבל <select name="who" onchange="this.form.submit()">
 {% for k in keys %}<option value="{{ k }}"{% if k == who %} selected{% endif %}>{{ k }} ({{ files[k].decisions|length }} החלטות, {{ files[k].info|length }} לידיעה, {{ files[k].docs|length }} מסמכים)</option>{% endfor %}
 </select></label><input type="hidden" name="tab" value="{{ tab }}"><noscript><button>הצג</button></noscript></form>{% endif %}
