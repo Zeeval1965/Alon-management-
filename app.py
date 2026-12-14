@@ -3917,54 +3917,47 @@ def _recipient_choice(site_id, me, files):
 
 @app.route("/sites/<int:site_id>/recipients")
 def recipient_file(site_id):
-    """Option א: one recipient's file in three tabs: decisions (binding), for information,
-    and documents (topic summaries) that went to them."""
+    """Option ג: one recipient at a time (chips by role at the top), their decisions and items for information
+    in a compact table, newest first, filtered by kind; documents (topic summaries) under their own chip.
+    A long wording shows two lines and opens in full on a tap."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
     files = recipient_files(site_id)
     keys, who = _recipient_choice(site_id, me, files)
-    if is_task_manager(me, site_id) and "who" not in request.args:
-        # the overview: a card per recipient, by role, with their five latest decisions and items for information
-        roles = party_roles(site_id)
-        cards = []
-        for k in keys:
-            items = [dict(i, kind="החלטה") for i in files[k]["decisions"]] + [dict(i, kind="לידיעה") for i in files[k]["info"]]
-            items.sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
-            cards.append({"key": k, "role": roles.get(k, ""), "items": items[:5], "total": len(items),
-                          "dec": len(files[k]["decisions"]), "info": len(files[k]["info"]), "docs": len(files[k]["docs"])})
-        return page("אינדקס החלטות", """
-<p class="note">ההחלטות והסעיפים לידיעה מכל הפרוטוקולים, לפי מי שקיבל אותם. בכל כרטיס 5 האחרונים; לחיצה על "כל ה..." פותחת את התיק המלא, עם המסמכים.</p>
-{% for c in cards %}<section class="dxcard" aria-labelledby="dx-{{ loop.index }}"><h2 id="dx-{{ loop.index }}">{% if c.role and c.role != c.key %}{{ c.role }} <small>{{ c.key }}</small>{% else %}{{ c.key }}{% endif %}
-<span class="dxn">{{ c.dec }} החלטות · {{ c.info }} לידיעה{% if c.docs %} · {{ c.docs }} מסמכים{% endif %}</span></h2>
-{% for i in c['items'] %}<div class="dxrow"><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span>{{ i.text }}<div class="note">{% if i.date %}{{ i.date|ddmmyy }}{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</div></div>{% endfor %}
-<a class="dxmore" href="{{ url_for('recipient_file', site_id=s['id'], who=c.key) }}">{% if c.total > 5 %}כל ה-{{ c.total }}{% else %}לתיק המלא{% endif %} ›</a></section>
-{% else %}<p class="note">אין עדיין החלטות או סעיפים לידיעה שעברו למקבל כלשהו באתר הזה.</p>{% endfor %}
-<style>.dxcard{background:#fff;border:1px solid var(--line);border-inline-start:4px solid #5B2C91;border-radius:10px;margin:0 0 12px;overflow:hidden}
-.dxcard h2{margin:0;padding:8px 12px;font-size:17px;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}.dxcard h2 small{font-weight:400;color:#4A5260;font-size:13px}
-.dxn{margin-inline-start:auto;font-size:12.5px;font-weight:400;color:#36404D}.dxrow{padding:7px 12px;border-top:1px solid #EEF1F5}
-.dxchip{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;margin-inline-end:6px}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}
-.dxmore{display:block;text-align:center;padding:8px;border-top:1px solid #EEF1F5;min-height:20px}</style>
-""", s=s, cards=cards)
-    tab = request.args.get("tab") if request.args.get("tab") in dict(RECIPIENT_TABS) else "decisions"
+    roles = party_roles(site_id)
+    tab = request.args.get("tab") if request.args.get("tab") in ("all", "decisions", "info", "docs") else "all"
     f = files.get(who) or {k: [] for k, _ in RECIPIENT_TABS}
+    rows = []
+    if tab in ("all", "decisions"):
+        rows += [dict(i, kind="החלטה") for i in f["decisions"]]
+    if tab in ("all", "info"):
+        rows += [dict(i, kind="לידיעה") for i in f["info"]]
+    rows.sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
+    people = [{"key": k, "label": roles.get(k) or k, "org": k if roles.get(k) and roles.get(k) != k else "",
+               "n": len(files[k]["decisions"]) + len(files[k]["info"])} for k in keys]
+    kinds = [("all", "הכל", len(f["decisions"]) + len(f["info"])), ("decisions", "החלטות", len(f["decisions"])),
+             ("info", "לידיעה", len(f["info"])), ("docs", "מסמכים", len(f["docs"]))]
     return page("אינדקס החלטות", """
-{% if keys|length > 1 %}<p class="subnav"><a href="{{ url_for('recipient_file', site_id=s['id']) }}">‹ כל המקבלים</a></p>{% endif %}
-{% if keys|length > 1 %}<form method="get" class="rfpick"><label>מקבל <select name="who" onchange="this.form.submit()">
-{% for k in keys %}<option value="{{ k }}"{% if k == who %} selected{% endif %}>{{ k }} ({{ files[k].decisions|length }} החלטות, {{ files[k].info|length }} לידיעה, {{ files[k].docs|length }} מסמכים)</option>{% endfor %}
-</select></label><input type="hidden" name="tab" value="{{ tab }}"><noscript><button>הצג</button></noscript></form>{% endif %}
 {% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו למקבל{% if not manager %} שלך{% endif %} באתר הזה.</p>{% else %}
-<h2 style="margin:6px 0">{{ who }}</h2>
-<nav class="chips rftabs" aria-label="סוג">{% for k, lbl in tabs %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ f[k]|length }}</a>{% endfor %}
-<a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who) }}" download>הורדת PDF</a></nav>
-{% if tab == 'decisions' %}<p class="note">החלטה מחייבת את מי שקיבל אותה ונשארת כאן לתמיד.</p>{% endif %}
-{% for i in f[tab] %}{% if tab == 'docs' %}<div class="rfitem"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=i.id) }}">{{ i.title }}</a>
-<div class="note">נשמר {{ i.date|ddmmyy }} · {{ i.count }} סעיפים · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=i.id) }}" download>PDF</a></div></div>
-{% else %}<div class="rfitem">{% if tab == 'decisions' %}<span class="rfchip bind">מחייב</span><br>{% endif %}
-{{ i.text }}<div class="note">{% if i.date %}{{ i.date|ddmmyy }} · {% endif %}{% if i.meeting %}{{ i.meeting }} · {% endif %}{{ i.no|pubno }}{% if i.topic %} · נושא: {{ i.topic }}{% endif %}</div></div>{% endif %}
-{% else %}<p class="note">אין כאן פריטים.</p>{% endfor %}{% endif %}
-<style>.rfpick select{max-width:100%}.rftabs a{min-height:36px}.rfitem{background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin:0 0 8px}
-.rfchip{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12.5px;margin-inline-end:6px}.rfchip.bind{background:#FDE2E2;color:#9B1C1C}</style>
-""", s=s, keys=keys, who=who, files=files, f=f, tab=tab, tabs=RECIPIENT_TABS, manager=is_task_manager(me, site_id))
+{% if people|length > 1 %}<nav class="chips dxwho" aria-label="מקבל">{% for p in people %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=p.key, tab=tab) }}"{% if p.key == who %} class="on" aria-current="true"{% endif %}{% if p.org %} title="{{ p.org }}"{% endif %}>{{ p.label }} {{ p.n }}</a>{% endfor %}</nav>{% endif %}
+<p class="dxhead"><b>{% for p in people if p.key == who %}{{ p.label }}{% if p.org %} · {{ p.org }}{% endif %}{% endfor %}</b>
+<a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who) }}" download>PDF</a></p>
+<nav class="chips" aria-label="סוג">{% for k, lbl, n in kinds %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ n }}</a>{% endfor %}</nav>
+{% if tab == 'docs' %}<table class="dxt"><tr><th>נשמר</th><th>מסמך</th><th>סעיפים</th></tr>
+{% for d in f.docs %}<tr><td>{{ d.date|ddmmyy }}</td><td><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}">{{ d.title }}</a> · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></td><td>{{ d.count }}</td></tr>
+{% else %}<tr><td colspan="3" class="note">אין מסמכים.</td></tr>{% endfor %}</table>
+{% else %}<table class="dxt"><tr><th>תאריך</th><th>סוג</th><th>סעיף</th><th>נושא</th></tr>
+{% for i in rows %}<tr><td>{{ i.date|ddmmyy if i.date else '' }}</td><td><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span></td>
+<td class="dxtx"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details></td><td>{{ i.topic }}</td></tr>
+{% else %}<tr><td colspan="4" class="note">אין כאן פריטים.</td></tr>{% endfor %}</table>{% endif %}{% endif %}
+<style>.dxwho{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.dxwho a{white-space:nowrap}
+.dxhead{display:flex;gap:10px;align-items:baseline;margin:6px 0}.dxhead a{margin-inline-start:auto}
+.dxt{width:100%;border-collapse:collapse;background:#fff;font-size:14px}.dxt th{background:var(--gray-light);text-align:right;padding:6px 5px;font-weight:600}
+.dxt td{padding:6px 5px;border-top:1px solid #EEF1F5;vertical-align:top}.dxt td:first-child{white-space:nowrap}
+.dxtx{width:100%}.dxtx summary{list-style:none;cursor:pointer;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dxtx summary::-webkit-details-marker{display:none}.dxtx details[open] summary{display:block}
+.dxchip{display:inline-block;border-radius:999px;padding:0 7px;font-size:12px;white-space:nowrap}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}</style>
+""", s=s, who=who, people=people, kinds=kinds, rows=rows, f=f, tab=tab, manager=is_task_manager(me, site_id))
 
 
 @app.route("/sites/<int:site_id>/recipients.pdf")
