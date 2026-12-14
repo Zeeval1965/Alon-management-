@@ -60,8 +60,8 @@ class DecisionIndexMenuTests(RecipientFileTests):
         self.assertLess(html.index("לוח בקרה"), html.index("אינדקס החלטות"))
 
 
-class DecisionIndexOverviewTests(RecipientFileTests):
-    def test_overview_has_a_card_per_recipient_with_role_and_latest_five(self):
+class DecisionIndexTableTests(RecipientFileTests):
+    def test_recipient_chips_by_role_and_a_table_of_every_item(self):
         with A.app.app_context():
             d = A.db()
             d.execute("UPDATE memberships SET site_role='קבלן' WHERE contact_id=?", (self.cons,))
@@ -71,16 +71,17 @@ class DecisionIndexOverviewTests(RecipientFileTests):
                               (f"X{n}", f"החלטה מספר {n}", m)).lastrowid
                 d.execute("INSERT INTO task_assignments(task_id, contact_id, confirmed) VALUES (?,?,1)", (t, self.cons))
             d.commit()
-        html = self.login("sup@test").get("/sites/1/recipients").get_data(as_text=True)
-        self.assertIn("קבלן <small>א.ב. בנייה</small>", html)
-        self.assertIn("החלטה מספר 5", html)
-        self.assertNotIn("החלטה מספר 0", html)  # only the latest five of each recipient
-        self.assertIn("כל ה-", html)
-        self.assertIn("היזם", html)  # a for-information mark gets a card of its own
-        # the full file is one click away
-        self.assertIn("/sites/1/recipients?who=", html)
+        c = self.login("sup@test")
+        html = c.get("/sites/1/recipients").get_data(as_text=True)
+        self.assertIn('title="א.ב. בנייה">קבלן 9</a>', html)  # the busiest recipient opens first, named by role
+        self.assertIn("היזם 1", html)
+        self.assertIn("החלטה מספר 0", html)  # every item, not only the latest
+        self.assertIn("המפקח בחופשה", html)
+        html = c.get("/sites/1/recipients?who=א.ב. בנייה&tab=decisions").get_data(as_text=True)
+        self.assertNotIn("המפקח בחופשה", html)
+        self.assertIn("<details><summary>", html)  # a long wording opens on a tap
 
-    def test_a_non_manager_goes_straight_to_their_own_file(self):
+    def test_a_non_manager_sees_no_other_recipients(self):
         html = self.login("cons@test").get("/sites/1/recipients").get_data(as_text=True)
-        self.assertNotIn('class="dxcard"', html)
+        self.assertNotIn("היזם", html)
         self.assertIn("ריצוף לובי בגרניט פורצלן", html)
