@@ -122,3 +122,17 @@ class TopicSummaryTests(AppTestCase):
         r = self.login("owner@test").post("/sites/1/topic-model", data={"merge": "1", "task": [str(i) for i in self.ids]})
         self.assertEqual(r.status_code, 403)
         self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE merged_into IS NOT NULL"), 0)
+
+    def test_dashboard_top_link_on_every_site(self):
+        c = self.login("sup@test")
+        self._save(c)
+        self._save(c, title="סיכום שני")
+        home = c.get("/sites/1").get_data(as_text=True)
+        top = home[home.index('class="sumlink"'):]
+        top = top[:top.index("</p>")]
+        self.assertIn('href="/sites/1/summaries"', top)
+        self.assertIn("2</b>", top)
+        self.assertLess(home.index('class="sumlink"'), home.index('id="sum-h"'))  # above the list at the bottom
+        a = self.login("admin@test")
+        other = a.get("/sites/2").get_data(as_text=True)
+        self.assertIn('href="/sites/2/summaries"', other)
