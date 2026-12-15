@@ -605,6 +605,7 @@ def init_db():
                  "ALTER TABLE meetings ADD COLUMN original_saved TEXT",
                  "ALTER TABLE meetings ADD COLUMN recipients TEXT",
                  "ALTER TABLE contacts ADD COLUMN last_site_id INTEGER",
+                 "ALTER TABLE contacts ADD COLUMN party_side TEXT",
                  "ALTER TABLE mail_review ADD COLUMN date_options TEXT",
                  "ALTER TABLE mail_review ADD COLUMN table_headers TEXT",
                  "ALTER TABLE tasks ADD COLUMN info_for TEXT",
@@ -813,6 +814,35 @@ def fixed_role(name):
     return None, False
 
 
+# The side a person sits under, for the decision index: their role (מהנדס ביצוע, סמנכ"ל הנדסה...) is shown under it.
+PARTY_SIDES = ("יזם", "קבלן", "פיקוח", "אדריכל", "יועצים", "דיירים", "אחר")
+
+
+def party_side_of_text(text):
+    """The side a written role or side stands for ('קבלן', 'מהנדס ביצוע' -> קבלן; 'מנהל פרויקט (יזם)' -> יזם ...),
+    or '' when it says nothing about a side."""
+    text = re.sub(r"\s+", " ", (text or "").replace("״", '"').strip())
+    if not text:
+        return ""
+    if text in PARTY_SIDES:
+        return text
+    if "אדריכל" in text:
+        return "אדריכל"
+    if any(w in text for w in ("דייר", "בעלי דירות", "בעל דירה", "נציגות")):
+        return "דיירים"
+    fixed, ambiguous = fixed_role(text)
+    role = fixed or ROLE_ALIASES.get(text, text)
+    if role in ("קבלן", PM_CON, FOREMAN) or "קבלן" in text:
+        return "קבלן"
+    if role in ("יזם", PM_DEV) and not ambiguous or "יזם" in text or "מזמין" in text:
+        return "יזם"
+    if role == "מפקח" or any(w in text for w in SUPERVISOR_WORDS):
+        return "פיקוח"
+    if role == "יועצים":
+        return "יועצים"
+    return ""
+
+
 NOT_A_ROLE = {"רושם", "מכותב"}  # recipient-type words; not site roles
 
 
@@ -901,6 +931,7 @@ def _contact_rows(path):
             notes.append("חסר שם")
         out.append({"line": line, "email": email, "first": first, "last": last, "role": role,
                     "org": _cell(r, col, "ארגון"), "phone": _cell(r, col, "טלפון"),
+                    "side": party_side_of_text(_cell(r, col, "צד") or _cell(r, col, "תחת")),
                     "mobile": _cell(r, col, "טלפון נייד"), "address": _cell(r, col, "כתובת"),
                     "notes": notes})
     return out
@@ -1005,9 +1036,10 @@ def import_rows(rows, site_id=None, site_role=None):
             else:
                 _fold_contact(pid, known["id"])
         db().execute(
-            """INSERT INTO contacts(email, first_name, last_name, role, org, phone, mobile, address)
-               VALUES (?,?,?,?,?,?,?,?)
+            """INSERT INTO contacts(email, first_name, last_name, role, org, phone, mobile, address, party_side)
+               VALUES (?,?,?,?,?,?,?,?,?)
                ON CONFLICT(email) DO UPDATE SET
+                 party_side=COALESCE(NULLIF(excluded.party_side,''), contacts.party_side),
                  first_name=COALESCE(NULLIF(contacts.first_name,''), excluded.first_name),
                  last_name=COALESCE(NULLIF(contacts.last_name,''), excluded.last_name),
                  role=COALESCE(NULLIF(excluded.role,''), contacts.role),
@@ -1017,7 +1049,7 @@ def import_rows(rows, site_id=None, site_role=None):
                  address=COALESCE(NULLIF(excluded.address,''), contacts.address)""",
             (email, (row.get("first") or "").strip(), (row.get("last") or "").strip(),
              (row.get("role") or "").strip(), (row.get("org") or "").strip(), (row.get("phone") or "").strip(),
-             (row.get("mobile") or "").strip(), (row.get("address") or "").strip()))
+             (row.get("mobile") or "").strip(), (row.get("address") or "").strip(), row.get("side") or None))
         # a role cell may list several roles ("יועץ קרקע, מפקח"): each one becomes its own membership
         parts = [_site_role_of(p) for p in (row.get("role") or "").split(",")]
         membership_roles = [r for r in parts if r] or ([site_role] if site_role else [])
@@ -3819,145 +3851,183 @@ def my_items():
 """, buckets=buckets, sites=sites, scopes=scopes, managed=managed)
 
 
-# ---------- אינדקס החלטות (per recipient): everything that went to one person or organisation ----------
+# ---------- אינדקס החלטות: decisions, items for information and documents, by side and role ----------
 
 RECIPIENT_TABS = (("decisions", "החלטות"), ("info", "לידיעה"), ("docs", "מסמכים"))
 
 
 def party_of_contact(c):
-    """The name a person's file is kept under: their organisation, else their name."""
+    """The organisation of a person, else their name (used to tell one recipient from another)."""
     return clean_topic(c["org"] or "") or f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
 
 
-def task_parties(site_id):
-    """task_id -> the recipients of the task: the organisation (else the name) of everyone linked to it as
-    responsible or confirmed; a task with no one linked goes under the name written on it."""
+def contact_side(c, site_role=""):
+    """The side a person sits under: the one set on their contact card, else what their card role or site role says."""
+    return (c["party_side"] if c["party_side"] in PARTY_SIDES else "") or party_side_of_text(c["role"]) \
+        or party_side_of_text(site_role) or "אחר"
+
+
+def task_recipients(site_id):
+    """task_id -> [{"side", "role", "contact_id", "org"}] for everyone linked to the task as responsible or confirmed."""
     out = {}
     for r in db().execute(
-            """SELECT a.task_id, c.org, c.first_name, c.last_name FROM task_assignments a
-               JOIN tasks t ON t.id = a.task_id JOIN contacts c ON c.id = a.contact_id
+            """SELECT a.task_id, c.id, c.org, c.first_name, c.last_name, c.role, c.party_side, m.site_role
+               FROM task_assignments a JOIN tasks t ON t.id = a.task_id JOIN contacts c ON c.id = a.contact_id
+               LEFT JOIN memberships m ON m.contact_id = c.id AND m.site_id = t.site_id
                WHERE t.site_id=? AND (a.confirmed=1 OR a.is_responsible=1)""", (site_id,)).fetchall():
-        key = party_of_contact(r)
-        if key and key not in out.setdefault(r[0], []):
-            out[r[0]].append(key)
+        rec = {"side": contact_side(r, r["site_role"]), "role": clean_topic(r["role"] or "") or clean_topic(r["site_role"] or "") or "",
+               "contact_id": r[1], "org": party_of_contact(r)}
+        if not any(x["contact_id"] == rec["contact_id"] for x in out.get(r[0], [])):
+            out.setdefault(r[0], []).append(rec)
     return out
 
 
+def _written_recipient(text):
+    text = clean_topic(text or "")
+    return {"side": party_side_of_text(text) or "אחר", "role": text, "contact_id": None, "org": text} if text else None
+
+
 def recipient_files(site_id):
-    """party -> {"decisions", "info", "docs"} for the site. A decision stays in its recipient's file for good
-    (it binds them). A for-information item also goes to the name it is marked for.
-    A document (topic summary) goes to everyone responsible for one of its items."""
-    parties = task_parties(site_id)
+    """side -> {"decisions", "info", "docs", "roles"}: what went to each side (קבלן, יזם, אדריכל...), every item with the
+    roles under that side it went to. A decision stays for good (it binds its recipient). A row whose target column
+    says 'החלטה' or 'לידיעה' counts too. A document (topic summary) goes to the sides responsible for its items."""
+    recips = task_recipients(site_id)
     files = {}
 
-    def box(key):
-        return files.setdefault(key, {k: [] for k, _ in RECIPIENT_TABS})
+    def box(side):
+        return files.setdefault(side, {"decisions": [], "info": [], "docs": [], "roles": {}})
 
     for t in db().execute(
             """SELECT t.*, m.meeting_date, m.kind AS meeting_kind FROM tasks t LEFT JOIN meetings m ON m.id = t.last_meeting_id
                WHERE t.site_id=? AND t.merged_into IS NULL AND COALESCE(t.status, '') != 'בוטלה'
                  AND (t.status IN ('החלטה', 'לידיעה') OR t.target_text LIKE '%החלטה%' OR t.target_text LIKE '%לידיעה%')""",
             (site_id,)).fetchall():
-        keys = list(parties.get(t["id"], []))
-        if not keys and clean_topic(t["assignee_text"] or ""):
-            keys = [clean_topic(t["assignee_text"])]
-        # by status; a row whose target column says 'החלטה' or 'לידיעה' counts too, whatever its status
         kind = "decisions" if t["status"] == "החלטה" or (t["status"] != "לידיעה" and "החלטה" in (t["target_text"] or "")) else "info"
-        if kind == "info" and clean_topic(t["info_for"] or "") and clean_topic(t["info_for"]) not in keys:
-            keys.append(clean_topic(t["info_for"]))
-        item = {"id": t["id"], "no": t["public_no"], "topic": clean_topic(t["topic"]) or "", "text": t["text"] or "",
-                "date": t["meeting_date"] or (t["closed_at"] or "")[:10], "meeting": t["meeting_kind"] or "",
-                }
-        for k in keys:
-            box(k)[kind].append(item)
+        who = list(recips.get(t["id"], [])) or [x for x in [_written_recipient(t["assignee_text"])] if x]
+        if kind == "info" and t["info_for"]:
+            extra = _written_recipient(t["info_for"])
+            if extra and not any(x["side"] == extra["side"] for x in who):
+                who.append(extra)
+        sides = {}
+        for x in who:
+            sides.setdefault(x["side"], []).append(x)
+        for side, people in sides.items():
+            roles = sorted({x["role"] for x in people if x["role"]})
+            item = {"id": t["id"], "no": t["public_no"], "topic": clean_topic(t["topic"]) or "", "text": t["text"] or "",
+                    "date": t["meeting_date"] or (t["closed_at"] or "")[:10], "meeting": t["meeting_kind"] or "",
+                    "roles": roles, "contacts": {x["contact_id"] for x in people if x["contact_id"]},
+                    "orgs": {x["org"] for x in people if x["org"]}}
+            b = box(side)
+            b[kind].append(item)
+            for r in roles:
+                b["roles"][r] = b["roles"].get(r, 0) + 1
     for x in db().execute("SELECT * FROM topic_summaries WHERE site_id=? ORDER BY created_at DESC, id DESC",
                           (site_id,)).fetchall():
         rows = json.loads(x["rows"] or "[]")
-        keys = []
+        sides = []
         for r in rows:
-            for k in parties.get(r.get("task_id"), []) or ([clean_topic(r.get("people") or "")] if r.get("people") else []):
-                if k and k not in keys:
-                    keys.append(k)
-        for k in keys:
-            box(k)["docs"].append({"id": x["id"], "title": x["title"], "date": x["created_at"][:10], "count": len(rows)})
+            for y in recips.get(r.get("task_id"), []) or [z for z in [_written_recipient(r.get("people"))] if z]:
+                if y["side"] not in sides:
+                    sides.append(y["side"])
+        for side in sides:
+            box(side)["docs"].append({"id": x["id"], "title": x["title"], "date": x["created_at"][:10], "count": len(rows)})
     for f in files.values():
         for kind in ("decisions", "info"):
             f[kind].sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
     return files
 
 
-def party_roles(site_id):
-    """party -> the role shown for it (קבלן, אדריכל, יזם...): the most common site role of its people on this
-    site, else the role on their contact card."""
-    count = {}
-    for r in db().execute(
-            """SELECT c.org, c.first_name, c.last_name, COALESCE(NULLIF(m.site_role, ''), c.role, '') AS role
-               FROM task_assignments a JOIN tasks t ON t.id = a.task_id JOIN contacts c ON c.id = a.contact_id
-               LEFT JOIN memberships m ON m.contact_id = c.id AND m.site_id = t.site_id
-               WHERE t.site_id=? AND (a.confirmed=1 OR a.is_responsible=1)""", (site_id,)).fetchall():
-        role = clean_topic(r["role"] or "")
-        if role:
-            per = count.setdefault(party_of_contact(r), {})
-            per[role] = per.get(role, 0) + 1
-    return {k: max(v, key=v.get) for k, v in count.items()}
+def _mine_only(files, me):
+    """For someone who does not manage the site: only what went to them or to their organisation."""
+    mine = party_of_contact(me)
+    out = {}
+    for side, f in files.items():
+        g = {k: [i for i in f[k] if me["id"] in i["contacts"] or mine in i["orgs"]] for k in ("decisions", "info")}
+        if g["decisions"] or g["info"]:
+            g["docs"], g["roles"] = [], {}
+            for i in g["decisions"] + g["info"]:
+                for r in i["roles"]:
+                    g["roles"][r] = g["roles"].get(r, 0) + 1
+            out[side] = g
+    return out
 
 
 def _recipient_choice(site_id, me, files):
-    """The recipients this person may open, and the one chosen. A manager of the site sees every file;
-    anyone else sees only their own (their organisation, or their name)."""
-    keys = sorted(files, key=lambda k: (-len(files[k]["decisions"]) - len(files[k]["info"]) - len(files[k]["docs"]), k))
-    if not is_task_manager(me, site_id):
-        mine = party_of_contact(me)
-        keys = [k for k in keys if k == mine]
+    """The sides this person may open, in the usual order (יזם, קבלן, פיקוח, אדריכל, יועצים, דיירים, others), and
+    the one chosen (the busiest when none is asked for)."""
+    order = {x: i for i, x in enumerate(PARTY_SIDES)}
+    keys = sorted(files, key=lambda k: (order.get(k, len(PARTY_SIDES) - 1), k))
     who = request.args.get("who", "")
     if who not in keys:
-        who = keys[0] if keys else ""
+        who = max(keys, key=lambda k: len(files[k]["decisions"]) + len(files[k]["info"])) if keys else ""
     return keys, who
+
+
+def _index_files(site_id, me):
+    files = recipient_files(site_id)
+    return files if is_task_manager(me, site_id) else _mine_only(files, me)
 
 
 @app.route("/sites/<int:site_id>/recipients")
 def recipient_file(site_id):
-    """Option ג: one recipient at a time (chips by role at the top), their decisions and items for information
-    in a compact table, newest first, filtered by kind; documents (topic summaries) under their own chip.
-    A long wording shows two lines and opens in full on a tap."""
+    """Option ג: one side at a time (קבלן, יזם, אדריכל... chips at the top), then the roles under it (מהנדס ביצוע,
+    מנהל פרויקט...), and their decisions and items for information in a compact table, newest first, filtered by kind;
+    documents under their own chip. A long wording shows two lines and opens in full on a tap. The side of each person
+    is set on their contact card (or the contacts file, column 'צד'); without it, it follows their role."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
-    files = recipient_files(site_id)
+    files = _index_files(site_id, me)
     keys, who = _recipient_choice(site_id, me, files)
-    roles = party_roles(site_id)
     tab = request.args.get("tab") if request.args.get("tab") in ("all", "decisions", "info", "docs") else "all"
-    f = files.get(who) or {k: [] for k, _ in RECIPIENT_TABS}
-    rows = []
-    if tab in ("all", "decisions"):
-        rows += [dict(i, kind="החלטה") for i in f["decisions"]]
-    if tab in ("all", "info"):
-        rows += [dict(i, kind="לידיעה") for i in f["info"]]
+    f = files.get(who) or {"decisions": [], "info": [], "docs": [], "roles": {}}
+    role = request.args.get("role", "")
+    if role not in f["roles"]:
+        role = ""
+    pick = (lambda i: role in i["roles"]) if role else (lambda i: True)
+    dec = [i for i in f["decisions"] if pick(i)]
+    info = [i for i in f["info"] if pick(i)]
+    rows = ([dict(i, kind="החלטה") for i in dec] if tab in ("all", "decisions") else []) + \
+           ([dict(i, kind="לידיעה") for i in info] if tab in ("all", "info") else [])
     rows.sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
-    people = [{"key": k, "label": roles.get(k) or k, "org": k if roles.get(k) and roles.get(k) != k else "",
-               "n": len(files[k]["decisions"]) + len(files[k]["info"])} for k in keys]
-    kinds = [("all", "הכל", len(f["decisions"]) + len(f["info"])), ("decisions", "החלטות", len(f["decisions"])),
-             ("info", "לידיעה", len(f["info"])), ("docs", "מסמכים", len(f["docs"]))]
+    sides = [{"key": k, "n": len(files[k]["decisions"]) + len(files[k]["info"])} for k in keys]
+    roles = sorted(f["roles"].items(), key=lambda kv: (-kv[1], kv[0]))
+    kinds = [("all", "הכל", len(dec) + len(info)), ("decisions", "החלטות", len(dec)), ("info", "לידיעה", len(info)),
+             ("docs", "מסמכים", len(f["docs"]))]
+    manager = is_task_manager(me, site_id)
+    people = []
+    if manager and who:
+        ids = sorted({c for i in f["decisions"] + f["info"] for c in i["contacts"]})
+        people = db().execute(f"SELECT id, first_name, last_name, role FROM contacts WHERE id IN ({','.join('?' * len(ids)) or 'NULL'}) "
+                              "ORDER BY first_name, last_name", ids).fetchall()
     return page("אינדקס החלטות", """
-{% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו למקבל{% if not manager %} שלך{% endif %} באתר הזה.</p>{% else %}
-{% if people|length > 1 %}<nav class="chips dxwho" aria-label="מקבל">{% for p in people %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=p.key, tab=tab) }}"{% if p.key == who %} class="on" aria-current="true"{% endif %}{% if p.org %} title="{{ p.org }}"{% endif %}>{{ p.label }} {{ p.n }}</a>{% endfor %}</nav>{% endif %}
-<p class="dxhead"><b>{% for p in people if p.key == who %}{{ p.label }}{% if p.org %} · {{ p.org }}{% endif %}{% endfor %}</b>
-<a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who) }}" download>PDF</a></p>
-<nav class="chips" aria-label="סוג">{% for k, lbl, n in kinds %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ n }}</a>{% endfor %}</nav>
+{% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו {% if manager %}למקבל כלשהו{% else %}אליך{% endif %} באתר הזה.</p>{% else %}
+{% if sides|length > 1 %}<nav class="chips dxwho" aria-label="צד">{% for x in sides %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=x.key, tab=tab) }}"{% if x.key == who %} class="on" aria-current="true"{% endif %}>{{ x.key }} {{ x.n }}</a>{% endfor %}</nav>{% endif %}
+{% if roles|length > 1 %}<nav class="chips dxrole" aria-label="תפקיד">
+<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=tab) }}"{% if not role %} class="on" aria-current="true"{% endif %}>כל {{ who }}</a>
+{% for r, n in roles %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=tab, role=r) }}"{% if r == role %} class="on" aria-current="true"{% endif %}>{{ r }} {{ n }}</a>{% endfor %}</nav>{% endif %}
+<p class="dxhead"><b>{{ who }}{% if role %} · {{ role }}{% endif %}</b>
+<a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who, role=role or None) }}" download>PDF</a></p>
+<nav class="chips" aria-label="סוג">{% for k, lbl, n in kinds %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k, role=role or None) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ n }}</a>{% endfor %}</nav>
 {% if tab == 'docs' %}<table class="dxt"><tr><th>נשמר</th><th>מסמך</th><th>סעיפים</th></tr>
 {% for d in f.docs %}<tr><td>{{ d.date|ddmmyy }}</td><td><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}">{{ d.title }}</a> · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></td><td>{{ d.count }}</td></tr>
 {% else %}<tr><td colspan="3" class="note">אין מסמכים.</td></tr>{% endfor %}</table>
 {% else %}<table class="dxt"><tr><th>תאריך</th><th>סוג</th><th>סעיף</th><th>נושא</th></tr>
 {% for i in rows %}<tr><td>{{ i.date|ddmmyy if i.date else '' }}</td><td><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span></td>
-<td class="dxtx"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details></td><td>{{ i.topic }}</td></tr>
-{% else %}<tr><td colspan="4" class="note">אין כאן פריטים.</td></tr>{% endfor %}</table>{% endif %}{% endif %}
-<style>.dxwho{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.dxwho a{white-space:nowrap}
+<td class="dxtx"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.roles %} · אל: {{ i.roles|join(', ') }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details></td><td>{{ i.topic }}</td></tr>
+{% else %}<tr><td colspan="4" class="note">אין כאן פריטים.</td></tr>{% endfor %}</table>{% endif %}
+{% if people %}<details class="dxpeople"><summary>מי נמצא תחת {{ who }} ({{ people|length }}) · שינוי צד</summary>
+<p class="note">הצד נקבע בכרטיס איש הקשר (שדה "צד") או בקובץ אנשי הקשר (עמודה "צד"). בלי צד הוא נקבע לפי התפקיד.</p>
+<ul>{% for p in people %}<li>{{ p['first_name'] or '' }} {{ p['last_name'] or '' }}{% if p['role'] %} · {{ p['role'] }}{% endif %} · <a href="{{ url_for('contact_edit', contact_id=p['id']) }}">שינוי צד</a></li>{% endfor %}</ul></details>{% endif %}
+{% endif %}
+<style>.dxwho,.dxrole{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.dxwho a,.dxrole a{white-space:nowrap}.dxrole a{font-size:13px;min-height:32px}
 .dxhead{display:flex;gap:10px;align-items:baseline;margin:6px 0}.dxhead a{margin-inline-start:auto}
 .dxt{width:100%;border-collapse:collapse;background:#fff;font-size:14px}.dxt th{background:var(--gray-light);text-align:right;padding:6px 5px;font-weight:600}
 .dxt td{padding:6px 5px;border-top:1px solid #EEF1F5;vertical-align:top}.dxt td:first-child{white-space:nowrap}
 .dxtx{width:100%}.dxtx summary{list-style:none;cursor:pointer;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dxtx summary::-webkit-details-marker{display:none}.dxtx details[open] summary{display:block}
-.dxchip{display:inline-block;border-radius:999px;padding:0 7px;font-size:12px;white-space:nowrap}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}</style>
-""", s=s, who=who, people=people, kinds=kinds, rows=rows, f=f, tab=tab, manager=is_task_manager(me, site_id))
+.dxchip{display:inline-block;border-radius:999px;padding:0 7px;font-size:12px;white-space:nowrap}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}
+.dxpeople{margin-top:14px}.dxpeople summary{cursor:pointer;color:#1A56B8}</style>
+""", s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people)
 
 
 @app.route("/sites/<int:site_id>/recipients.pdf")
@@ -3966,30 +4036,34 @@ def recipient_file_pdf(site_id):
     from urllib.parse import quote
     from flask import Response
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    files = recipient_files(site_id)
-    keys, who = _recipient_choice(site_id, current_contact(), files)
+    me = current_contact()
+    files = _index_files(site_id, me)
+    keys, who = _recipient_choice(site_id, me, files)
     if not who:
         abort(404)
     f = files[who]
+    role = request.args.get("role", "")
+    if role not in f["roles"]:
+        role = ""
+    pick = (lambda i: role in i["roles"]) if role else (lambda i: True)
+    title = f"{who} · {role}" if role else who
 
     def row(i, status):
         return {"no": f"{_ddmmyy_dot(i['date'])} · {i['no']}" if i["date"] else (i["no"] or ""), "topic": i["topic"],
-                "text": i["text"], "people": who, "target": "", "status": status}
+                "text": i["text"], "people": ", ".join(i["roles"]) or who, "target": "", "status": status}
 
-    sections = [
-        ("החלטות", "החלטה מחייבת את מקבלה.",
-         [row(i, "החלטה") for i in f["decisions"]]),
-        ("לידיעה", "", [row(i, "לידיעה") for i in f["info"]]),
-        ("מסמכים", "סיכומי נושא שנשמרו, שמקבל זה אחראי על אחד מסעיפיהם.",
-         [{"no": _ddmmyy_dot(d["date"]), "topic": "", "text": d["title"], "people": who, "target": "",
-           "status": f"{d['count']} סעיפים"} for d in f["docs"]]),
-    ]
+    dec = [row(i, "החלטה") for i in f["decisions"] if pick(i)]
+    info = [row(i, "לידיעה") for i in f["info"] if pick(i)]
+    sections = [("החלטות", "החלטה מחייבת את מקבלה.", dec), ("לידיעה", "", info),
+                ("מסמכים", "סיכומי נושא שנשמרו, שצד זה אחראי על אחד מסעיפיהם.",
+                 [{"no": _ddmmyy_dot(d["date"]), "topic": "", "text": d["title"], "people": who, "target": "",
+                   "status": f"{d['count']} סעיפים"} for d in f["docs"]])]
     made = dt.datetime.now().strftime("%d.%m.%Y %H:%M")
     data = tasks_pdf.build_tasks_pdf(s["name"], made, sections,
-                                     summary=f"{s['name']} · {len(f['decisions'])} החלטות, {len(f['info'])} לידיעה, {len(f['docs'])} מסמכים",
-                                     doc_heading=f"אינדקס החלטות – {who}", label=who[:60])
+                                     summary=f"{s['name']} · {len(dec)} החלטות, {len(info)} לידיעה, {len(f['docs'])} מסמכים",
+                                     doc_heading=f"אינדקס החלטות – {title}", label=title[:60])
     return Response(data, mimetype="application/pdf", headers={
-        "Content-Disposition": f"attachment; filename=\"recipient-{site_id}.pdf\"; filename*=UTF-8''{quote(f'אינדקס החלטות {who}.pdf')}"})
+        "Content-Disposition": f"attachment; filename=\"recipient-{site_id}.pdf\"; filename*=UTF-8''{quote(f'אינדקס החלטות {title}.pdf')}"})
 
 
 @app.route("/switch-site", methods=["GET", "POST"])
@@ -7704,6 +7778,8 @@ def contact_edit(contact_id):
                                     (email, contact_id)).fetchone():
             error = 'כתובת הדוא"ל כבר שייכת לאיש קשר אחר.'
         if error is None:
+            side = request.form.get("party_side") or ""
+            db().execute("UPDATE contacts SET party_side=? WHERE id=?", (side if side in PARTY_SIDES else None, contact_id))
             db().execute(
                 "UPDATE contacts SET first_name=?, last_name=?, org=?, role=?, phone=?, mobile=?, email=?, address=? "
                 "WHERE id=?",
@@ -7718,6 +7794,8 @@ def contact_edit(contact_id):
     return page("עריכת איש קשר", """
 <form method="post">
 {% for key, label in fields %}<p>{{ label }} <input name="{{ key }}" value="{{ values[key] }}" size="30"></p>{% endfor %}
+<p><label>צד (תחת מי יושב, לאינדקס ההחלטות) <select name="party_side"><option value="">אוטומטי לפי התפקיד{% if auto_side %}: {{ auto_side }}{% endif %}</option>
+{% for x in sides %}<option{% if x == side %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label></p>
 <button>שמירה</button></form>
 {% if error %}<p class="note">{{ error }}</p>{% endif %}
 {% if not is_admin %}<p class="note">שדה ריק משאיר את הערך הקיים. מחיקת שדות מותרת למנהל המערכת בלבד.</p>{% endif %}
@@ -7737,7 +7815,9 @@ def contact_edit(contact_id):
 {% endif %}
 """, fields=CONTACT_EDIT_FIELDS, values=values, error=error, is_admin=bool(me["is_admin"]),
         memberships=memberships, sites=db().execute("SELECT id, name FROM sites ORDER BY id").fetchall(),
-        cid=contact_id, c=c)
+        cid=contact_id, c=c, sides=PARTY_SIDES, side=c["party_side"] or "",
+        auto_side=party_side_of_text(c["role"]) or next((party_side_of_text(m["site_role"]) for m in memberships
+                                                         if party_side_of_text(m["site_role"])), ""))
 
 
 @app.route("/contacts/<int:contact_id>/roles/add", methods=["POST"])
