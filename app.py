@@ -3109,7 +3109,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3456,7 +3456,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view"}
+                 "protocol_dates", "topic_model_view", "supervisor_board"}
 
 
 def _site_of_args(view_args):
@@ -7275,6 +7275,7 @@ header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x
 
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
+    ("משימות", "לוח בקרה מפקח", "supervisor_board", "tasks"),  # task managers only (see _side_menu)
     ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
     ("משימות", "פרוטוקולים לאישור", "protocol_desk", "protocols"),  # those who approve protocols only
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols (see _side_menu)
@@ -7413,6 +7414,8 @@ def _side_menu():
                 if endpoint == "site_inbox" and (not is_task_manager(me, site_id) or can_approve_protocols(me, site_id)):
                     continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
+                    continue
+                if endpoint == "supervisor_board" and not is_task_manager(me, site_id):
                     continue
                 if (me["is_admin"] or section in sections) and label not in seen_labels:
                     seen_labels.add(label)
@@ -12858,6 +12861,259 @@ def meeting_row_delete(meeting_id, idx):
     db().commit()
     return redirect(request.form.get("next") if (request.form.get("next") or "").startswith("/meetings/")
                     else url_for("protocol_desk", site_id=m["site_id"]))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# לוח בקרה מפקח: the supervisor's own board (option A of the three display alternatives), a page of its own and
+# not the site's home. What waits for him, the critical tasks, who holds the ball, and the topics expected to get
+# stuck at the next meeting, with a check of how well that forecast did on the site's own past protocols.
+
+BOARD_TOP_TOPICS = 5  # topics forecast for the next meeting
+BOARD_CRITICAL_SHOWN = 8  # critical tasks listed on the board
+BOARD_BACKTEST_SHOWN = 8  # past protocols shown in the forecast check
+BOARD_MIN_HISTORY = 3  # a protocol is forecast only when its series has this many protocols before it
+
+
+def _root_of(site_id):
+    """task_id -> the task it was merged into, at any depth (itself when never merged)."""
+    parent = dict(db().execute("SELECT id, merged_into FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+
+    def root(tid):
+        seen = set()
+        while parent.get(tid) and tid not in seen:
+            seen.add(tid)
+            tid = parent[tid]
+        return tid
+    return {tid: root(tid) for tid in parent}
+
+
+def topic_series(site_id, topic_of):
+    """The site's published protocols split by kind (execution, design...), each in date order, and for each protocol
+    the tasks it carried: [{"kind", "meetings": [{"id", "date", "rows": {task_id: {"target", "n"}}}]}].
+    n = how many protocols of the series the task had appeared in up to and including this one."""
+    root = _root_of(site_id)
+    meetings = db().execute("SELECT id, kind, meeting_date FROM meetings WHERE site_id=? AND status='published' "
+                            "ORDER BY meeting_date, published_at, id", (site_id,)).fetchall()
+    rows = {}
+    for tid, mid, target in db().execute(
+            "SELECT o.task_id, o.meeting_id, o.target FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+            "WHERE m.site_id=? AND m.status='published' ORDER BY o.id", (site_id,)).fetchall():
+        r = root.get(tid, tid)
+        if r in topic_of:
+            rows.setdefault(mid, {})[r] = target or ""
+    series = {}
+    for m in meetings:
+        iso = parse_date(m["meeting_date"]) or (m["meeting_date"] or "")[:10]
+        series.setdefault(norm_kind(m["kind"]), []).append({"id": m["id"], "date": iso, "raw": rows.get(m["id"], {})})
+    out = []
+    for kind, ms in series.items():
+        count = Counter()
+        for m in ms:
+            m["rows"] = {}
+            for tid, target in m["raw"].items():
+                count[tid] += 1
+                m["rows"][tid] = {"target": target, "n": count[tid]}
+        out.append({"kind": kind, "meetings": ms})
+    return out
+
+
+def _closed_at_index(meetings, status_of):
+    """task_id -> index of the protocol where the task was last seen, for tasks closed today (so closed there)."""
+    last = {}
+    for i, m in enumerate(meetings):
+        for tid in m["rows"]:
+            last[tid] = i
+    return {tid: i for tid, i in last.items() if status_of.get(tid) in CLOSED_STATUSES + INFO_STATUSES}
+
+
+def _topic_scores(meetings, i, topic_of, closed_at):
+    """How likely each topic is to be stuck at the next protocol, from what protocol i showed: every task still open
+    there weighs the number of protocols it has already been carried through, plus 2 if its target moved there and
+    1 if its target had passed by that date. Tasks met only once weigh nothing: new is not yet stuck."""
+    m, prev = meetings[i], meetings[i - 1] if i else None
+    score, why = Counter(), {}
+    for tid, r in m["rows"].items():
+        if closed_at.get(tid, 10 ** 6) <= i:
+            continue
+        w = r["n"] if r["n"] >= 2 else 0
+        new_t = current_target_date(r["target"])
+        old_t = current_target_date(prev["rows"][tid]["target"]) if prev and tid in prev["rows"] else None
+        moved = bool(new_t and old_t and new_t > old_t)
+        passed = bool(new_t and m["date"] and new_t < m["date"])
+        w += 2 * moved + passed
+        if w:
+            t = topic_of[tid]
+            score[t] += w
+            d = why.setdefault(t, {"carried": 0, "moved": 0, "passed": 0})
+            d["carried"] += r["n"] >= 2
+            d["moved"] += moved
+            d["passed"] += passed
+    return score, why
+
+
+def _stuck_topics(meetings, i, topic_of, closed_at):
+    """The topics that were in fact stuck at protocol i: a task still open there that had already appeared before
+    and either has its target moved, a target that passed, or is on its third protocol or more."""
+    m, prev = meetings[i], meetings[i - 1]
+    out = set()
+    for tid, r in m["rows"].items():
+        if r["n"] < 2 or closed_at.get(tid, 10 ** 6) <= i:
+            continue
+        new_t = current_target_date(r["target"])
+        old_t = current_target_date(prev["rows"][tid]["target"]) if tid in prev["rows"] else None
+        if r["n"] >= 3 or (new_t and old_t and new_t > old_t) or (new_t and m["date"] and new_t < m["date"]):
+            out.add(topic_of[tid])
+    return out
+
+
+def topic_forecast(site_id, tasks, topic_of):
+    """The topics expected to be stuck at the next protocol of the latest protocol's kind, and a check on the past:
+    for each earlier protocol, what the same rule would have forecast from the one before it, against what was
+    stuck. The plain count of mentions (the old topic cards) is checked the same way, to compare."""
+    status_of = {t["id"]: t["status"] for t in tasks}
+    all_series = topic_series(site_id, topic_of)
+    checks, hits, picks, base_hits, base_picks = [], 0, 0, 0, 0
+    for s in all_series:
+        ms = s["meetings"]
+        closed_at = _closed_at_index(ms, status_of)
+        mentions = Counter()
+        for i, m in enumerate(ms):
+            if i >= BOARD_MIN_HISTORY:
+                score, _ = _topic_scores(ms, i - 1, topic_of, closed_at)
+                guess = [t for t, _ in sorted(score.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]]
+                base = [t for t, _ in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]]
+                actual = _stuck_topics(ms, i, topic_of, closed_at)
+                if guess and actual:
+                    h = [t for t in guess if t in actual]
+                    hits, picks = hits + len(h), picks + len(guess)
+                    bh = [t for t in base if t in actual]
+                    base_hits, base_picks = base_hits + len(bh), base_picks + len(base)
+                    checks.append({"kind": s["kind"], "date": m["date"], "date_txt": _ddmmyy(m["date"]),
+                                   "guess": [{"name": t, "hit": t in actual} for t in guess],
+                                   "missed": sorted(actual - set(guess)), "n_hit": len(h), "n": len(guess),
+                                   "base_hit": len(bh)})
+            for tid in m["rows"]:
+                mentions[topic_of[tid]] += 1
+    checks.sort(key=lambda c: c["date"] or "", reverse=True)
+    latest = max((s for s in all_series if s["meetings"]), key=lambda s: s["meetings"][-1]["date"] or "", default=None)
+    now = []
+    if latest:
+        ms = latest["meetings"]
+        score, why = _topic_scores(ms, len(ms) - 1, topic_of, _closed_at_index(ms, status_of))
+        for t, v in sorted(score.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]:
+            w = why[t]
+            reasons = ([("משימה אחת חוזרת" if w["carried"] == 1 else f"{w['carried']} משימות חוזרות")]
+                       if w["carried"] else [])
+            if w["moved"]:
+                reasons.append(f"יעד נדחה ב-{w['moved']}")
+            if w["passed"]:
+                reasons.append(f"יעד עבר ב-{w['passed']}")
+            now.append({"name": t, "score": v, "reasons": reasons})
+    return {"now": now, "kind": latest["kind"] if latest else "", "checks": checks[:BOARD_BACKTEST_SHOWN],
+            "n_checks": len(checks),
+            "pct": round(100 * hits / picks) if picks else None,
+            "base_pct": round(100 * base_hits / base_picks) if base_picks else None}
+
+
+@app.route("/sites/<int:site_id>/supervisor-board")
+def supervisor_board(site_id):
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    if not is_task_manager(me, site_id):
+        abort(403)
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    today = dt.date.today().isoformat()
+    open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
+    stages_now = reached_stages(site_id)
+    returned_ids = {t["id"] for t in open_t if deferred_due(t, today, stages_now)}
+    parked_ids = {t["id"] for t in open_t if t["status"] == DEFERRED_STATUS} - returned_ids
+    untreated = {k: v for k, v in untreated_since(site_id, open_t).items() if k not in parked_ids}
+    late_ids = {t["id"] for t in open_t if priority_of(t, today) <= 1} - parked_ids
+    latest = db().execute("SELECT id, meeting_date FROM meetings WHERE site_id=? AND status='published' "
+                          "ORDER BY meeting_date DESC, published_at DESC, id DESC LIMIT 1", (site_id,)).fetchone()
+    info_new = 0
+    if latest:
+        info_new = db().execute(
+            "SELECT COUNT(DISTINCT t.id) FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
+            "WHERE o.meeting_id=? AND t.status='לידיעה' AND t.merged_into IS NULL AND NOT EXISTS ("
+            "SELECT 1 FROM task_occurrences o2 JOIN meetings m2 ON m2.id = o2.meeting_id "
+            "WHERE o2.task_id = t.id AND o2.meeting_id != ? AND m2.status='published')",
+            (latest["id"], latest["id"])).fetchone()[0]
+    sv = lambda **kw: url_for("site_view", site_id=site_id, **kw) + "#open-h"
+    tiles = [
+        {"n": len(late_ids), "label": "באיחור", "tone": "hot",
+         "sub": f"{round(100 * len(late_ids) / len(open_t))}% מהפתוחות" if open_t else "", "url": sv(f="late")},
+        {"n": len(returned_ids), "label": "חוזרים לטיפול", "tone": "warm", "sub": "הגיע התאריך או השלב",
+         "url": sv(f="returned")},
+        {"n": len(untreated), "label": "לא טופלו", "tone": "hot" if untreated else "",
+         "sub": f"לא הוזכרו ב-{untreated_after(site_id)} פרוטוקולים", "url": sv(f="untreated", sort="topic")},
+        {"n": info_new, "label": "לידיעה חדש", "tone": "", "sub": "מהפרוטוקול האחרון",
+         "url": url_for("recipient_file", site_id=site_id)},
+    ]
+    seen = task_appearances(site_id)
+    holders = ball_holders(site_id, open_t)
+    held = ball_days(open_t)
+    sched = task_schedules(site_id, today)
+    crit = [dict(r, party=c["key"]) for c in ball_critical(site_id, open_t, holders, seen) for r in c["rows"]]
+    crit.sort(key=lambda r: (r["since"] or "9999", -r["seen"], -r["merged"], r["t"]["id"]))
+    for r in crit:
+        r["moves"] = sched.get(r["t"]["id"], {}).get("moves", 0)
+        r["days"] = held.get(r["t"]["id"])
+    parties = Counter(holders[t["id"]]["key"] for t in open_t)
+    party_links = [{"key": k, "n": n, "url": sv(f="all", who=k)}
+                   for k, n in sorted(parties.items(), key=lambda x: (x[0] == BALL_NOONE, -x[1], x[0]))]
+    topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+    fc = topic_forecast(site_id, tasks, topic_of)
+    for t in fc["now"]:
+        t["url"] = sv(f="all", topic=t["name"])
+    awaiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
+    return page("לוח בקרה מפקח", """
+<style>
+.sb{max-width:760px}
+.sb h2{font-size:18px;margin:18px 0 8px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.sb h2 .note{font-weight:400}
+.sb .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sb .tile{display:flex;flex-direction:column;gap:2px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;color:var(--ink);text-decoration:none;min-height:44px}
+.sb .tile b{font-size:28px;line-height:1.1}.sb .tile b.hot{color:#B54708}.sb .tile b.warm{color:#1D4E89}
+.sb .tile span{font-weight:600}.sb .tile small{color:var(--gray)}
+.sb .panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:4px 14px}
+.sb .crow{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid #EEF0F3}.sb .crow:first-child{border-top:0}
+.sb .crow .ct{flex:1;min-width:0;overflow-wrap:anywhere}.sb .crow .cd{flex:none;font-weight:700;color:#B54708;white-space:nowrap}
+.sb .chips2{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.sb .c2{display:inline-block;padding:2px 9px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:13px;text-decoration:none;white-space:nowrap}
+.sb .c2.hot{background:#FEF0E6;color:#B54708}.sb .c2.ok{background:#E7F4EC;color:#1E7A46}.sb .c2.miss{background:#F1F2F4;color:#4A5568}
+.sb .score{display:flex;gap:16px;flex-wrap:wrap;margin:4px 0 8px}.sb .score div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 14px}
+.sb .score b{font-size:24px;display:block}
+@media (min-width:700px){.sb .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+</style>
+<div class="sb">
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('site_view', site_id=s['id']) }}">ללוח הבקרה של האתר</a></p>
+{% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
+<div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
+
+<h2 id="fc-h">נושאים שצפויים להיתקע בישיבה הבאה <span class="note">{% if fc.kind %}פרוטוקולי {{ fc.kind }}{% endif %}</span></h2>
+{% if fc.now %}<div class="panel">{% for t in fc.now %}<div class="crow"><div class="ct"><a href="{{ t.url }}"><b>{{ t.name }}</b></a><div class="chips2">{% for r in t.reasons %}<span class="c2 hot">{{ r }}</span>{% endfor %}</div></div><span class="cd" title="ציון">{{ t.score }}</span></div>{% endfor %}</div>
+<p class="note">הציון: כל משימה פתוחה שוקלת את מספר הפרוטוקולים שעברה, ועוד 2 אם היעד שלה נדחה בפרוטוקול האחרון ו-1 אם היעד עבר. משימה חדשה עוד לא נחשבת תקועה.</p>
+{% else %}<p class="note">אין מספיק פרוטוקולים או משימות חוזרות כדי לצפות.</p>{% endif %}
+
+<h2 id="crit-h">הכי קריטי <span class="note">הישן ביותר קודם: הופיעו ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליהן {{ crit_merges }} משימות</span></h2>
+{% if crit %}<div class="panel">{% for r in crit[:crit_shown] %}<div class="crow"><div class="ct">{{ r.t['text'] }}<div class="chips2"><span class="c2">{{ r.party }}</span>{% if r.t['topic'] %}<span class="c2 miss">{{ r.t['topic']|ctopic }}</span>{% endif %}{% if r.seen %}<span class="c2 hot">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.moves >= 2 %}<span class="c2 hot">היעד נדחה {{ r.moves }} פעמים</span>{% endif %}{% if r.merged %}<span class="c2">{{ r.merged }} איחודים</span>{% endif %}</div></div>{% if r.since_txt %}<span class="cd">מ-{{ r.since_txt }}</span>{% endif %}</div>{% endfor %}</div>
+{% if crit|length > crit_shown %}<p><a href="{{ url_for('site_view', site_id=s['id']) }}#ball-h">כל {{ crit|length }} הקריטיות, לפי גורם</a></p>{% endif %}
+{% else %}<p class="note">אין משימות קריטיות פתוחות.</p>{% endif %}
+
+<h2 id="ball-h">על מי הכדור <span class="note">פתוחות לפי גורם</span></h2>
+{% if party_links %}<div class="chips2">{% for p in party_links %}<a class="c2" href="{{ p.url }}">{{ p.key }} · {{ p.n }}</a>{% endfor %}</div>{% else %}<p class="note">אין משימות פתוחות.</p>{% endif %}
+
+<h2 id="check-h">בדיקת הניבוי על הפרוטוקולים הקיימים</h2>
+{% if fc.checks %}
+<p class="note" style="margin:0">לכל פרוטוקול: מה הכלל היה צופה מהפרוטוקול שלפניו, מול הנושאים שבאמת נתקעו בו (משימה שחזרה ונדחה לה היעד, שהיעד שלה עבר, או שמופיעה פרוטוקול שלישי ומעלה).</p>
+<div class="score"><div><b>{{ fc.pct }}%</b>מהנושאים שנצפו אכן נתקעו</div>{% if fc.base_pct is not none %}<div><b>{{ fc.base_pct }}%</b>לפי מספר האזכורים בלבד (כרטיסי הנושאים הישנים)</div>{% endif %}<div><b>{{ fc.n_checks }}</b>פרוטוקולים נבדקו</div></div>
+<div class="panel">{% for c in fc.checks %}<div class="crow"><div class="ct"><b>{{ c.date_txt }}</b> <small class="note">{{ c.kind }} · פגע ב-{{ c.n_hit }} מתוך {{ c.n }} (לפי אזכורים: {{ c.base_hit }})</small>
+<div class="chips2">{% for g in c.guess %}<span class="c2 {{ 'ok' if g.hit else 'miss' }}">{{ '✓ ' if g.hit else '' }}{{ g.name }}</span>{% endfor %}</div>
+{% if c.missed %}<div class="chips2"><small class="note">נתקעו ולא נצפו:</small>{% for t in c.missed[:6] %}<span class="c2 hot">{{ t }}</span>{% endfor %}{% if c.missed|length > 6 %}<small class="note">ועוד {{ c.missed|length - 6 }}</small>{% endif %}</div>{% endif %}</div></div>{% endfor %}</div>
+{% else %}<p class="note">צריך לפחות {{ min_hist + 1 }} פרוטוקולים מאותו סוג כדי לבדוק.</p>{% endif %}
+</div>""", s=s, tiles=tiles, crit=crit, crit_shown=BOARD_CRITICAL_SHOWN, crit_seen=CRITICAL_SEEN,
+                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, awaiting=awaiting,
+                min_hist=BOARD_MIN_HISTORY)
 
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
