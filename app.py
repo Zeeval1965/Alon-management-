@@ -4011,9 +4011,9 @@ def recipient_file(site_id):
 {% if tab == 'docs' %}<table class="dxt"><tr><th>נשמר</th><th>מסמך</th><th>סעיפים</th></tr>
 {% for d in f.docs %}<tr><td>{{ d.date|ddmmyy }}</td><td><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}">{{ d.title }}</a> · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></td><td>{{ d.count }}</td></tr>
 {% else %}<tr><td colspan="3" class="note">אין מסמכים.</td></tr>{% endfor %}</table>
-{% else %}<table class="dxt"><tr><th>תאריך</th><th>סוג</th><th>סעיף</th><th>נושא</th></tr>
-{% for i in rows %}<tr><td>{{ i.date|ddmmyy if i.date else '' }}</td><td><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span></td>
-<td class="dxtx"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.roles %} · אל: {{ i.roles|join(', ') }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details></td><td>{{ i.topic }}</td></tr>
+{% else %}<table class="dxt dxcards"><tr class="dxth"><th>תאריך</th><th>סוג</th><th>סעיף</th><th>נושא</th></tr>
+{% for i in rows %}<tr><td class="dxdt">{{ i.date|ddmmyy if i.date else '' }}</td><td class="dxkd"><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span></td>
+<td class="dxtx"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.roles %} · אל: {{ i.roles|join(', ') }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details></td><td class="dxtp">{{ i.topic }}</td></tr>
 {% else %}<tr><td colspan="4" class="note">אין כאן פריטים.</td></tr>{% endfor %}</table>{% endif %}
 {% if people %}<details class="dxpeople"><summary>מי נמצא תחת {{ who }} ({{ people|length }}) · שינוי צד</summary>
 <p class="note">הצד נקבע בכרטיס איש הקשר (שדה "צד") או בקובץ אנשי הקשר (עמודה "צד"). בלי צד הוא נקבע לפי התפקיד.</p>
@@ -4026,7 +4026,17 @@ def recipient_file(site_id):
 .dxtx{width:100%}.dxtx summary{list-style:none;cursor:pointer;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dxtx summary::-webkit-details-marker{display:none}.dxtx details[open] summary{display:block}
 .dxchip{display:inline-block;border-radius:999px;padding:0 7px;font-size:12px;white-space:nowrap}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}
-.dxpeople{margin-top:14px}.dxpeople summary{cursor:pointer;color:#1A56B8}</style>
+.dxpeople{margin-top:14px}.dxpeople summary{cursor:pointer;color:#1A56B8}
+@media (max-width:600px){
+.dxcards,.dxcards tbody{display:block;background:none}.dxcards .dxth{display:none}
+.dxcards tr{display:grid;grid-template-columns:auto auto minmax(0,1fr);grid-template-areas:"kd dt tp" "tx tx tx";
+column-gap:8px;row-gap:6px;align-items:center;background:#fff;border:1px solid #E5E7EB;border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.dxcards td{display:block;padding:0;border:0;width:auto}
+.dxcards .dxkd{grid-area:kd}.dxcards .dxdt{grid-area:dt;color:#6B7280;font-size:13px}
+.dxcards .dxtp{grid-area:tp;color:#6B7280;font-size:13px;text-align:left;line-height:1.35}
+.dxcards .dxtx{grid-area:tx;font-size:15px;line-height:1.45}.dxcards .dxtx summary{-webkit-line-clamp:3}
+.dxcards .dxtx .note{margin-top:6px;font-size:13px;line-height:1.5}
+.dxcards td[colspan]{grid-column:1/-1}}</style>
 """, s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people)
 
 
