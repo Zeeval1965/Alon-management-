@@ -552,3 +552,30 @@ class BuildingMapTests(AppTestCase):
         self.assertEqual(r.status_code, 302)
         with A.app.app_context():
             self.assertTrue(A.db().execute("SELECT 1 FROM outbox WHERE body LIKE '%טיח גבס במכונה%'").fetchone())
+
+
+class OneBuildingMapTests(AppTestCase):
+    def test_skeleton_with_no_building_number(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-11')")
+            for code, ch, desc, p in (("01.02.1.010", "עבודות שלד", "מרתף 1", 100), ("01.02.1.020", "עבודות שלד", "קרקע", 100),
+                                      ("01.02.1.030", "עבודות שלד", "קומה 1", 40), ("01.07.1.010", "טיח", "טיח מרתפים", 20)):
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                          "VALUES (1,1,?,?,?,?,1000)", (code, ch, desc, p))
+            for ch in ("עבודות שלד", "טיח"):
+                d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,?,'x')", (ch,))
+            d.commit()
+            bm = A.building_map(1)
+        self.assertEqual(len(bm["buildings"]), 1)
+        self.assertEqual([f["key"] for f in bm["buildings"][0]["floors"]], ["f1", "g", "b1"])
+        self.assertIn("הבניין", self.login("sup@test").get("/sites/1/building-map").get_data(as_text=True))
+
+
+class FloorKeyTests(unittest.TestCase):
+    def test_hebrew_letter_floors(self):
+        self.assertEqual(A._floor_key('רצפה ק"ב'), "f2")
+        self.assertEqual(A._floor_key("איטום מרפסות קומה ג'"), "f3")
+        self.assertEqual(A._floor_key('עמודים וקירות ק"ק'), "g")
+        self.assertEqual(A._floor_key("רצפת מרתף -2"), "b2")
+        self.assertEqual(A._floor_key("קומה 4"), "f4")

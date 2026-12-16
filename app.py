@@ -13168,6 +13168,11 @@ def _floor_key(text):
     """'קומה 2', 'מרתף -2', 'מרתף מינוס 2', 'קרקע', 'רפסודה' as one key, to tie invoice items, schedule activities and
     tasks to the same floor."""
     t = (text or "").replace("מינוס", "-")
+    if re.search(r"ק[\"״]ק", t):
+        return "g"
+    m = re.search(r"(?:ק[\"״]|קומה\s+)([א-ט])(?:['׳]|(?![א-ת]))", t)
+    if m:
+        return "f" + str("אבגדהוזחט".index(m.group(1)) + 1)
     m = re.search(r"מרתף\s*-?\s*(\d)", t)
     if m:
         return "b" + m.group(1)
@@ -13922,6 +13927,7 @@ ZONE_WORDS = {"basement": ("מרתף", "מרתפים"), "apartments": ("דירו
               "ground": ("קרקע", "מסחר"), "roof": ("גג", "גגות")}
 IN_POUR_WORDS = ("ביציקה", "ביציקות", "לפי קומות")
 RAFT_WORDS = ("רצפה", "ריצפה", "רפסודה")
+SKELETON_WORDS = ("בטון", "שלד", "קונסטרוקצי", "ביסוס")
 MAP_DONE = 95  # percent paid for a cell to count as done
 
 
@@ -13977,19 +13983,42 @@ def building_map(site_id):
     for code in pct:
         by_ch.setdefault(hist["items"][code]["chapter"], []).append(code)
     label = {it["chapter"]: it.get("label", it["chapter"]) for it in hist["items"].values()}
+    fk = {c: _floor_key(hist["items"][c]["desc"]) for c in pct}
+    amount = lambda c: hist["items"][c]["amount"] or 0
+
+    def by_floor(codes):
+        """{floor: weighted percent} of the items that name a floor."""
+        acc = {}
+        for c in codes:
+            if fk[c]:
+                a = acc.setdefault(fk[c], [0.0, 0.0])
+                a[0] += amount(c) * pct[c]
+                a[1] += amount(c)
+        return {k: (w / t if t else 0.0) for k, (w, t) in acc.items()}
+
     buildings, skel_ch = {}, {}
     for ch, codes in by_ch.items():
         b = _building(label[ch]) or _building(ch)
-        floors = {_floor_key(hist["items"][c]["desc"]): c for c in codes if _floor_key(hist["items"][c]["desc"])}
+        floors = by_floor(codes)
         if b and len(floors) >= 3:
-            buildings.setdefault(b, {}).update({k: pct[c] for k, c in floors.items()})
-            skel_ch[b] = ch
-    if not buildings:
-        return None
+            buildings.setdefault(b, {}).update(floors)
+            skel_ch.setdefault(b, []).append(ch)
+    if not buildings:  # one building: the skeleton chapters name no building number (and may be split in two)
+        sk = [ch for ch in by_ch if any(w in label[ch] + " " + ch for w in SKELETON_WORDS)]
+        floors = by_floor([c for ch in sk for c in by_ch[ch]])
+        if len(floors) < 3:
+            return None
+        buildings[""] = floors
+        skel_ch[""] = [ch for ch in sk if any(fk[c] for c in by_ch[ch])]
+    skel_all = {ch for v in skel_ch.values() for ch in v}
     trades = {}
     for ch, codes in by_ch.items():
-        if ch in skel_ch.values() or _building(label[ch]) or _building(ch) or "מסיר" in label[ch]:
+        if ch in skel_all or _building(label[ch]) or _building(ch) or "מסיר" in label[ch]:
             continue  # a building's own chapter is the skeleton; handovers are not a trade on the floors
+        per_floor = by_floor(codes)
+        if len(per_floor) >= 2:
+            trades[ch] = {"floors": per_floor}
+            continue
         zones = {}
         for c in codes:
             z = _item_zone(hist["items"][c]["desc"])
@@ -14005,12 +14034,13 @@ def building_map(site_id):
         pass
     first_code = {ch: min(cs) for ch, cs in by_ch.items()}
     cols = sorted(trades, key=lambda ch: (pvp_order.get(ch, dt.date.max), first_code[ch]))
-    amount = lambda c: hist["items"][c]["amount"] or 0
 
     def trade_pct(ch, key, skel):
-        """The trade's percent on the floor; None when no item of it is for the floor. Work of the area's items
-        counts only on a floor whose skeleton is done; an item laid in the concrete counts on its own only while the
-        floor's concrete is being cast."""
+        """The trade's percent on the floor; None when no item of it is for the floor. An item that names the
+        floor counts as paid. Otherwise by area: work of the area's items counts only on a floor whose skeleton is
+        done; an item laid in the concrete counts on its own only while the floor's concrete is being cast."""
+        if "floors" in trades[ch]:
+            return trades[ch]["floors"].get(key)
         zone_items, pour = trades[ch].get(_floor_zone(key), []), trades[ch].get("pour", [])
         if key == "raft":  # the raft is the floor of the lowest basement: only work on a floor slab is there
             zone_items = [c for c in zone_items if any(w in hist["items"][c]["desc"] for w in RAFT_WORDS)]
@@ -14029,13 +14059,14 @@ def building_map(site_id):
         floors = []
         for key in sorted(buildings[b], key=FLOOR_ORDER, reverse=True):
             skel = buildings[b][key]
-            cells = {"__skel": {"pct": round(skel), "state": _cell_state(skel), "chapter": skel_ch[b]}}
+            cells = {"__skel": {"pct": round(skel), "state": _cell_state(skel), "chapter": skel_ch[b][0],
+                                "chapters": skel_ch[b]}}
             for ch in cols:
                 p = trade_pct(ch, key, skel)
                 if p is not None:
                     cells[ch] = {"pct": round(p), "state": _cell_state(p), "chapter": ch}
             floors.append({"key": key, "label": FLOOR_LABEL(key), "cells": cells, "skel": skel})
-        out.append({"name": b, "floors": floors, "chapter": skel_ch[b]})
+        out.append({"name": b, "floors": floors, "chapter": skel_ch[b][0]})
     for ch in cols:
         busy = any(f["cells"].get(ch, {}).get("state") == "now" for bb in out for f in bb["floors"])
         for bb in out:
@@ -14059,7 +14090,7 @@ def building_map(site_id):
     for bb in out:
         for f in bb["floors"]:
             for c in f["cells"].values():
-                rs = rem.get(c["chapter"], [])
+                rs = [r for ch in c.get("chapters", [c["chapter"]]) for r in rem.get(ch, [])]
                 c["pin"] = ("d" if any(r["kind"] == "החלטה" for r in rs) else "i") if rs and c["state"] in ("now", "next") else ""
     columns = [{"chapter": ch, "label": label[ch]} for ch in cols]
     return {"buildings": out, "columns": columns, "reminders": rem, "month": hist["invoices"][-1][1],
@@ -14166,13 +14197,14 @@ def building_map_page(site_id):
         if cell:
             ch = cell["chapter"]
             zone = _floor_zone(ff["key"])
-            if ch_sel == "__skel":
-                items = [(d, p) for d, p, _z in bm["items"].get(ch, []) if _floor_key(d) == ff["key"]]
-            else:
-                items = [(d, p) for d, p, z in bm["items"].get(ch, []) if z in (zone, "pour")]
+            chs = cell.get("chapters", [ch])
+            listed = [x for c in chs for x in bm["items"].get(c, [])]
+            per_floor = [(d, p) for d, p, _z in listed if _floor_key(d) == ff["key"]]
+            items = per_floor if (ch_sel == "__skel" or per_floor) else [(d, p) for d, p, z in listed if z in (zone, "pour")]
             sel = {"b": bb["name"], "floor": ff["label"], "key": ff["key"], "ch": ch_sel, "chapter": ch,
                    "trade": "שלד" if ch_sel == "__skel" else _short_trade(bm["label"].get(ch, ch)),
-                   "cell": cell, "items": items, "rem": bm["reminders"].get(ch, [])}
+                   "cell": cell, "items": items, "area": not per_floor and ch_sel != "__skel",
+                   "rem": [r for c in chs for r in bm["reminders"].get(c, [])]}
     if request.method == "POST" and request.form.get("action") == "send" and sel and sel["rem"]:
         lines = [f"- {r['kind']}: {r['t']['text']}" for r in sel["rem"][:10]]
         text = (f"תזכורת באתר {s['name']}: {sel['trade']} בבניין {sel['b']}, {sel['floor']} "
@@ -14217,20 +14249,20 @@ def building_map_page(site_id):
 <p class="note" style="margin:0 0 8px">לפי חשבון {{ bm.month[5:] }}/{{ bm.month[:4] }}, בלי מקדמות. לחיצה על משבצת מציגה את הסעיפים שלה ואת ההחלטות והנושאים לידיעה שיחזרו כשהעבודה תגיע אליה.</p>
 <div class="legend"><span><i class="lg c-done"></i>שולם במלואו</span><span><i class="lg c-now"></i>בביצוע לפי החשבון</span><span><i class="lg c-next" style="border:2px dashed #334155"></i>הבא בתור</span><span><i class="lg c-"></i>טרם</span><span><i class="lg" style="background:repeating-linear-gradient(45deg,#ECECEA,#ECECEA 3px,#fff 3px,#fff 6px);border:1px solid #E3E3E0"></i>אין סעיף לקומה</span>
 <span><i class="lg" style="background:#1D4ED8;width:11px;height:11px;transform:rotate(45deg)"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#C2410C;width:11px;height:11px;transform:rotate(45deg)"></i>יש נושא לידיעה</span></div>
-<div class="blds">{% for b in bm.buildings %}<section class="bld" aria-label="בניין {{ b.name }}"><h2>{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') or b.name }}</h2>
+<div class="blds">{% for b in bm.buildings %}<section class="bld" aria-label="בניין {{ b.name }}"><h2>{% if b.name %}{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') }}{% else %}הבניין{% endif %}</h2>
 <table class="grid"><tr><th class="fl"></th>{% for c in cols %}<th scope="col">{{ c.label }}</th>{% endfor %}</tr>
 {% for f in b.floors %}<tr><th class="fl" scope="row">{{ f.label }}</th>{% for c in cols %}{% set x = f.cells.get(c.key) %}<td>{% if x %}<a class="c c-{{ x.state }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == c.key else '' }}" href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=c.key) }}#cell-h" title="{{ c.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%" aria-label="{{ c.label }}, {{ f.label }}: {{ state_label[x.state] }}">{{ x.pct ~ '%' if x.state in ('now',) else '' }}{% if x.pin %}<span class="pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="c-na" aria-hidden="true"></span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
 </table></section>{% endfor %}</div>
 <section class="panel" aria-labelledby="cell-h"><h2 id="cell-h" style="margin:0 0 6px;font-size:18px">{% if sel %}{{ sel.b }} · {{ sel.floor }} · {{ sel.trade }} <span class="note" style="font-weight:400">{{ state_label[sel.cell.state] }}{% if sel.cell.pct %} · {{ sel.cell.pct }}%{% endif %}</span>{% else %}בחרו משבצת{% endif %}</h2>
 {% if sel %}
-{% if sel['items'] %}<p class="note" style="margin:0 0 8px">סעיפי החשבון: {% for d, p in sel['items'] %}{{ d }} {{ p }}%{{ ' · ' if not loop.last }}{% endfor %}{% if sel.ch != '__skel' %} (לכל האזור, לא רק לקומה הזאת){% endif %}</p>{% endif %}
+{% if sel['items'] %}<p class="note" style="margin:0 0 8px">סעיפי החשבון: {% for d, p in sel['items'] %}{{ d }} {{ p }}%{{ ' · ' if not loop.last }}{% endfor %}{% if sel.area %} (לכל האזור, לא רק לקומה הזאת){% endif %}</p>{% endif %}
 {% if sel.rem %}{% for r in sel.rem[:12] %}<div class="rem"><span class="k {{ 'd' if r.kind == 'החלטה' else 'i' }}">{{ r.kind }}</span>{{ r.t['text'] }} <span class="note">· נושא {{ r.topic }}</span></div>{% endfor %}
 {% if sel.rem|length > 12 %}<p class="note">ועוד {{ sel.rem|length - 12 }}.</p>{% endif %}
 <form method="post" style="margin-top:10px"><input type="hidden" name="b" value="{{ sel.b }}"><input type="hidden" name="f" value="{{ sel.key }}"><input type="hidden" name="ch" value="{{ sel.ch }}"><button name="action" value="send">שלח תזכורת עכשיו למפקח</button></form>
 {% else %}<p class="note">אין החלטות או נושאים לידיעה בנושא שמקושר לפרק הזה.</p>{% endif %}
 {% else %}<p class="note">משבצת עם יהלום היא מקצוע שהעבודה בו מגיעה לקומה, ויש לו החלטות או נושאים לידיעה מהפרוטוקולים.</p>{% endif %}
 </section>
-<p class="note">השלד לפי הסעיף של כל קומה בחשבון. בשאר המקצועות החשבון מפרט לפי אזור (מרתפים, דירות, קרקע, גגות) ולא לפי קומה, ולכן כל קומות האזור מקבלות אותו אחוז, ורק בקומה שהשלד שלה הושלם. הכנות ביציקה הולכות עם השלד של הקומה. הנושאים מקושרים לפרקים לפי השם, כמו בלוח הבקרה.</p>
+<p class="note">כל משבצת לפי סעיפי החשבון שנוקבים בקומה (קומה 2, ק"ב, מרתף -1, ק"ק). מקצוע שהחשבון מפרט רק לפי אזור (מרתפים, דירות, קרקע, גגות) מקבל אותו אחוז בכל קומות האזור, ורק בקומה שהשלד שלה הושלם; הכנות ביציקה שלא נוקבות בקומה הולכות עם השלד שלה. באתר עם בניין אחד, השלד הוא כל פרקי השלד והבטון יחד. הנושאים מקושרים לפרקים לפי השם, כמו בלוח הבקרה.</p>
 {% endif %}
 </div>""", s=s, bm=bm, cols=cols, sel=sel, state_label=MAP_STATE_LABEL)
 
