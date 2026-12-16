@@ -196,6 +196,9 @@ CREATE TABLE IF NOT EXISTS invoice_items (
 CREATE TABLE IF NOT EXISTS chapter_links (
   site_id INTEGER NOT NULL, chapter TEXT NOT NULL, topic TEXT NOT NULL, PRIMARY KEY(site_id, chapter)
 );
+CREATE TABLE IF NOT EXISTS chapter_names (
+  site_id INTEGER NOT NULL, chapter TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(site_id, chapter)
+);
 CREATE TABLE IF NOT EXISTS invoice_chapters (
   site_id INTEGER NOT NULL, chapter TEXT NOT NULL, approved_at TEXT, PRIMARY KEY(site_id, chapter)
 );
@@ -13136,12 +13139,21 @@ def payment_history(site_id):
         "SELECT invoice_no, month FROM invoices WHERE site_id=? ORDER BY month, invoice_no", (site_id,))]
     if not inv:
         return None
-    items = {}
+    items, names = {}, chapter_names(site_id)
     for r in db().execute("SELECT * FROM invoice_items WHERE site_id=? ORDER BY invoice_no", (site_id,)):
         d = items.setdefault(r["code"], {"chapter": r["chapter"] or "", "desc": r["description"] or "", "pct": {},
                                          "amount": r["amount"] or 0})
         d["pct"][r["invoice_no"]] = r["pct"] or 0
+        if r["chapter"]:  # a chapter renamed in a later invoice goes by its latest name
+            d["chapter"], d["desc"] = r["chapter"], r["description"] or d["desc"]
+    for d in items.values():
+        d["label"] = names.get(d["chapter"], d["chapter"])
     return {"invoices": inv, "items": items}
+
+
+def chapter_names(site_id):
+    """{chapter as in the invoice: the name the site gave it}: a chapter renamed on one site only."""
+    return {r[0]: r[1] for r in db().execute("SELECT chapter, name FROM chapter_names WHERE site_id=?", (site_id,))}
 
 
 def _building(text):
@@ -13259,7 +13271,8 @@ def topic_items(topic_of, tasks, hist):
     chapters = {}
     for code, it in hist["items"].items():
         chapters.setdefault(it["chapter"], []).append(code)
-    words = {ch: _chapter_words(ch) for ch in chapters}
+    label = {it["chapter"]: it.get("label", it["chapter"]) for it in hist["items"].values()}
+    words = {ch: _chapter_words(label[ch]) | _chapter_words(ch) for ch in chapters}
     by_topic = {}
     for t in tasks:
         if t["id"] in topic_of:
@@ -13313,7 +13326,7 @@ def invoice_chapter_table(site_id):
     if not inv:
         return []
     last, prev = inv[0][0], (inv[1][0] if len(inv) > 1 else None)
-    rows = {}
+    rows, names = {}, chapter_names(site_id)
     for r in db().execute("SELECT invoice_no, code, chapter, amount, pct, cum FROM invoice_items WHERE site_id=? "
                           "AND invoice_no IN (?,?)", (site_id, last, prev if prev is not None else last)):
         d = rows.setdefault(r["chapter"] or "", {"name": r["chapter"] or "", "first": r["code"], "n": 0, "amount": 0.0,
@@ -13329,6 +13342,7 @@ def invoice_chapter_table(site_id):
             d["prev"] = (d["prev"] or 0) + cum
     out = [d for d in rows.values() if d["n"]]
     for d in out:
+        d["label"] = names.get(d["name"], d["name"])
         d["pct"] = round(100 * d["cum"] / d["amount"]) if d["amount"] else 0
         d["month"] = d["cum"] - (d["prev"] or 0) if prev is not None else None
     return sorted(out, key=lambda d: d["first"])
@@ -13440,7 +13454,8 @@ def invoice_check(site_id):
             d[0] += (r["pct"] or 0) * (r["amount"] or 0)
             d[1] += r["amount"] or 0
     nos = [r["invoice_no"] for r in inv]
-    grid = [{"name": ch, "cells": [round(d[no][0] / d[no][1]) if no in d and d[no][1] else None for no in nos]}
+    names = chapter_names(site_id)
+    grid = [{"name": names.get(ch, ch), "cells": [round(d[no][0] / d[no][1]) if no in d and d[no][1] else None for no in nos]}
             for ch, d in sorted(chapters.items(), key=lambda x: x[0])]
     return {"rows": rows, "grid": grid, "heads": [f"{r['month'][5:]}/{r['month'][2:4]}" for r in inv],
             "ok": all(not r["issues"] for r in rows),
@@ -13457,6 +13472,17 @@ def site_payments(site_id):
     if not is_task_manager(current_contact(), site_id):
         abort(403)
     if request.method == "POST":
+        if request.form.get("action") == "rename_chapter":
+            ch, name = request.form.get("chapter", ""), (request.form.get("name") or "").strip()
+            if name and name != ch:
+                db().execute("INSERT OR REPLACE INTO chapter_names(site_id, chapter, name) VALUES (?,?,?)",
+                             (site_id, ch, name))
+            else:
+                db().execute("DELETE FROM chapter_names WHERE site_id=? AND chapter=?", (site_id, ch))
+            audit(site_id, "שינוי שם פרק בחשבון", f"{ch or 'ללא פרק'} -> {name or ch or 'ללא פרק'}")
+            db().commit()
+            flash("✓ שם הפרק נשמר לאתר הזה בלבד")
+            return redirect(url_for("site_payments", site_id=site_id) + "#chapters-h")
         if request.form.get("action") == "approve_chapters":
             now = dt.datetime.now().isoformat(timespec="minutes")
             names = sorted(pending_chapters(site_id))
@@ -13556,6 +13582,22 @@ def site_payments(site_id):
 <form method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
+{% if pending %}
+<h2 id="approve-h">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
+<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;margin:0 0 8px">{% if first_time %}זה החשבון הראשון של האתר. בדקו שהפרקים הראשיים והסכומים נקראו כמו בחשבון.{% else %}בחשבון האחרון יש {{ pending|length }} פרקים שלא היו קודם. בדקו שנקראו נכון.{% endif %} עד האישור החשבונות לא משמשים בניבוי. אם פרק נקרא לא נכון, אל תאשרו ושלחו את החשבון לבדיקה.</p>
+{% endif %}
+{% if chapters %}
+{% if not pending %}<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
+<h2 id="chapters-h">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }}</span></h2>{% endif %}
+<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff">
+<thead><tr><th style="text-align:start">פרק</th><th>סעיפים</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th></tr></thead><tbody>
+{% for c in chapters %}<tr style="border-top:1px solid #EEF0F3{% if c.pending and not first_time %};background:#FEF0E6{% endif %}"><td style="padding:6px 4px"><b>{{ c.label or 'ללא פרק' }}</b>{% if c.label != c.name %} <span class="note">(בחשבון: {{ c.name or 'ללא פרק' }})</span>{% endif %}
+<details style="display:inline-block;margin-inline-start:6px"><summary class="note" style="cursor:pointer">שינוי שם</summary><form method="post" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0"><input type="hidden" name="action" value="rename_chapter"><input type="hidden" name="chapter" value="{{ c.name }}"><input name="name" value="{{ c.label }}" aria-label="שם הפרק באתר הזה" style="min-width:180px"><button>שמור</button></form><span class="note">לאתר הזה בלבד. ריק = השם שבחשבון.</span></details>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2 hot">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>{% endfor %}
+<tr style="border-top:2px solid #16202B;font-weight:700"><td style="padding:6px 4px">סה"כ</td><td style="text-align:center">{{ tot.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.cum) }}</td><td style="text-align:center">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</td></tr>
+</tbody></table></div>
+{% if pending %}<form method="post" style="margin:10px 0"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
+{% else %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
+{% endif %}
 {% if due %}<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;font-weight:600">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}. החשבון תמיד מתייחס לחודש הקלנדרי הקודם, ומועלה אחרי ה-{{ due_day }} בחודש.</p>{% endif %}
 <p class="note">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p>
 <div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות · האחרון {{ invoices[0]['invoice_no'] }} ({{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }})</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
@@ -13572,21 +13614,6 @@ def site_payments(site_id):
 <thead><tr><th style="text-align:start;padding:4px 6px">פרק</th>{% for h in check.heads %}<th style="padding:4px 6px">{{ h }}</th>{% endfor %}</tr></thead><tbody>
 {% for g in check.grid %}<tr style="border-top:1px solid #EEF0F3"><td style="padding:4px 6px">{{ g.name or 'ללא פרק' }}</td>{% for c in g.cells %}<td style="padding:4px 6px;text-align:center">{{ c if c is not none else '' }}</td>{% endfor %}</tr>{% endfor %}
 </tbody></table></div></details>
-{% endif %}
-{% if pending %}
-<h2 id="approve-h">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
-<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;margin:0 0 8px">{% if first_time %}זה החשבון הראשון של האתר. בדקו שהפרקים הראשיים והסכומים נקראו כמו בחשבון.{% else %}בחשבון האחרון יש {{ pending|length }} פרקים שלא היו קודם. בדקו שנקראו נכון.{% endif %} עד האישור החשבונות לא משמשים בניבוי. אם פרק נקרא לא נכון, אל תאשרו ושלחו את החשבון לבדיקה.</p>
-{% endif %}
-{% if chapters %}
-{% if not pending %}<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
-<h2 id="chapters-h">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }}</span></h2>{% endif %}
-<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff">
-<thead><tr><th style="text-align:start">פרק</th><th>סעיפים</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th></tr></thead><tbody>
-{% for c in chapters %}<tr style="border-top:1px solid #EEF0F3{% if c.pending and not first_time %};background:#FEF0E6{% endif %}"><td style="padding:6px 4px"><b>{{ c.name or 'ללא פרק' }}</b>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2 hot">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>{% endfor %}
-<tr style="border-top:2px solid #16202B;font-weight:700"><td style="padding:6px 4px">סה"כ</td><td style="text-align:center">{{ tot.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.cum) }}</td><td style="text-align:center">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</td></tr>
-</tbody></table></div>
-{% if pending %}<form method="post" style="margin:10px 0"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
-{% else %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
 {% endif %}
 </div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
                 pending=pending, first_time=first_time, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check)
