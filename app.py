@@ -13571,56 +13571,92 @@ def site_payments(site_id):
             c["moving"] = sum(1 for x in codes if state.get(x, {}).get("state") in ("now", "next"))
             c["pending"] = c["name"] in pending
             for it in c["items"]:
-                it["state"] = PAY_STATE_LABEL.get(state.get(it["code"], {}).get("state"), "")
+                it["code_state"] = state.get(it["code"], {}).get("state") or ""
+                it["state"] = PAY_STATE_LABEL.get(it["code_state"], "")
     tot = {k: sum(c[k] or 0 for c in chapters) for k in ("n", "amount", "cum")}
     tot["month"] = sum(c["month"] for c in chapters if c.get("month") is not None) if any(
         c.get("month") is not None for c in chapters) else None
     check = invoice_check(site_id) if invoices else None
     return page("חשבונות ולוח זמנים", """
 <style>
-.pay{max-width:760px}
-.pay .drop{display:block;border:2px dashed #1240e0;border-radius:12px;padding:16px;text-align:center;background:#F5F7FF;margin:0 0 8px}
+.pay{max-width:1240px}
+.pay .grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+@media (min-width:1000px){.pay .grid{grid-template-columns:minmax(0,1fr) 300px}}
+.pay .side{display:flex;flex-direction:column;gap:10px}
+.pay .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px}
+.pay .box h3{margin:0 0 6px;font-size:17px}
+.pay .drop{display:block;border:2px dashed #1240e0;border-radius:12px;padding:14px;text-align:center;background:#F5F7FF;margin:0 0 8px}
 .pay .drop input{font-size:16px;max-width:100%}
-.pay .chips2{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.pay .chips2{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
 .pay .c2{display:inline-block;padding:2px 9px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:13px;white-space:nowrap}
-.pay .c2.ok{background:#E7F4EC;color:#1E7A46}.pay .c2.hot{background:#FEF0E6;color:#B54708}
-.pay .panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:4px 14px;margin-bottom:10px}
-.pay .crow{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 0;border-top:1px solid #EEF0F3}.pay .crow:first-child{border-top:0}
-.pay .crow select{font-size:16px;max-width:100%}
-.pay .sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:6px 0 12px}
-.pay .sum div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 12px}.pay .sum b{font-size:24px;display:block}
-@media (min-width:700px){.pay .sum{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.pay .c2.ok{background:#E7F4EC;color:#1E7A46}.pay .c2.hot{background:#FEF0E6;color:#B54708}.pay .c2.mute{background:#F1F2F4;color:#4A5568}
+.pay .sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.pay .sum div{border:1px solid var(--line);border-radius:10px;padding:6px 10px}.pay .sum b{font-size:22px;display:block;line-height:1.2}.pay .sum small{color:var(--gray)}
+.pay .chs{background:#fff;border:1px solid var(--line);border-radius:12px;padding:0 12px}
+.pay .ch{border-top:1px solid #EEF0F3}.pay .ch:first-of-type{border-top:0}
+.pay .ch>summary,.pay .chead{list-style:none;display:grid;grid-template-columns:minmax(0,1fr) 70px 110px;gap:4px 12px;align-items:center;padding:10px 0;cursor:pointer}
+.pay .ch>summary::-webkit-details-marker{display:none}
+.pay .chead{cursor:default;font-size:13px;color:var(--gray);padding:8px 0}
+.pay .nm b{font-size:16px}.pay .nm small{display:block;color:var(--gray);font-size:13px}
+.pay .track{grid-column:1/-1;position:relative;height:12px;background:#E8ECF1;border-radius:6px;overflow:hidden}
+.pay .track i{position:absolute;inset-block:0;inset-inline-start:0;background:#5B6B80}.pay .track em{position:absolute;inset-block:0;background:#C62828}
+.pay .num{text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pay .hide{display:none}
+@media (min-width:760px){.pay .ch>summary,.pay .chead{grid-template-columns:minmax(0,240px) minmax(0,1fr) 60px 110px 100px}.pay .track{grid-column:auto}.pay .hide{display:block}}
+.pay .legend{display:flex;gap:14px;font-size:13px;color:var(--gray);margin:0 0 6px}.pay .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-inline-end:5px;background:#5B6B80;vertical-align:middle}.pay .legend span.m::before{background:#C62828}
+.pay .sub{padding:0 0 12px}.pay .sub table{width:100%;border-collapse:collapse;font-size:13px}
+.pay .total{display:grid;grid-template-columns:minmax(0,1fr) 70px 110px;gap:12px;padding:10px 0;border-top:2px solid #16202B;font-weight:700}
+@media (min-width:760px){.pay .total{grid-template-columns:minmax(0,240px) minmax(0,1fr) 60px 110px 100px}}
+.pay .chs.wait{border-color:#B54708}
+.pay .ch>summary:hover{background:#FAFBFC}.pay .ch[open]>summary{background:#F5F7FA;margin:0 -12px;padding-inline:12px}
+.pay .sub td{border:0;border-top:1px solid #EEF0F3;padding:6px 8px;font-size:14px!important}.pay .sub th{background:none;border:0;font-size:13px}
+.pay .track.mini{display:block;height:5px;margin-top:4px;max-width:220px}
+.pay .st{display:inline-block;padding:1px 9px;border-radius:999px;font-size:13px;white-space:nowrap;background:#F1F2F4;color:#4A5568}
+.pay .st-now{background:#E8F0FA;color:#1D4E89}
+@media (max-width:640px){.pay .items thead{display:none}.pay .items,.pay .items tbody{display:block}.pay .items tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:2px 8px;padding:8px 0;border-top:1px solid #EEF0F3}
+.pay .items td{display:block;border:0!important;padding:0!important;text-align:start;min-width:0!important;white-space:nowrap}.pay .items td:nth-child(1),.pay .items td:nth-child(3){display:none}
+.pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:12px}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
 <p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a></p>
+<div class="grid"><div>
+{% if pending %}
+<h2 id="approve-h" style="margin-top:0">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
+<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;margin:0 0 8px">{% if first_time %}זה החשבון הראשון של האתר. בדקו שהפרקים הראשיים והסכומים נקראו כמו בחשבון.{% else %}בחשבון האחרון יש {{ pending|length }} פרקים שלא היו קודם (מסומנים). בדקו שנקראו נכון.{% endif %} עד האישור החשבונות לא משמשים בניבוי. אם פרק נקרא לא נכון, אל תאשרו ושלחו את החשבון לבדיקה.</p>
+<form method="post" style="margin:0 0 10px"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
+{% endif %}
+{% if chapters %}
+{% if not pending %}<h2 id="chapters-h" style="margin-top:0">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }} · לחיצה על פרק פותחת את תת הסעיפים</span></h2>{% endif %}
+<div class="legend"><span>שולם עד החודש הקודם</span><span class="m">שולם החודש</span></div>
+<div class="chs{% if pending %} wait{% endif %}">
+<div class="chead"><span>פרק</span><span class="hide">שולם</span><span class="num">%</span><span class="num hide">מצטבר ₪</span><span class="num">החודש ₪</span></div>
+{% for c in chapters %}{% set prevc = (c.cum or 0) - (c.month or 0) %}
+<details class="ch"><summary{% if c.pending and not first_time %} style="background:#FEF0E6"{% endif %}><span class="nm"><b>{{ c.label or 'ללא פרק' }}</b>{% if c.label != c.name %} <span class="note">(בחשבון: {{ c.name or 'ללא פרק' }})</span>{% endif %}<small>{{ c["items"]|length }} תת סעיפים · חוזה {{ '{:,.0f}'.format(c.amount) }}</small>{% if c.topics or c.moving %}<span class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2">{{ c.moving }} בתנועה</span>{% endif %}</span>{% endif %}</span>
+<span class="track" role="img" aria-label="שולם {{ c.pct }}%">{% if c.amount %}<i style="width:{{ (100 * prevc / c.amount)|round(1) }}%"></i><em style="inset-inline-start:{{ (100 * prevc / c.amount)|round(1) }}%;width:{{ (100 * (c.month or 0) / c.amount)|round(1) }}%"></em>{% endif %}</span>
+<b class="num">{{ c.pct }}%</b><span class="num hide">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</span><span class="num">{{ '{:,.0f}'.format(c.month) if c.month else '–' }}</span></summary>
+<div class="sub">{% if c["items"] %}<div style="overflow-x:auto"><table class="items">
+<thead><tr><th>סעיף</th><th style="text-align:start">תיאור</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th><th>מצב</th></tr></thead><tbody>
+{% for it in c["items"] %}{% set ip = it.pct or 0 %}{% set im = (100 * (it.month or 0) / it.amount) if it.amount else 0 %}<tr><td data-label="סעיף" style="white-space:nowrap;direction:ltr;color:var(--gray)">{{ it.code }}</td><td data-label="תיאור"><b style="font-weight:600">{{ it.desc }}</b><span class="track mini"><i style="width:{{ (ip - im)|round(1) }}%"></i><em style="inset-inline-start:{{ (ip - im)|round(1) }}%;width:{{ im|round(1) }}%"></em></span></td><td data-label="סכום חוזה" class="num">{{ '{:,.0f}'.format(it.amount) }}</td><td data-label="מצטבר" class="num">{{ '{:,.0f}'.format(it.cum) }}</td><td data-label="שולם" class="num">{{ ip|round|int }}%</td><td data-label="החודש" class="num">{{ '{:,.0f}'.format(it.month) if it.month else '–' }}</td><td data-label="מצב">{% if it.state %}<span class="st st-{{ it.code_state }}">{{ it.state }}</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+<details style="margin-top:6px"><summary class="note" style="cursor:pointer">שינוי שם הפרק</summary><form method="post" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0"><input type="hidden" name="action" value="rename_chapter"><input type="hidden" name="chapter" value="{{ c.name }}"><input name="name" value="{{ c.label }}" aria-label="שם הפרק באתר הזה" style="min-width:180px"><button>שמור</button></form><span class="note">לאתר הזה בלבד. ריק = השם שבחשבון.</span></details></div></details>{% endfor %}
+<div class="total"><span>סה"כ · {{ tot.n }} סעיפים · חוזה {{ '{:,.0f}'.format(tot.amount) }}</span><span class="hide"></span><span class="num">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</span><span class="num hide">{{ '{:,.0f}'.format(tot.cum) }}</span><span class="num">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</span></div>
+</div>
+{% if not pending %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
+{% elif not pending %}<p class="note">עוד לא נקלטו חשבונות. העלו את החשבון הראשון כדי לראות כאן את הפרקים.</p>{% endif %}
+</div>
+<div class="side">
+{% if invoices %}<div class="box"><h3>חשבון {{ invoices[0]['invoice_no'] }} · {{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }}</h3><div class="sum">
+<div><b>{{ '{:,.0f}'.format(tot.cum) }}</b><small>מצטבר ₪ ({{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%)</small></div><div><b>{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</b><small>החודש ₪</small></div>
+{% if not pending %}<div><b>{{ counts['now'] }}</b><small>סעיפים בביצוע</small></div><div><b>{{ counts['next'] }}</b><small>הבאים בתור</small></div><div><b>{{ counts['stalled'] }}</b><small>נעצרו</small></div><div><b>{{ counts['done'] }}</b><small>שולמו במלואם</small></div>{% endif %}</div></div>{% endif %}
+{% if due %}<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;font-weight:600;margin:0">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}. החשבון תמיד מתייחס לחודש הקלנדרי הקודם, ומועלה אחרי ה-{{ due_day }} בחודש.</p>{% endif %}
 <form method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
-{% if pending %}
-<h2 id="approve-h">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
-<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;margin:0 0 8px">{% if first_time %}זה החשבון הראשון של האתר. בדקו שהפרקים הראשיים והסכומים נקראו כמו בחשבון.{% else %}בחשבון האחרון יש {{ pending|length }} פרקים שלא היו קודם. בדקו שנקראו נכון.{% endif %} עד האישור החשבונות לא משמשים בניבוי. אם פרק נקרא לא נכון, אל תאשרו ושלחו את החשבון לבדיקה.</p>
-{% endif %}
-{% if chapters %}
-{% if not pending %}<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
-<h2 id="chapters-h">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }}</span></h2>{% endif %}
-<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff">
-<thead><tr><th style="text-align:start">פרק</th><th>סעיפים</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th></tr></thead><tbody>
-{% for c in chapters %}<tr style="border-top:1px solid #EEF0F3{% if c.pending and not first_time %};background:#FEF0E6{% endif %}"><td style="padding:6px 4px"><b>{{ c.label or 'ללא פרק' }}</b>{% if c.label != c.name %} <span class="note">(בחשבון: {{ c.name or 'ללא פרק' }})</span>{% endif %}
-<details style="display:inline-block;margin-inline-start:6px"><summary class="note" style="cursor:pointer">שינוי שם</summary><form method="post" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0"><input type="hidden" name="action" value="rename_chapter"><input type="hidden" name="chapter" value="{{ c.name }}"><input name="name" value="{{ c.label }}" aria-label="שם הפרק באתר הזה" style="min-width:180px"><button>שמור</button></form><span class="note">לאתר הזה בלבד. ריק = השם שבחשבון.</span></details>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>
-{% if c["items"] %}<tr><td colspan="6" style="padding:0 4px 6px"><details><summary class="note" style="cursor:pointer">{{ c["items"]|length }} תת סעיפים</summary>
-<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
-<thead><tr><th>סעיף</th><th style="text-align:start">תיאור</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th><th>מצב</th></tr></thead><tbody>
-{% for it in c["items"] %}<tr><td style="white-space:nowrap;direction:ltr">{{ it.code }}</td><td>{{ it.desc }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(it.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(it.cum) }}</td><td style="text-align:center">{{ it.pct|round|int }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(it.month) if it.month is not none else '–' }}</td><td style="white-space:nowrap">{{ it.state }}</td></tr>{% endfor %}
-</tbody></table></div></details></td></tr>{% endif %}{% endfor %}
-<tr style="border-top:2px solid #16202B;font-weight:700"><td style="padding:6px 4px">סה"כ</td><td style="text-align:center">{{ tot.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.cum) }}</td><td style="text-align:center">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</td></tr>
-</tbody></table></div>
-{% if pending %}<form method="post" style="margin:10px 0"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
-{% else %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
-{% endif %}
-{% if due %}<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;font-weight:600">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}. החשבון תמיד מתייחס לחודש הקלנדרי הקודם, ומועלה אחרי ה-{{ due_day }} בחודש.</p>{% endif %}
-<p class="note">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p>
-<div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות · האחרון {{ invoices[0]['invoice_no'] }} ({{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }})</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
-{% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2">אין לוח זמנים</span>{% endfor %}</div>
+<div class="box"><h3>מה נקלט</h3><div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
+{% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2 mute">אין לוח זמנים</span>{% endfor %}</div>
+{% if check %}<p style="margin:6px 0 0;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{{ '✓ אין חודש חסר' if check.ok else 'יש חשבונות לבדיקה' }} · <a href="#check-h">בקרת קליטה</a></p>{% endif %}
+<p class="note" style="margin:6px 0 0">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p></div>
+</div></div>
 {% if check %}
 <h2 id="check-h">בקרת קליטה לפי חודשים</h2>
 <p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו ואין חודש חסר. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
