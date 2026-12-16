@@ -355,3 +355,28 @@ class TopicWordsTests(unittest.TestCase):
         for t in ("השלד", "שלד/בטון", "שלד.", "עבודות שלד - 44", "ושלד"):
             self.assertIn("שלד", A._topic_words(t), t)
         self.assertNotIn("שלד", A._topic_words("שלדים"))
+
+
+class ChapterRenameTests(AppTestCase):
+    def test_rename_on_one_site_only(self):
+        with A.app.app_context():
+            d = A.db()
+            for site in (1, 2):
+                d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (?,1,'2026-10')", (site,))
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                          "VALUES (?,1,'19.01.01.001','תת פרק 01','מפריד שומן',10,1000)", (site,))
+                d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (?,'תת פרק 01','x')",
+                          (site,))
+            d.commit()
+        self.login("sup@test").post("/sites/1/payments", data={"action": "rename_chapter", "chapter": "תת פרק 01",
+                                                                "name": "עבודות נוספות - חריגים"})
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("<b>עבודות נוספות - חריגים</b>", h)
+        self.assertIn("(בחשבון: תת פרק 01)", h)
+        with A.app.app_context():
+            self.assertEqual(A.payment_history(1)["items"]["19.01.01.001"]["label"], "עבודות נוספות - חריגים")
+            self.assertEqual(A.payment_history(2)["items"]["19.01.01.001"]["label"], "תת פרק 01")
+            self.assertEqual(A.pending_chapters(1), set())  # the approval stays
+        self.login("sup@test").post("/sites/1/payments", data={"action": "rename_chapter", "chapter": "תת פרק 01",
+                                                                "name": ""})
+        self.assertIn("<b>תת פרק 01</b>", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
