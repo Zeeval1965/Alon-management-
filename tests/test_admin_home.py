@@ -1,0 +1,39 @@
+"""The administrator's home (option א of the site structure by role): what is stuck and needs them, and every site
+at a glance; first in the administrator's menu."""
+from test_app import AppTestCase
+import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False
+
+
+class AdminHomeTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO mail_review(sender, filename, status, reason) VALUES ('x@y','a.pdf','ממתין','סיבה')")
+            d.execute("INSERT INTO intake_jobs(site_id, filename, path, status) VALUES (1,'b.pdf','/tmp/b.pdf','failed')")
+            d.execute("INSERT INTO admin_queue(site_id, item_json, status) VALUES (1,'{}','פתוח')")
+            d.execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,'ביצוע','2026-01-05','published')")
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, target_date) VALUES (1,'1','כללי','באיחור','פתוחה','2020-01-01')")
+            d.commit()
+
+    def test_admin_signs_in_to_home(self):
+        r = A.app.test_client().post("/login", data={"email": "admin@test", "password": "pw"})
+        self.assertTrue(r.headers["Location"].endswith("/"))
+
+    def test_home_shows_what_is_stuck_and_sites(self):
+        h = self.login("admin@test").get("/").get_data(as_text=True)
+        for label in ("קבצים שממתינים לבדיקה", "קליטה שנכשלה", "תור מנהל מערכת", "פרוטוקולים באתר הלא נכון", "משתמשים בלי אתר"):
+            self.assertIn(label, h)
+        self.assertIn("אתרים במבט אחד", h)
+        self.assertIn("05.01.26", h)
+        self.assertIn('<b style="color:#A61B1B">1</b>', h)  # one late task
+
+    def test_home_first_in_admin_menu(self):
+        h = self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        nav = h[h.index('<nav class="side"'):]
+        self.assertTrue(nav.index('>בית</a>') < nav.index('לוח בקרה'))
+
+    def test_others_never_reach_it(self):
+        r = self.login("sup@test").get("/")
+        self.assertEqual(r.status_code, 302)

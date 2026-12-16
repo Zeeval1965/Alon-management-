@@ -3763,6 +3763,8 @@ def login():
         row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
             start_session(row["id"])
+            if row["is_admin"]:
+                return redirect(url_for("sites"))
             if desk_kind(row):
                 return redirect(url_for("desk"))
             mine = my_sites(row)
@@ -7631,6 +7633,12 @@ def _side_menu():
         last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
         # no site opened since signing in: the site choice, never the first site or the one of an earlier sign-in
         home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("choose_site")
+    if me["is_admin"]:
+        # the administrator's home (option א of the site structure by role): first in the menu, and the logo
+        if not side:
+            side.append({"group": "", "label": "לוח בקרה", "url": home_url, "on": False, "count": 0})
+        side.insert(0, {"group": "", "label": "בית", "url": url_for("sites"), "on": request.endpoint == "sites", "count": 0})
+        home_url = url_for("sites")
     groups = []
     for it in side:
         if not groups or groups[-1]["name"] != it["group"]:
@@ -7789,22 +7797,63 @@ def page(title, body, **ctx):
                                   crumbs=crumbs, **_side_menu())
 
 
-@app.route("/")
-def sites():
+def admin_home_data(today=None):
+    """What the administrator's home shows: what is stuck in intake, what waits for them, and every site at a glance."""
+    today = today or dt.date.today().isoformat()
+    one = lambda sql, args=(): db().execute(sql, args).fetchone()[0]
+    attention = [
+        {"label": "קבצים שממתינים לבדיקה", "n": one("SELECT COUNT(*) FROM mail_review WHERE status='ממתין'"),
+         "note": "שולח לא מאושר, אתר או סוג לא מזוהים, או סיכום שכבר נקלט", "url": url_for("admin_overview") + "#pending-h"},
+        {"label": "קליטה שנכשלה", "n": one("SELECT COUNT(*) FROM intake_jobs WHERE status='failed'"),
+         "note": "קבצים שהקליטה שלהם נעצרה, לניסיון חוזר", "url": url_for("intake_log_view")},
+        {"label": "בתור הקליטה עכשיו", "n": one("SELECT COUNT(*) FROM intake_jobs WHERE status IN ('waiting','working')"),
+         "note": "קבצים שעוד נקלטים", "url": url_for("intake_log_view"), "calm": True},
+        {"label": "תור מנהל מערכת", "n": one("SELECT COUNT(*) FROM admin_queue WHERE COALESCE(status,'') IN ('', 'פתוח')"),
+         "note": "שורות שלא זוהו בוודאות", "url": url_for("admin_queue")},
+        {"label": "פרוטוקולים באתר הלא נכון", "n": len(misfiled_meetings()),
+         "note": "הכותרת או שם הקובץ נוקבים באתר אחר", "url": url_for("misfiled_protocols")},
+        {"label": "משתמשים בלי אתר", "n": one("""SELECT COUNT(*) FROM contacts c WHERE c.password_hash IS NOT NULL
+             AND COALESCE(c.is_admin,0)=0 AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.contact_id=c.id)"""),
+         "note": "יש להם כניסה למערכת, אבל לא שויכו לאף אתר", "url": url_for("role_map_view")},
+    ]
+    for a in attention:
+        a["tone"] = "calm" if a.get("calm") or not a["n"] else "hot"
+    open_names = set(task_status_names("open"))
     rows = []
     for r in db().execute("SELECT * FROM sites ORDER BY id").fetchall():
         d = dict(r)
+        tasks = [t for t in db().execute("SELECT status, target_date, target_text FROM tasks WHERE site_id=? AND merged_into IS NULL",
+                                         (d["id"],)).fetchall() if t["status"] in open_names]
+        last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (d["id"],)).fetchone()[0]
+        days = (dt.date.fromisoformat(today) - dt.date.fromisoformat(last)).days if last else None
         end_txt = construction_schedule(d["land_date"], d["months_total"])[0]
-        d["land_shown"] = _dmy(d["land_date"])
-        d["delivery_shown"] = _dmy(d["delivery_date"]) if d["delivery_date"] else (
-            f"{end_txt} (מחושב)" if end_txt else "")
+        d.update({"open": len(tasks), "late": sum(1 for t in tasks if priority_of(t, today) <= 1),
+                  "waiting": protocols_waiting(d["id"]), "last": last, "days": days, "stale": days is None or days > 21,
+                  "land_shown": _dmy(d["land_date"]),
+                  "delivery_shown": _dmy(d["delivery_date"]) if d["delivery_date"] else (f"{end_txt} (מחושב)" if end_txt else "")})
         rows.append(d)
-    return page("אתרים", """
-<p><a href="{{ url_for('site_new') }}">אתר חדש</a> · <a href="{{ url_for('admin_overview') }}">ניהול כללי</a></p>
-<table class="cards"><tr><th>אתר</th><th>עלייה לקרקע</th><th>מסירה</th><th>חודשי ביצוע (חוזה)</th><th></th></tr>
-{% for s in rows %}<tr><td data-label="אתר">{{ s['name'] }}</td><td data-label="עלייה לקרקע">{{ s['land_shown'] }}</td><td data-label="מסירה">{{ s['delivery_shown'] }}</td>
-<td data-label="חודשי ביצוע (חוזה)">{{ s['months_total'] or '—' }}</td><td><a href="{{ url_for('site_view', site_id=s['id']) }}">פתיחה</a></td></tr>{% endfor %}</table>
-""", rows=rows, url_for=url_for)
+    return attention, rows
+
+
+@app.route("/")
+def sites():
+    """The administrator's home (option א of the site structure by role): what is stuck and needs them, then every
+    site at a glance. Anyone else is sent to their own home before reaching it (require_access)."""
+    attention, rows = admin_home_data()
+    return page("בית מנהל מערכת", """
+<p class="note">מה תקוע בקליטה ומה מחכה לך, ואחריו כל האתרים במבט אחד. שאר המסכים הכלליים ב<a href="{{ url_for('admin_overview') }}">ניהול כללי</a>.</p>
+<div class="waiting">{% for a in attention %}<a href="{{ a.url }}"><span>{{ a.label }}</span><b class="{{ a.tone }}">{{ a.n }}</b><small>{{ a.note }}</small></a>{% endfor %}</div>
+<h2>אתרים במבט אחד</h2>
+<p class="note">פרוטוקול אחרון שפורסם לפני יותר מ-3 שבועות מסומן באדום. <a href="{{ url_for('site_new') }}">אתר חדש</a></p>
+<table class="cards"><tr><th>אתר</th><th>פרוטוקול אחרון</th><th>ממתינים לאישור</th><th>פתוחות</th><th>באיחור או מיידי</th><th>עלייה לקרקע</th><th>מסירה</th><th></th></tr>
+{% for s in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=s['id']) }}"><b>{{ s['name'] }}</b></a></td>
+<td data-label="פרוטוקול אחרון"{% if s.stale %} style="color:#A61B1B;font-weight:700"{% endif %}>{% if s['last'] %}{{ s['last']|ddmmyy }} <small>(לפני {{ s.days }} ימים)</small>{% else %}עדיין לא פורסם{% endif %}</td>
+<td data-label="ממתינים לאישור">{% if s.waiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="color:#A61B1B;font-weight:700">{{ s.waiting }}</a>{% else %}0{% endif %}</td>
+<td data-label="פתוחות">{{ s.open }}</td><td data-label="באיחור או מיידי">{% if s.late %}<b style="color:#A61B1B">{{ s.late }}</b>{% else %}0{% endif %}</td>
+<td data-label="עלייה לקרקע">{{ s['land_shown'] or '—' }}</td><td data-label="מסירה">{{ s['delivery_shown'] or '—' }}</td>
+<td><a href="{{ url_for('site_manage', site_id=s['id']) }}">ניהול אתר</a></td></tr>{% endfor %}</table>
+<style>.waiting a small{display:block}</style>
+""", attention=attention, rows=rows)
 
 
 @app.route("/sites/new", methods=["GET", "POST"])
@@ -9563,7 +9612,7 @@ def admin_overview():
 <h4>זיהוי האתר לפי נושא המייל</h4>
 <p class="note">מייל משויך לאתר כשנושא המייל מכיל את שם האתר או את מילת המפתח שלו. מילת מפתח נדרשת רק כשהשם נכתב בנושא אחרת (למשל בקיצור). מייל שמתאים ליותר מאתר אחד נעצר לבדיקה.</p>
 {% for s in sites_kw %}<form method="post" action="{{ url_for('mail_admin_update') }}" style="margin:4px 0"><input type="hidden" name="action" value="set_keyword"><input type="hidden" name="site_id" value="{{ s['id'] }}">{{ s['name'] }}: <input name="keyword" value="{{ s['kw'] }}" placeholder="לא חובה"> <button>שמור</button></form>{% endfor %}
-<h4>ממתין לבדיקה ({{ pending|length }})</h4>
+<h4 id="pending-h">ממתין לבדיקה ({{ pending|length }})</h4>
 <p class="note">קבצים שהקליטה לא החליטה לגביהם לבד: שולח לא מאושר, אתר או סוג לא מזוהים, או סיכום שכבר נקלט לאותו תאריך. בחר את האתר והסוג, ואז קלוט.</p>
 {% for r in pending %}
 <div style="border:1px solid #ccc;padding:8px;margin:6px 0">

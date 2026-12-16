@@ -16,11 +16,12 @@ class SessionEndTests(AppTestCase):
         c.get(f"/sites/{self.other}")
         c.get("/logout")
         r = c.post("/login", data={"email": "admin@test", "password": "pw"})
-        self.assertTrue(r.headers["Location"].endswith("/choose-site"))
+        # the administrator starts on their home (option א of the site structure by role)
+        self.assertTrue(r.headers["Location"].endswith("/"))
         with c.session_transaction() as s:
             self.assertNotIn("last_site_id", s)
         html = c.get("/admin").get_data(as_text=True)
-        self.assertIn('href="/choose-site" aria-label="דף הבית"', html)
+        self.assertIn('href="/" aria-label="דף הבית"', html)
         self.assertIn('<option value="" selected disabled>כל האתרים · ניהול כללי</option>', html)
         # the admin screens do not reopen the site of the earlier sign-in
         self.assertIn('<option value="all" selected>', c.get("/admin/intake-log").get_data(as_text=True))
@@ -56,8 +57,8 @@ class SessionEndTests(AppTestCase):
             s["last_site_id"] = 1
         self.assertIn("/login?expired=1", c.get("/admin").headers.get("Location", ""))
         r = c.post("/login", data={"email": "admin@test", "password": "pw"})
-        self.assertTrue(r.headers["Location"].endswith("/choose-site"))
-        self.assertIn('href="/choose-site" aria-label="דף הבית"', c.get("/admin").get_data(as_text=True))
+        self.assertTrue(r.headers["Location"].endswith("/"))
+        self.assertIn('href="/" aria-label="דף הבית"', c.get("/admin").get_data(as_text=True))
 
 
 if __name__ == "__main__":
