@@ -13318,6 +13318,9 @@ def approved_history(site_id):
     return dict(hist, items=items) if items else None
 
 
+PAY_STATE_LABEL = {"now": "בביצוע", "next": "הבא בתור", "stalled": "נעצר", "done": "שולם במלואו"}
+
+
 def invoice_chapter_table(site_id):
     """The chapters as the latest invoice has them, in its order: items, contract amount, cumulative paid, percent
     paid and this month's amount (against the invoice before)."""
@@ -13326,11 +13329,17 @@ def invoice_chapter_table(site_id):
     if not inv:
         return []
     last, prev = inv[0][0], (inv[1][0] if len(inv) > 1 else None)
-    rows, names = {}, chapter_names(site_id)
-    for r in db().execute("SELECT invoice_no, code, chapter, amount, pct, cum FROM invoice_items WHERE site_id=? "
+    rows, names, items = {}, chapter_names(site_id), {}
+    for r in db().execute("SELECT invoice_no, code, chapter, description, amount, pct, cum FROM invoice_items WHERE site_id=? "
                           "AND invoice_no IN (?,?)", (site_id, last, prev if prev is not None else last)):
         d = rows.setdefault(r["chapter"] or "", {"name": r["chapter"] or "", "first": r["code"], "n": 0, "amount": 0.0,
                                                  "cum": None, "prev": None})
+        cum = r["cum"] if r["cum"] is not None else (r["amount"] or 0) * (r["pct"] or 0) / 100
+        it = items.setdefault(r["code"], {"code": r["code"], "chapter": r["chapter"] or "", "prev": None})
+        if r["invoice_no"] == last:
+            it.update(desc=r["description"] or "", amount=r["amount"] or 0, pct=r["pct"] or 0, cum=cum)
+        else:
+            it["prev"] = cum
         if r["invoice_no"] == last:
             d["first"] = min(d["first"], r["code"])
             d["n"] += 1
@@ -13345,6 +13354,9 @@ def invoice_chapter_table(site_id):
         d["label"] = names.get(d["name"], d["name"])
         d["pct"] = round(100 * d["cum"] / d["amount"]) if d["amount"] else 0
         d["month"] = d["cum"] - (d["prev"] or 0) if prev is not None else None
+        d["items"] = sorted((dict(it, month=it["cum"] - (it["prev"] or 0) if prev is not None else None)
+                             for it in items.values() if it["chapter"] == d["name"] and "cum" in it),
+                            key=lambda it: it["code"])
     return sorted(out, key=lambda d: d["first"])
 
 
@@ -13558,6 +13570,8 @@ def site_payments(site_id):
             c["topics"] = sorted(t for t, cs in auto.items() if set(cs) & codes)
             c["moving"] = sum(1 for x in codes if state.get(x, {}).get("state") in ("now", "next"))
             c["pending"] = c["name"] in pending
+            for it in c["items"]:
+                it["state"] = PAY_STATE_LABEL.get(state.get(it["code"], {}).get("state"), "")
     tot = {k: sum(c[k] or 0 for c in chapters) for k in ("n", "amount", "cum")}
     tot["month"] = sum(c["month"] for c in chapters if c.get("month") is not None) if any(
         c.get("month") is not None for c in chapters) else None
@@ -13592,7 +13606,12 @@ def site_payments(site_id):
 <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff">
 <thead><tr><th style="text-align:start">פרק</th><th>סעיפים</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th></tr></thead><tbody>
 {% for c in chapters %}<tr style="border-top:1px solid #EEF0F3{% if c.pending and not first_time %};background:#FEF0E6{% endif %}"><td style="padding:6px 4px"><b>{{ c.label or 'ללא פרק' }}</b>{% if c.label != c.name %} <span class="note">(בחשבון: {{ c.name or 'ללא פרק' }})</span>{% endif %}
-<details style="display:inline-block;margin-inline-start:6px"><summary class="note" style="cursor:pointer">שינוי שם</summary><form method="post" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0"><input type="hidden" name="action" value="rename_chapter"><input type="hidden" name="chapter" value="{{ c.name }}"><input name="name" value="{{ c.label }}" aria-label="שם הפרק באתר הזה" style="min-width:180px"><button>שמור</button></form><span class="note">לאתר הזה בלבד. ריק = השם שבחשבון.</span></details>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2 hot">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>{% endfor %}
+<details style="display:inline-block;margin-inline-start:6px"><summary class="note" style="cursor:pointer">שינוי שם</summary><form method="post" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0"><input type="hidden" name="action" value="rename_chapter"><input type="hidden" name="chapter" value="{{ c.name }}"><input name="name" value="{{ c.label }}" aria-label="שם הפרק באתר הזה" style="min-width:180px"><button>שמור</button></form><span class="note">לאתר הזה בלבד. ריק = השם שבחשבון.</span></details>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>
+{% if c["items"] %}<tr><td colspan="6" style="padding:0 4px 6px"><details><summary class="note" style="cursor:pointer">{{ c["items"]|length }} תת סעיפים</summary>
+<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+<thead><tr><th>סעיף</th><th style="text-align:start">תיאור</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th><th>מצב</th></tr></thead><tbody>
+{% for it in c["items"] %}<tr><td style="white-space:nowrap;direction:ltr">{{ it.code }}</td><td>{{ it.desc }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(it.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(it.cum) }}</td><td style="text-align:center">{{ it.pct|round|int }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(it.month) if it.month is not none else '–' }}</td><td style="white-space:nowrap">{{ it.state }}</td></tr>{% endfor %}
+</tbody></table></div></details></td></tr>{% endif %}{% endfor %}
 <tr style="border-top:2px solid #16202B;font-weight:700"><td style="padding:6px 4px">סה"כ</td><td style="text-align:center">{{ tot.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.cum) }}</td><td style="text-align:center">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</td></tr>
 </tbody></table></div>
 {% if pending %}<form method="post" style="margin:10px 0"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>

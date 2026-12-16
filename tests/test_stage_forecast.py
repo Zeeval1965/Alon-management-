@@ -380,3 +380,23 @@ class ChapterRenameTests(AppTestCase):
         self.login("sup@test").post("/sites/1/payments", data={"action": "rename_chapter", "chapter": "תת פרק 01",
                                                                 "name": ""})
         self.assertIn("<b>תת פרק 01</b>", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+
+
+class ChapterItemsTests(AppTestCase):
+    def test_sub_items_listed_under_chapter(self):
+        with A.app.app_context():
+            d = A.db()
+            for no, pct, cum in ((1, 10, 100), (2, 30, 300)):
+                d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,?,?)", (no, f"2026-0{no}"))
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount, cum) "
+                          "VALUES (1,?,'09.01.01.001','צבע','צבע מרתפים',?,1000,?)", (no, pct, cum))
+            d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,'צבע','x')")
+            d.commit()
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("1 תת סעיפים", h)
+        sub = h[h.index("1 תת סעיפים"):]
+        self.assertIn("צבע מרתפים", sub)
+        self.assertIn("300", sub)
+        self.assertIn("30%", sub)
+        self.assertIn("בביצוע", sub)
+        self.assertNotIn('c2 hot">1 בתנועה', h)
