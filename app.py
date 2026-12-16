@@ -184,6 +184,14 @@ CREATE TABLE IF NOT EXISTS stage_status (
   site_id INTEGER NOT NULL, level TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL,
   PRIMARY KEY(site_id, level, stage)
 );
+CREATE TABLE IF NOT EXISTS stage_plan (
+  site_id INTEGER NOT NULL, stage TEXT NOT NULL, planned_start TEXT, planned_end TEXT, source TEXT, created_at TEXT,
+  PRIMARY KEY(site_id, stage)
+);
+CREATE TABLE IF NOT EXISTS stage_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, site_id INTEGER NOT NULL, stage TEXT NOT NULL, paid_date TEXT NOT NULL,
+  pct REAL, amount REAL, invoice_no TEXT, source TEXT, created_at TEXT
+);
 """
 
 def _secret_key():
@@ -12983,14 +12991,22 @@ def topic_forecast(site_id, tasks, topic_of):
     status_of = {t["id"]: t["status"] for t in tasks}
     all_series = topic_series(site_id, topic_of)
     checks, hits, picks, base_hits, base_picks = [], 0, 0, 0, 0
+    plain_hits, plain_picks = 0, 0
+    site = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone()
+    known = stage_timeline(site_id)
+    stage_of = topic_stages(topic_of, tasks, list(site_levels_stages(site)[1]) + list(known)) if known and site else {}
+    cache = {}
+    line_at = lambda day: cache.setdefault(day, stage_timeline(site_id, day))
+    top = lambda sc: [t for t, _ in sorted(sc.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]]
     for s in all_series:
         ms = s["meetings"]
         closed_at = _closed_at_index(ms, status_of)
         mentions = Counter()
         for i, m in enumerate(ms):
             if i >= BOARD_MIN_HISTORY:
-                score, _ = _topic_scores(ms, i - 1, topic_of, closed_at)
-                guess = [t for t, _ in sorted(score.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]]
+                score, why = _topic_scores(ms, i - 1, topic_of, closed_at)
+                plain = top(score)
+                guess = top(_add_stage_scores(score, why, ms, i - 1, topic_of, closed_at, stage_of, line_at))
                 base = [t for t, _ in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]]
                 actual = _stuck_topics(ms, i, topic_of, closed_at)
                 if guess and actual:
@@ -12998,6 +13014,8 @@ def topic_forecast(site_id, tasks, topic_of):
                     hits, picks = hits + len(h), picks + len(guess)
                     bh = [t for t in base if t in actual]
                     base_hits, base_picks = base_hits + len(bh), base_picks + len(base)
+                    plain_hits += sum(t in actual for t in plain)
+                    plain_picks += len(plain)
                     checks.append({"kind": s["kind"], "date": m["date"], "date_txt": _ddmmyy(m["date"]),
                                    "guess": [{"name": t, "hit": t in actual} for t in guess],
                                    "missed": sorted(actual - set(guess)), "n_hit": len(h), "n": len(guess),
@@ -13009,7 +13027,12 @@ def topic_forecast(site_id, tasks, topic_of):
     now = []
     if latest:
         ms = latest["meetings"]
-        score, why = _topic_scores(ms, len(ms) - 1, topic_of, _closed_at_index(ms, status_of))
+        closed_at = _closed_at_index(ms, status_of)
+        score, why = _topic_scores(ms, len(ms) - 1, topic_of, closed_at)
+        # today, not the protocol's day: the schedule and invoices are read as they stand now
+        today = dt.date.today().isoformat()
+        score = _add_stage_scores(score, why, ms[:-1] + [dict(ms[-1], date=today)], len(ms) - 1, topic_of, closed_at,
+                                  stage_of, lambda _d: known)
         for t, v in sorted(score.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]:
             w = why[t]
             reasons = ([("משימה אחת חוזרת" if w["carried"] == 1 else f"{w['carried']} משימות חוזרות")]
@@ -13018,11 +13041,127 @@ def topic_forecast(site_id, tasks, topic_of):
                 reasons.append(f"יעד נדחה ב-{w['moved']}")
             if w["passed"]:
                 reasons.append(f"יעד עבר ב-{w['passed']}")
+            if w.get("stage"):
+                reasons.append(w["stage"])
             now.append({"name": t, "score": v, "reasons": reasons})
     return {"now": now, "kind": latest["kind"] if latest else "", "checks": checks[:BOARD_BACKTEST_SHOWN],
             "n_checks": len(checks),
             "pct": round(100 * hits / picks) if picks else None,
-            "base_pct": round(100 * base_hits / base_picks) if base_picks else None}
+            "base_pct": round(100 * base_hits / base_picks) if base_picks else None,
+            "plain_pct": round(100 * plain_hits / plain_picks) if stage_of and plain_picks else None,
+            "stage_of": stage_of, "known": known}
+
+
+STAGE_SOON_DAYS = 45  # a stage planned to start within this many days raises its topics
+STAGE_WEIGHT_SOON, STAGE_WEIGHT_LATE, STAGE_WEIGHT_NOW = 2, 2, 1
+
+
+def stage_timeline(site_id, as_of=None):
+    """{stage: {"start", "end", "pct", "paid"}} from the schedule (stage_plan) and the paid invoices (stage_payments).
+    pct is the highest cumulative percent paid for the stage up to as_of (an ISO date; None = all), paid its date.
+    Only what was known on as_of counts, so the check on past protocols does not see later invoices."""
+    out = {}
+    for r in db().execute("SELECT stage, planned_start, planned_end FROM stage_plan WHERE site_id=?", (site_id,)):
+        out[r["stage"]] = {"start": r["planned_start"] or "", "end": r["planned_end"] or "", "pct": 0.0, "paid": ""}
+    for r in db().execute("SELECT stage, paid_date, pct FROM stage_payments WHERE site_id=? ORDER BY paid_date, id",
+                          (site_id,)):
+        if as_of and (r["paid_date"] or "") > as_of:
+            continue
+        d = out.setdefault(r["stage"], {"start": "", "end": "", "pct": 0.0, "paid": ""})
+        if (r["pct"] or 0) >= d["pct"]:
+            d["pct"], d["paid"] = float(r["pct"] or 0), r["paid_date"]
+    return out
+
+
+def _stage_key(text):
+    return re.sub(r"[\s\"'״׳\-_.,:()]+", " ", (text or "")).strip()
+
+
+def topic_stages(topic_of, tasks, stages):
+    """{topic: stage} for topics that belong to one of the stages: the stage named in the topic, else the stage most
+    of its tasks were set aside for or name in their wording. Longer stage names are tried first."""
+    names = sorted({x for x in stages if _stage_key(x)}, key=lambda x: -len(x))
+    by_topic = {}
+    for t in tasks:
+        if t["id"] in topic_of:
+            by_topic.setdefault(topic_of[t["id"]], []).append(t)
+    out = {}
+    for topic, ts in by_topic.items():
+        k = " " + _stage_key(topic) + " "
+        hit = next((st for st in names if " " + _stage_key(st) + " " in k), None)
+        if not hit:
+            votes = Counter()
+            for t in ts:
+                ds = t["defer_stage"] if "defer_stage" in t.keys() else None
+                if ds in names:
+                    votes[ds] += 1
+                    continue
+                w = " " + _stage_key(t["text"]) + " "
+                st = next((st for st in names if " " + _stage_key(st) + " " in w), None)
+                if st:
+                    votes[st] += 1
+            if votes:
+                st, n = votes.most_common(1)[0]
+                if 2 * n > len(ts):
+                    hit = st
+        if hit:
+            out[topic] = hit
+    return out
+
+
+def stage_signal(stage, line, day):
+    """(weight, reason) that a stage adds to a topic on day (ISO): planned to start soon and nothing paid yet,
+    under way by the schedule and not fully paid, or past its planned end and not fully paid."""
+    if not line or not day:
+        return 0, ""
+    start, end, pct = line["start"], line["end"], line["pct"]
+    if pct >= 100:
+        return 0, ""
+    if end and end < day:
+        return STAGE_WEIGHT_LATE, f"שלב {stage} באיחור לפי לוח הזמנים ({round(pct)}% שולם)"
+    if start and start <= day:
+        return STAGE_WEIGHT_NOW, f"שלב {stage} בביצוע לפי לוח הזמנים"
+    if start and pct == 0:
+        soon = (dt.date.fromisoformat(day) + dt.timedelta(days=STAGE_SOON_DAYS)).isoformat()
+        if start <= soon:
+            return STAGE_WEIGHT_SOON, f"שלב {stage} מתחיל ב-{_ddmmyy(start)}"
+    return 0, ""
+
+
+def _add_stage_scores(score, why, meetings, i, topic_of, closed_at, stage_of, line_at):
+    """Adds the stage weight to every topic with a task still open at protocol i, from what was known that day."""
+    m = meetings[i]
+    if not stage_of or not m["date"]:
+        return score
+    score = Counter(score)
+    lines = line_at(m["date"])
+    open_topics = {topic_of[tid] for tid in m["rows"] if closed_at.get(tid, 10 ** 6) > i}
+    for t in open_topics:
+        st = stage_of.get(t)
+        w, reason = stage_signal(st, lines.get(st), m["date"]) if st else (0, "")
+        if w:
+            score[t] += w
+            why.setdefault(t, {"carried": 0, "moved": 0, "passed": 0})["stage"] = reason
+    return score
+
+
+def stage_watch(site_id, tasks, topic_of, open_ids, gone_ids, stage_of, lines):
+    """Tasks the paid invoices put in doubt. gone: tasks that dropped off the protocols (waiting for closure
+    approval, or not mentioned for a while) while their stage is not fully paid, so the work is likely not done.
+    paid_open: tasks still open in a stage already paid in full, likely done and only not closed."""
+    gone, paid_open = [], []
+    for t in tasks:
+        st = stage_of.get(topic_of.get(t["id"]))
+        line = lines.get(st) if st else None
+        if not line:
+            continue
+        row = {"t": t, "stage": st, "pct": round(line["pct"]), "paid": _ddmmyy(line["paid"]) if line["paid"] else ""}
+        if t["id"] in gone_ids and line["pct"] < 100:
+            gone.append(row)
+        elif t["id"] in open_ids and line["pct"] >= 100:
+            paid_open.append(row)
+    key = lambda r: (r["stage"], r["t"]["public_no"] or "", r["t"]["id"])
+    return {"gone": sorted(gone, key=key), "paid_open": sorted(paid_open, key=key)}
 
 
 @app.route("/sites/<int:site_id>/supervisor-board")
@@ -13076,6 +13215,15 @@ def supervisor_board(site_id):
     fc = topic_forecast(site_id, tasks, topic_of)
     for t in fc["now"]:
         t["url"] = sv(f="all", topic=t["name"])
+    watch = {"gone": [], "paid_open": []}
+    if fc["stage_of"]:
+        pending = {r[0] for r in db().execute(
+            "SELECT p.task_id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
+            (site_id,))}
+        watch = stage_watch(site_id, tasks, topic_of, {t["id"] for t in open_t} - pending - set(untreated),
+                            pending | set(untreated), fc["stage_of"], fc["known"])
+        tiles.append({"n": len(watch["gone"]), "label": "נעלמו לפני תשלום", "tone": "hot" if watch["gone"] else "",
+                      "sub": "ירדו מהפרוטוקולים והשלב לא שולם", "url": "#stage-h"})
     awaiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
     return page("לוח בקרה מפקח", """
 <style>
@@ -13102,7 +13250,7 @@ def supervisor_board(site_id):
 
 <h2 id="fc-h">נושאים שצפויים להיתקע בישיבה הבאה <span class="note">{% if fc.kind %}פרוטוקולי {{ fc.kind }}{% endif %}</span></h2>
 {% if fc.now %}<div class="panel">{% for t in fc.now %}<div class="crow"><div class="ct"><a href="{{ t.url }}"><b>{{ t.name }}</b></a><div class="chips2">{% for r in t.reasons %}<span class="c2 hot">{{ r }}</span>{% endfor %}</div></div><span class="cd" title="ציון">{{ t.score }}</span></div>{% endfor %}</div>
-<p class="note">הציון: כל משימה פתוחה שוקלת את מספר הפרוטוקולים שעברה, ועוד 2 אם היעד שלה נדחה בפרוטוקול האחרון ו-1 אם היעד עבר. משימה חדשה עוד לא נחשבת תקועה.</p>
+<p class="note">הציון: כל משימה פתוחה שוקלת את מספר הפרוטוקולים שעברה, ועוד 2 אם היעד שלה נדחה בפרוטוקול האחרון ו-1 אם היעד עבר. משימה חדשה עוד לא נחשבת תקועה.{% if fc.stage_of %} לפי לוח הזמנים והחשבונות: עוד 2 לנושא ששלבו מתחיל בתוך {{ soon_days }} יום ועוד לא שולם, 1 לשלב בביצוע, ו-2 לשלב שעבר את סוף התכנון ולא שולם במלואו.{% endif %}</p>
 {% else %}<p class="note">אין מספיק פרוטוקולים או משימות חוזרות כדי לצפות.</p>{% endif %}
 
 <h2 id="crit-h">הכי קריטי <span class="note">הישן ביותר קודם: הופיעו ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליהן {{ crit_merges }} משימות</span></h2>
@@ -13113,16 +13261,25 @@ def supervisor_board(site_id):
 <h2 id="ball-h">על מי הכדור <span class="note">פתוחות לפי גורם</span></h2>
 {% if party_links %}<div class="chips2">{% for p in party_links %}<a class="c2" href="{{ p.url }}">{{ p.key }} · {{ p.n }}</a>{% endfor %}</div>{% else %}<p class="note">אין משימות פתוחות.</p>{% endif %}
 
+{% if fc.stage_of %}
+<h2 id="stage-h">משימות מול חשבונות ששולמו <span class="note">לפי לוח הזמנים והחשבונות שהועלו</span></h2>
+{% if watch.gone %}<p class="note" style="margin:0 0 6px">ירדו מהפרוטוקולים (ממתינות לאישור סגירה או לא הוזכרו זמן רב) כשהשלב שלהן עוד לא שולם במלואו. כנראה שהעבודה לא הסתיימה.</p>
+<div class="panel">{% for r in watch.gone %}<div class="crow"><div class="ct">{{ r.t['text'] }}<div class="chips2"><span class="c2">{{ r.stage }}</span><span class="c2 hot">שולם {{ r.pct }}%{% if r.paid %} עד {{ r.paid }}{% endif %}</span></div></div></div>{% endfor %}</div>
+{% else %}<p class="note">אין משימות שנעלמו לפני שהשלב שלהן שולם.</p>{% endif %}
+{% if watch.paid_open %}<p class="note" style="margin:10px 0 6px">עדיין פתוחות, אבל השלב שלהן כבר שולם במלואו. כדאי לבדוק אם אפשר לסגור.</p>
+<div class="panel">{% for r in watch.paid_open %}<div class="crow"><div class="ct">{{ r.t['text'] }}<div class="chips2"><span class="c2">{{ r.stage }}</span><span class="c2 ok">שולם 100%{% if r.paid %} ב-{{ r.paid }}{% endif %}</span></div></div></div>{% endfor %}</div>{% endif %}
+{% endif %}
+
 <h2 id="check-h">בדיקת הניבוי על הפרוטוקולים הקיימים</h2>
 {% if fc.checks %}
 <p class="note" style="margin:0">לכל פרוטוקול: מה הכלל היה צופה מהפרוטוקול שלפניו, מול הנושאים שבאמת נתקעו בו (משימה שחזרה ונדחה לה היעד, שהיעד שלה עבר, או שמופיעה פרוטוקול שלישי ומעלה).</p>
-<div class="score"><div><b>{{ fc.pct }}%</b>מהנושאים שנצפו אכן נתקעו</div>{% if fc.base_pct is not none %}<div><b>{{ fc.base_pct }}%</b>לפי מספר האזכורים בלבד (כרטיסי הנושאים הישנים)</div>{% endif %}<div><b>{{ fc.n_checks }}</b>פרוטוקולים נבדקו</div></div>
+<div class="score"><div><b>{{ fc.pct }}%</b>מהנושאים שנצפו אכן נתקעו</div>{% if fc.plain_pct is not none %}<div><b>{{ fc.plain_pct }}%</b>בלי לוח זמנים וחשבונות</div>{% endif %}{% if fc.base_pct is not none %}<div><b>{{ fc.base_pct }}%</b>לפי מספר האזכורים בלבד (כרטיסי הנושאים הישנים)</div>{% endif %}<div><b>{{ fc.n_checks }}</b>פרוטוקולים נבדקו</div></div>
 <div class="panel">{% for c in fc.checks %}<div class="crow"><div class="ct"><b>{{ c.date_txt }}</b> <small class="note">{{ c.kind }} · פגע ב-{{ c.n_hit }} מתוך {{ c.n }} (לפי אזכורים: {{ c.base_hit }})</small>
 <div class="chips2">{% for g in c.guess %}<span class="c2 {{ 'ok' if g.hit else 'miss' }}">{{ '✓ ' if g.hit else '' }}{{ g.name }}</span>{% endfor %}</div>
 {% if c.missed %}<div class="chips2"><small class="note">נתקעו ולא נצפו:</small>{% for t in c.missed[:6] %}<span class="c2 hot">{{ t }}</span>{% endfor %}{% if c.missed|length > 6 %}<small class="note">ועוד {{ c.missed|length - 6 }}</small>{% endif %}</div>{% endif %}</div></div>{% endfor %}</div>
 {% else %}<p class="note">צריך לפחות {{ min_hist + 1 }} פרוטוקולים מאותו סוג כדי לבדוק.</p>{% endif %}
 </div>""", s=s, tiles=tiles, crit=crit, crit_shown=BOARD_CRITICAL_SHOWN, crit_seen=CRITICAL_SEEN,
-                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, awaiting=awaiting,
+                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, awaiting=awaiting, watch=watch, soon_days=STAGE_SOON_DAYS,
                 min_hist=BOARD_MIN_HISTORY)
 
 
