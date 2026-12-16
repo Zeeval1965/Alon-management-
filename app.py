@@ -3526,7 +3526,7 @@ def access_decision(me, endpoint, view_args, method):
         return None
     if me is None:
         return "login"
-    if me["is_admin"] or endpoint in ("switch_site", "choose_site", "my_items"):  # they check the person's own sites themselves
+    if me["is_admin"] or endpoint in ("switch_site", "choose_site", "my_items", "desk"):  # they check the person's own sites themselves
         return None
     if endpoint in MANAGER_ENDPOINTS:
         return None if is_manager(me) else 403
@@ -3557,6 +3557,8 @@ def require_access():
     if request.endpoint == "sites" and me is not None and not me["is_admin"]:
         # the list of all sites is the administrator's; anyone else goes home to their own site
         mine = my_sites(me)
+        if desk_kind(me):
+            return redirect(url_for("desk"))
         if len(mine) > 1:
             return redirect(url_for("choose_site"))
         if mine:
@@ -3571,7 +3573,7 @@ def require_access():
 
 # The active site: the one this sign-in works on (session["last_site_id"]). Opening a page of another site asks
 # first, and a change sent from an old tab of another site is not saved, so nothing goes to the wrong site.
-SITE_LOCK_FREE = {"switch_site", "choose_site", "logout", "login", "static", "my_items"}
+SITE_LOCK_FREE = {"switch_site", "choose_site", "logout", "login", "static", "my_items", "desk"}
 
 
 def _app_page_site(url):
@@ -3761,6 +3763,8 @@ def login():
         row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
             start_session(row["id"])
+            if desk_kind(row):
+                return redirect(url_for("desk"))
             mine = my_sites(row)
             # one site: straight in; more than one: the person picks the site to open
             if len(mine) == 1:
@@ -3818,6 +3822,7 @@ def my_items_of(me, today=None, managed=False):
     for x in sites:
         color = SITE_TAG_COLORS[[y["id"] for y in all_sites].index(x["id"]) % len(SITE_TAG_COLORS)]
         stages = reached_stages(x["id"])
+        kinds = task_work_kinds(x["id"])
         if managed:
             rows = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (x["id"],)).fetchall()
         else:
@@ -3845,6 +3850,7 @@ def my_items_of(me, today=None, managed=False):
             else:
                 key, sched = "later", (f"יעד: {_ddmmyy_dot(t['target_date'])}" if t["target_date"] else (t["target_text"] or "בלי יעד"))
             out[key].append({"site": x["name"], "site_id": x["id"], "color": color, "text": t["text"] or "",
+                             "id": t["id"], "kind": kinds.get(t["id"], "ביצוע"),
                              "who": holders[t["id"]]["key"] if t["id"] in holders else "",
                              "no": t["public_no"], "when": sched, "target": t["target_date"] or "9999",
                              "url": url_for("switch_site", to=x["id"], next=url_for("site_view", site_id=x["id"], f="all" if managed else "mine"))})
@@ -3879,6 +3885,153 @@ def my_items():
 .myrow:hover{background:var(--gray-light)}.mytop{display:flex;gap:8px;align-items:center}.mytop small{margin-inline-start:auto;color:#4A5260;font-size:13px}
 .mywho{font-size:13px;color:#36404D}.sitetag{color:#fff;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;white-space:nowrap}.mytext{font-size:16px}</style>
 """, buckets=buckets, sites=sites, scopes=scopes, managed=managed)
+
+
+# ---------- שולחן העבודה: a home of their own for the contractor's people and for the consultants ----------
+# Option א of "מבנה האתר לפי תפקיד" (16.12.2026): whoever only carries out work (contractor, the contractor's
+# project manager, the foreman) or designs (consultants) gets one home over all their sites, built around
+# "what is waiting for me", and a short menu. Whoever manages a site (supervisor, developer's PM, administrator)
+# keeps today's screens.
+
+DESK_CONTRACTOR_ROLES = {"קבלן", PM_CON, FOREMAN}
+DESK_CONSULTANT_ROLES = {"יועצים"}
+# wording that says the task waits for someone else (a plan, an approval, an answer)
+WAIT_WORDS = re.compile(r"ממתינ|בהמתנה|לאחר (?:קבלת|אישור|השלמת)|מותנ|בכפוף ל|טרם (?:התקבל|אושר|נמסר)|עד לקבלת|תלוי ב")
+# wording that says the task is a submission for approval (a specification, a sample, a plan)
+SUBMIT_WORDS = re.compile(r"להגיש|הגשת|הגשה|להעביר לאישור|לאישור|מפרט|דוגמ|להוציא תוכנ|להעביר תוכנ")
+
+
+def desk_kind(me):
+    """'contractor' or 'consultant' for someone who manages no site and whose roles are the contractor's or the
+    consultants'; None for everyone else (they keep today's screens)."""
+    if me is None or me["is_admin"]:
+        return None
+    if has_request_context():
+        cache = g.setdefault("_desk_kind", {})
+        if me["id"] in cache:
+            return cache[me["id"]]
+    sites = my_sites(me)
+    roles = {r for x in sites for r in x["roles"]}
+    kind = None
+    if sites and not any(x["manage"] for x in sites) and roles <= (DESK_CONTRACTOR_ROLES | DESK_CONSULTANT_ROLES):
+        kind = "contractor" if roles & DESK_CONTRACTOR_ROLES else "consultant"
+    if has_request_context():
+        g._desk_kind[me["id"]] = kind
+    return kind
+
+
+def _desk_site(me, site_id=None):
+    """The site the site links of the menu open: the page's, else the last one opened, else the first."""
+    ids = [x["id"] for x in my_sites(me)]
+    for cand in (site_id, session.get("last_site_id"), me["last_site_id"]):
+        if cand in ids:
+            return cand
+    return ids[0] if ids else None
+
+
+def _desk_menu(me, kind, site_id):
+    """The short menu of option א: בית, המשימות שלי, החלטות ולידיעה, תוכניות (and the progress by floor for the
+    contractor). Site screens open on the page's site, else the last one opened."""
+    if site_id is not None and site_id != session.get("last_site_id"):
+        remember_site(me, site_id)
+    sid = _desk_site(me, site_id)
+    items = [("בית", "desk", None), ("המשימות שלי", "my_items", None)]
+    if sid is not None:
+        items += [("החלטות במקצוע שלי" if kind == "consultant" else "החלטות ולידיעה", "recipient_file", sid),
+                  ("תוכניות", "plans_view", sid)]
+        if kind == "contractor":
+            items.append(("לוח זמנים וקומות", "progress_view", sid))
+    side = []
+    for label, ep, s_id in items:
+        if s_id is not None and not may_open(me, s_id, ep):
+            continue
+        side.append({"group": "", "label": label, "url": url_for(ep, site_id=s_id) if s_id is not None else url_for(ep),
+                     "on": request.endpoint == ep, "count": 0})
+    title = ""
+    if site_id is not None:
+        row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
+        title = row["name"] if row is not None else ""
+    return {"side": side, "side_groups": [{"name": "", "items": side}], "side_title": title,
+            "home_url": url_for("desk"), "app_admin_url": "", "switch_sites": my_sites(me),
+            "current_site_id": site_id or sid, "on_site": bool(title)}
+
+
+def desk_data(me, kind, today=None):
+    """What the desk shows: the person's open items (late, this week), what waits for others or is a submission
+    (by wording), new decisions and items for information that went to them, and one row per site."""
+    today = today or dt.date.today().isoformat()
+    buckets, sites = my_items_of(me, today=today)
+    by = {b["key"]: b["rows"] for b in buckets}
+    live = by["late"] + by["week"] + by["later"]
+    waiting = [r for r in live if WAIT_WORDS.search(r["text"])]
+    submits = [r for r in live if SUBMIT_WORDS.search(r["text"])] if kind == "consultant" else []
+    field = [r for r in live if r["kind"] == "ביצוע"] if kind == "consultant" else []
+    design = [r for r in live if r["kind"] != "ביצוע"] if kind == "consultant" else []
+    news, per_site = [], []
+    for x in sites:
+        mine = _mine_only(recipient_files(x["id"]), me)
+        for kind_key, label in (("decisions", "החלטה"), ("info", "לידיעה")):
+            for f in mine.values():
+                for i in f[kind_key]:
+                    news.append({**i, "label": label, "site": x["name"], "site_id": x["id"]})
+        rows = [r for r in live if r["site_id"] == x["id"]]
+        per_site.append({"id": x["id"], "name": x["name"], "roles": x["roles"], "open": len(rows),
+                         "late": sum(1 for r in by["late"] if r["site_id"] == x["id"]),
+                         "url": url_for("switch_site", to=x["id"], next=url_for("site_view", site_id=x["id"], f="mine"))})
+    seen, uniq = set(), []
+    for n in sorted(news, key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True):
+        if (n["site_id"], n["id"]) not in seen:
+            seen.add((n["site_id"], n["id"]))
+            uniq.append(n)
+    return {"late": by["late"], "week": by["week"], "later": by["later"], "waiting": waiting, "submits": submits,
+            "field": field, "design": design, "news": uniq[:8], "news_total": len(uniq), "sites": per_site}
+
+
+DESK_TPL = """
+<p class="note">{{ 'מה מחכה לך בכל האתרים שלך' if kind == 'contractor' else 'מה מחכה לתשובה, לתוכנית או לאישור שלך, בכל האתרים שלך' }}. לחיצה על שורה פותחת אותה באתר.</p>
+{% macro rows(list, empty, limit=6) %}{% for r in list[:limit] %}<a class="myrow" href="{{ r.url }}"><span class="mytop">{% if multi %}<span class="sitetag" style="background:{{ r.color }}">{{ r.site }}</span>{% endif %}<small>{{ r.when }}</small></span><span class="mytext">{{ r.text }}</span></a>
+{% else %}<p class="note dk-empty">{{ empty }}</p>{% endfor %}{% if list|length > limit %}<a class="dk-more" href="{{ url_for('my_items') }}">עוד {{ list|length - limit }} ברשימה המלאה ←</a>{% endif %}{% endmacro %}
+<div class="dk-grid">
+{% if kind == 'contractor' %}
+<section class="mybox"><h2 style="background:#B85C00">השבוע <span>{{ d.week|length }}</span></h2>{{ rows(d.week, 'אין משימות עם יעד בשבוע הקרוב.') }}</section>
+<section class="mybox"><h2 style="background:#C62828">באיחור אצלי <span>{{ d.late|length }}</span></h2>{{ rows(d.late, 'אין משימות באיחור.') }}</section>
+<section class="mybox"><h2 style="background:#5B6B80">מחכה לאחרים <span>{{ d.waiting|length }}</span></h2><p class="note dk-sub">לפי הנוסח: משימות שכתוב בהן שהן ממתינות לתוכנית, לאישור או לתשובה.</p>{{ rows(d.waiting, 'אין משימות שכתוב בהן שהן ממתינות לאחרים.') }}</section>
+{% else %}
+<section class="mybox"><h2 style="background:#C62828">שאלות מהשטח שמחכות לך <span>{{ d.field|length }}</span></h2><p class="note dk-sub">משימות שלך שעלו בפרוטוקולי ביצוע.</p>{{ rows(d.field, 'אין שאלות מהביצוע שמחכות לך.') }}</section>
+<section class="mybox"><h2 style="background:#B85C00">הגשות לאישור <span>{{ d.submits|length }}</span></h2><p class="note dk-sub">לפי הנוסח: מפרט, דוגמה, תוכנית או הגשה.</p>{{ rows(d.submits, 'אין הגשות פתוחות.') }}</section>
+<section class="mybox"><h2 style="background:#5B6B80">מהתכנון <span>{{ d.design|length }}</span></h2><p class="note dk-sub">משימות שלך מפרוטוקולי תכנון.</p>{{ rows(d.design, 'אין משימות תכנון פתוחות.') }}</section>
+{% endif %}
+<section class="mybox"><h2 style="background:#1F2937">{{ 'החלטות ולידיעה שנוגעות אליך' if kind == 'contractor' else 'החלטות ולידיעה במקצוע שלך' }} <span>{{ d.news_total }}</span></h2>
+{% for n in d.news %}<div class="myrow"><span class="mytop"><span class="dk-kind{% if n.label == 'החלטה' %} dec{% endif %}">{{ n.label }}</span>{% if multi %}<span class="sitetag" style="background:#36404D">{{ n.site }}</span>{% endif %}{% if n.topic %}<span class="mywho">{{ n.topic }}</span>{% endif %}<small>{{ n.date|ddmmyy if n.date else '' }}</small></span><span class="mytext">{{ n.text }}</span></div>
+{% else %}<p class="note dk-empty">אין החלטות או סעיפים לידיעה שנשלחו אליך.</p>{% endfor %}</section>
+</div>
+<h2 class="dk-h">האתרים שלי</h2>
+<div class="sitepick">{% for x in d.sites %}<a href="{{ x.url }}"><b>{{ x.name }}</b><span>{{ x.roles|join(', ') }}</span><small>{{ x.open }} פתוחות שלי{% if x.late %} · <b style="color:#C62828;font-size:inherit">{{ x.late }} באיחור</b>{% endif %}</small></a>{% endfor %}</div>
+<style>.dk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start}
+.dk-grid .mybox{margin:0}.dk-empty{padding:8px 14px;margin:0}.dk-sub{padding:6px 14px 0;margin:0;font-size:13px}
+.dk-more{display:block;padding:10px 14px;border-top:1px solid #EEF1F5;min-height:24px}
+.dk-kind{font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;background:#E8EEF7;color:#1D3F73}.dk-kind.dec{background:#FDE8E8;color:#A3191B}
+.dk-h{margin:24px 0 10px;font-size:20px}
+.mybox{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.mybox h2{color:#fff;margin:0;padding:9px 14px;font-size:17px;display:flex}.mybox h2 span{margin-inline-start:auto;font-size:14px;font-weight:400}
+.myrow{display:flex;flex-direction:column;gap:3px;padding:9px 14px;border-top:1px solid #EEF1F5;color:var(--ink);text-decoration:none;min-height:44px}
+a.myrow:hover{background:var(--gray-light)}.mytop{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.mytop small{margin-inline-start:auto;color:#4A5260;font-size:13px}
+.mywho{font-size:13px;color:#36404D}.sitetag{color:#fff;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;white-space:nowrap}.mytext{font-size:16px}
+.sitepick{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.sitepick a{display:flex;flex-direction:column;gap:4px;padding:16px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
+.sitepick a:hover{border-color:#9AA3AF}.sitepick b{font-size:18px}.sitepick small{color:var(--gray)}</style>
+"""
+
+
+@app.route("/desk")
+def desk():
+    """שולחן העבודה (option א): the home of the contractor's people and of the consultants, over all their sites."""
+    me = current_contact()
+    kind = desk_kind(me)
+    if kind is None:
+        return redirect(url_for("sites"))
+    d = desk_data(me, kind)
+    return page("שולחן העבודה שלי", DESK_TPL, d=d, kind=kind, multi=len(d["sites"]) > 1)
 
 
 # ---------- אינדקס החלטות: decisions, items for information and documents, by side and role ----------
@@ -7441,6 +7594,9 @@ def _side_menu():
     if site_id is not None and site_id != session.get("last_site_id"):
         remember_site(me, site_id)
     side, title = [], ""
+    dk = desk_kind(me)
+    if dk:
+        return _desk_menu(me, dk, site_id)
     if site_id is not None:
         row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
         if row is not None:
