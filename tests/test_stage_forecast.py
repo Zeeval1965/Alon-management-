@@ -216,3 +216,39 @@ class PaymentsPageTests(AppTestCase):
         self.assertEqual(R.read_schedule_xml(xml, "התבור 46 - לוח.xml")["building"], "46")
         with self.assertRaises(ValueError):
             R.read_schedule_xml(b"<x", "a.xml")
+
+
+class InvoiceReminderTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            A.db().execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,16,'2026-10')")
+            A.db().commit()
+
+    def test_month_known_on_a_day(self):
+        self.assertEqual(A.invoice_month_known("2026-12-09"), "2026-10")
+        self.assertEqual(A.invoice_month_known("2026-12-10"), "2026-11")
+        self.assertEqual(A.invoice_month_known("2027-01-15"), "2026-12")
+
+    def test_due_from_the_10th_for_the_previous_month(self):
+        with A.app.app_context():
+            self.assertIsNone(A.invoice_due(1, dt.date(2026, 12, 9)))
+            self.assertEqual(A.invoice_due(1, dt.date(2026, 12, 10)), "2026-11")
+            self.assertIsNone(A.invoice_due(2, dt.date(2026, 12, 10)))  # a site that takes in no invoices
+            A.db().execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,17,'2026-11')")
+            self.assertIsNone(A.invoice_due(1, dt.date(2026, 12, 10)))
+
+    def test_message_once_a_month_to_supervisors(self):
+        with A.app.app_context():
+            self.assertTrue(A.send_invoice_reminder(1, dt.date(2026, 12, 11)))
+            self.assertFalse(A.send_invoice_reminder(1, dt.date(2026, 12, 12)))
+            body = A.db().execute("SELECT body FROM outbox ORDER BY id DESC LIMIT 1").fetchone()[0]
+        self.assertIn("החשבון של 11/2026", body)
+
+    def test_banner_for_managers(self):
+        with mock.patch.object(A, "invoice_due", return_value="2026-11"):
+            self.assertIn("יש להעלות את החשבון של 11/2026",
+                          self.login("sup@test").get("/sites/1/supervisor-board").get_data(as_text=True))
+            self.assertIn("יש להעלות את החשבון של 11/2026",
+                          self.login("sup@test").get("/sites/1").get_data(as_text=True))
+            self.assertNotIn("יש להעלות את החשבון", self.login("cons@test").get("/sites/1").get_data(as_text=True))
