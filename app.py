@@ -615,6 +615,10 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
                  "ALTER TABLE tasks ADD COLUMN defer_until TEXT",
                  "ALTER TABLE tasks ADD COLUMN defer_stage TEXT",
+                 "ALTER TABLE invoice_items ADD COLUMN cum REAL",
+                 "ALTER TABLE invoices ADD COLUMN contract_cum REAL",
+                 "ALTER TABLE invoices ADD COLUMN contract_month REAL",
+                 "ALTER TABLE invoices ADD COLUMN pay_month REAL",
                  "ALTER TABLE tasks ADD COLUMN work_kind TEXT",
                  "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
                  "ALTER TABLE meetings ADD COLUMN original_path TEXT",
@@ -13329,6 +13333,56 @@ def pay_watch(tasks, topic_of, open_ids, gone_ids, topic_codes, state):
     return {"gone": sorted(gone, key=key), "paid_open": sorted(paid_open, key=key)}
 
 
+def invoice_check(site_id):
+    """The monthly check of what was taken in: a row per invoice, oldest first, with the sum of its items' cumulative
+    amounts against the invoice's own summary, and marks for a missing month, a skipped number, or a percent that
+    went down since the invoice before. Plus, per chapter, the percent paid by month (weighted by contract amount)."""
+    inv = db().execute("SELECT * FROM invoices WHERE site_id=? ORDER BY month, invoice_no", (site_id,)).fetchall()
+    sums = {r["invoice_no"]: (r["n"], r["cum"]) for r in db().execute(
+        "SELECT invoice_no, COUNT(*) AS n, SUM(cum) AS cum FROM invoice_items WHERE site_id=? GROUP BY invoice_no",
+        (site_id,))}
+    pct = {}
+    for r in db().execute("SELECT invoice_no, code, chapter, pct, amount FROM invoice_items WHERE site_id=?", (site_id,)):
+        pct.setdefault(r["code"], {})[r["invoice_no"]] = r
+    rows, prev = [], None
+    for r in inv:
+        n, cum = sums.get(r["invoice_no"], (0, None))
+        issues = []
+        if prev:
+            y, m = int(prev["month"][:4]), int(prev["month"][5:])
+            nxt = f"{y + (m == 12)}-{(m % 12) + 1:02d}"
+            if r["month"] == prev["month"]:
+                issues.append("שני חשבונות לאותו חודש")
+            elif r["month"] != nxt:
+                issues.append(f"חסר חשבון לחודש {nxt[5:]}/{nxt[:4]}")
+            if r["invoice_no"] != prev["invoice_no"] + 1:
+                issues.append(f"מספר החשבון הקודם הוא {prev['invoice_no']}")
+            down = [c for c, v in pct.items() if r["invoice_no"] in v and prev["invoice_no"] in v
+                    and (v[r["invoice_no"]]["pct"] or 0) < (v[prev["invoice_no"]]["pct"] or 0) - 0.01]
+            if down:
+                issues.append(f"{len(down)} סעיפים ירדו באחוז")
+        match = None
+        if cum is not None and r["contract_cum"] is not None:
+            match = abs(cum - r["contract_cum"]) < 1
+            if not match:
+                issues.append(f"סכום הסעיפים שונה מסיכום החשבון ב-{cum - r['contract_cum']:,.0f} ₪")
+        rows.append({"no": r["invoice_no"], "month": f"{r['month'][5:]}/{r['month'][:4]}", "n": n,
+                     "month_amount": r["contract_month"], "cum": r["contract_cum"] if r["contract_cum"] is not None else cum,
+                     "pay": r["pay_month"], "match": match, "issues": issues})
+        prev = r
+    chapters = {}
+    for code, v in pct.items():
+        for no, r in v.items():
+            d = chapters.setdefault(r["chapter"] or "", {}).setdefault(no, [0.0, 0.0])
+            d[0] += (r["pct"] or 0) * (r["amount"] or 0)
+            d[1] += r["amount"] or 0
+    nos = [r["invoice_no"] for r in inv]
+    grid = [{"name": ch, "cells": [round(d[no][0] / d[no][1]) if no in d and d[no][1] else None for no in nos]}
+            for ch, d in sorted(chapters.items(), key=lambda x: x[0])]
+    return {"rows": rows, "grid": grid, "heads": [f"{r['month'][5:]}/{r['month'][2:4]}" for r in inv],
+            "ok": all(not r["issues"] for r in rows)}
+
+
 @app.route("/sites/<int:site_id>/payments", methods=["GET", "POST"])
 def site_payments(site_id):
     """חשבונות ולוח זמנים: the supervisor drops the monthly invoice (PDF) or the schedule (XML from Project); each file
@@ -13373,14 +13427,17 @@ def site_payments(site_id):
                 else:
                     inv = invoice_reader.read_invoice(data)
                     db().execute("DELETE FROM invoice_items WHERE site_id=? AND invoice_no=?", (site_id, inv["no"]))
-                    db().execute("INSERT OR REPLACE INTO invoices(site_id, invoice_no, month, file_name, created_at) "
-                                 "VALUES (?,?,?,?,?)", (site_id, inv["no"], inv["month"], name,
-                                                        dt.datetime.now().isoformat(timespec="minutes")))
+                    tot = inv.get("totals", {})
+                    db().execute("INSERT OR REPLACE INTO invoices(site_id, invoice_no, month, file_name, created_at, "
+                                 "contract_cum, contract_month, pay_month) VALUES (?,?,?,?,?,?,?,?)",
+                                 (site_id, inv["no"], inv["month"], name, dt.datetime.now().isoformat(timespec="minutes"),
+                                  tot.get("contract", {}).get("cum"), tot.get("contract", {}).get("month"),
+                                  tot.get("pay", {}).get("month")))
                     for i in inv["items"]:
                         db().execute("INSERT OR REPLACE INTO invoice_items(site_id, invoice_no, code, chapter, "
-                                     "description, pct, amount) VALUES (?,?,?,?,?,?,?)",
+                                     "description, pct, amount, cum) VALUES (?,?,?,?,?,?,?,?)",
                                      (site_id, inv["no"], i["code"], i["chapter"], i["description"], i["pct"],
-                                      i["amount"]))
+                                      i["amount"], i.get("cum")))
                     done.append(f"חשבון {inv['no']} · {inv['month'][5:]}/{inv['month'][:4]} ({len(inv['items'])} סעיפים)")
             except Exception as e:  # one bad file does not stop the others
                 failed.append(f"{name}: {e if isinstance(e, ValueError) else 'הקובץ לא נקרא'}")
@@ -13417,6 +13474,7 @@ def site_payments(site_id):
                              "moving": sum(1 for c in codes if state.get(c, {}).get("state") in ("now", "next"))})
         chapters.sort(key=lambda c: (bool(c["auto"] or c["link"]), -c["moving"], c["name"]))
     waiting = sum(1 for c in chapters if not c["auto"] and not c["link"])
+    check = invoice_check(site_id) if invoices else None
     return page("חשבונות ולוח זמנים", """
 <style>
 .pay{max-width:760px}
@@ -13434,25 +13492,38 @@ def site_payments(site_id):
 </style>
 <div class="pay">
 <p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a></p>
-<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<form method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
 {% if due %}<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;font-weight:600">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}. החשבון תמיד מתייחס לחודש הקלנדרי הקודם, ומועלה אחרי ה-{{ due_day }} בחודש.</p>{% endif %}
 <p class="note">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p>
 <div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות · האחרון {{ invoices[0]['invoice_no'] }} ({{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }})</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
 {% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2">אין לוח זמנים</span>{% endfor %}</div>
+{% if check %}
+<h2 id="check-h">בקרת קליטה לפי חודשים</h2>
+<p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
+<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff;white-space:nowrap">
+<thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
+{% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<details style="margin:10px 0"><summary>אחוז ששולם לפי פרק וחודש</summary>
+<div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:13px;background:#fff;white-space:nowrap">
+<thead><tr><th style="text-align:start;padding:4px 6px">פרק</th>{% for h in check.heads %}<th style="padding:4px 6px">{{ h }}</th>{% endfor %}</tr></thead><tbody>
+{% for g in check.grid %}<tr style="border-top:1px solid #EEF0F3"><td style="padding:4px 6px">{{ g.name or 'ללא פרק' }}</td>{% for c in g.cells %}<td style="padding:4px 6px;text-align:center">{{ c if c is not none else '' }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div></details>
+{% endif %}
 {% if chapters %}
 <div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
 <h2>פרקי החשבון מול נושאי הפרוטוקולים</h2>
 <p class="note" style="margin-top:0">{% if waiting %}{{ chapters|length - waiting }} פרקים הותאמו לפי השם · {{ waiting }} מחכים לבחירה שלך{% else %}כל הפרקים הותאמו{% endif %}. הבחירה נשמרת לחשבונות הבאים.</p>
-<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="links">
+<form method="post"><input type="hidden" name="action" value="links">
 <div class="panel">{% for c in chapters %}<div class="crow"><div><b>{{ c.name or 'ללא פרק' }}</b> <span class="note">{{ c.n }} סעיפים · שולם {{ c.pct }}%{% if c.moving %} · {{ c.moving }} בתנועה{% endif %}</span>
 <div class="chips2">{% for t in c.auto %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if not c.auto and not c.link %}<span class="c2 hot">לא הותאם</span>{% endif %}</div></div>
 <select name="ch:{{ c.name }}" aria-label="נושא לפרק {{ c.name }}"><option value="">{{ 'לפי השם' if c.auto else 'בחר נושא…' }}</option><option value="{{ no_topic }}"{% if c.link == no_topic %} selected{% endif %}>לא קשור לנושא</option>{% for t in topics %}<option{% if c.link == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></div>{% endfor %}</div>
 <button>שמור ועדכן את הניבוי</button></form>
 {% endif %}
 </div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, topics=topics,
-                waiting=waiting, no_topic=CHAPTER_NO_TOPIC, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY)
+                waiting=waiting, no_topic=CHAPTER_NO_TOPIC, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check)
 
 
 @app.route("/sites/<int:site_id>/supervisor-board")

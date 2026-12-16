@@ -252,3 +252,34 @@ class InvoiceReminderTests(AppTestCase):
             self.assertIn("יש להעלות את החשבון של 11/2026",
                           self.login("sup@test").get("/sites/1").get_data(as_text=True))
             self.assertNotIn("יש להעלות את החשבון", self.login("cons@test").get("/sites/1").get_data(as_text=True))
+
+
+class InvoiceCheckTests(AppTestCase):
+    def _inv(self, no, month, cum, items):
+        d = A.db()
+        d.execute("INSERT INTO invoices(site_id, invoice_no, month, contract_cum) VALUES (1,?,?,?)", (no, month, cum))
+        for code, pct, c in items:
+            d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount, cum) "
+                      "VALUES (1,?,?,'פרק','סעיף',?,100,?)", (no, code, pct, c))
+
+    def test_all_good(self):
+        with A.app.app_context():
+            self._inv(1, "2026-10", 30, [("a", 10, 10), ("b", 20, 20)])
+            self._inv(2, "2026-11", 50, [("a", 20, 20), ("b", 30, 30)])
+            A.db().commit()
+            ch = A.invoice_check(1)
+        self.assertTrue(ch["ok"])
+        self.assertEqual(ch["grid"][0]["cells"], [15, 25])
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("כל 2 החשבונות נקלטו", h)
+
+    def test_issues_marked(self):
+        with A.app.app_context():
+            self._inv(1, "2026-09", 30, [("a", 10, 10), ("b", 20, 20)])
+            self._inv(3, "2026-11", 99, [("a", 5, 5), ("b", 30, 30)])
+            rows = A.invoice_check(1)["rows"]
+        txt = " ".join(rows[1]["issues"])
+        self.assertIn("חסר חשבון לחודש 10/2026", txt)
+        self.assertIn("מספר החשבון הקודם הוא 1", txt)
+        self.assertIn("1 סעיפים ירדו באחוז", txt)
+        self.assertIn("סכום הסעיפים שונה מסיכום החשבון", txt)

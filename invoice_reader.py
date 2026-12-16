@@ -28,8 +28,10 @@ def _label(text):
 
 
 def read_invoice(data):
-    """{"no", "month" ('YYYY-MM'), "items": [{"code", "chapter", "description", "pct", "prev", "amount"}]}.
-    pct is the cumulative percent paid, prev the one of the invoice before. Raises ValueError when the file is not
+    """{"no", "month" ('YYYY-MM'), "items": [{"code", "chapter", "description", "pct", "prev", "amount", "cum"}],
+    "totals": {"contract"|"pay": {"prev", "cum", "month"}}}. pct is the cumulative percent paid, prev the one of the
+    invoice before, cum the cumulative amount; totals are the invoice's own summary (contract items, and the sum to
+    pay before VAT), to check the items against. Raises ValueError when the file is not
     such an invoice."""
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         lines = []
@@ -45,6 +47,14 @@ def read_invoice(data):
             break
     if no is None:
         raise ValueError("לא נמצאו מספר חשבון וחודש בראש הקובץ")
+    totals = {}
+    for l in lines[:40]:
+        label = _label(l)
+        n = _nums(l)
+        # summary page: 'previous cumulative, current cumulative, this invoice' then the label
+        if len(n) >= 3 and label in ("סעיפי חוזה", 'סכום לתשלום ללא מע"מ'):
+            key = "contract" if label == "סעיפי חוזה" else "pay"
+            totals.setdefault(key, {"prev": n[0], "cum": n[1], "month": n[2]})
     items, pending = [], []
     for l in lines:
         m = CODE.search(l)
@@ -55,7 +65,7 @@ def read_invoice(data):
             # columns: this invoice, cumulative, % now, % before, contract total, % in contract (some rows lack % before)
             pct, prev, amount = (n[2], n[3], n[4]) if len(n) >= 6 else (n[2], None, n[3])
             pending.append({"code": m.group(1), "description": _label(l[:m.start()]), "pct": pct, "prev": prev,
-                            "amount": amount})
+                            "amount": amount, "cum": n[1]})
         elif pending and HEB.search(l) and len(_nums(l)) >= 2:
             for p in pending:
                 p["chapter"] = _label(l)
@@ -66,7 +76,7 @@ def read_invoice(data):
     items += pending
     if not items:
         raise ValueError("לא נמצאו סעיפים בחשבון")
-    return {"no": no, "month": month, "items": items}
+    return {"no": no, "month": month, "items": items, "totals": totals}
 
 
 def read_schedule_xml(data, file_name=""):
