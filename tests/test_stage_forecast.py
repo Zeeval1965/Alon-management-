@@ -304,3 +304,10 @@ class InvoiceCheckTests(AppTestCase):
         self.assertIn("מספר החשבון הקודם הוא 1", txt)
         self.assertIn("1 סעיפים ירדו באחוז", txt)
         self.assertIn("סכום הסעיפים שונה מסיכום החשבון", txt)
+
+
+class TopicWordsTests(unittest.TestCase):
+    def test_marks_and_prefixes(self):
+        for t in ("השלד", "שלד/בטון", "שלד.", "עבודות שלד - 44", "ושלד"):
+            self.assertIn("שלד", A._topic_words(t), t)
+        self.assertNotIn("שלד", A._topic_words("שלדים"))

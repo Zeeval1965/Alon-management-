@@ -13233,6 +13233,19 @@ def _chapter_words(chapter):
 CHAPTER_NO_TOPIC = "-"  # a chapter the supervisor marked as tied to no topic
 
 
+def _topic_words(topic):
+    """The words of a topic's name, each also without a leading ה/ו/ב/ל/מ/ש/כ ('השלד' -> 'שלד'), split on any mark
+    ('שלד/בטון', 'שלד.', 'שלד-44')."""
+    out = set()
+    for w in re.findall(r"[0-9A-Za-z֐-׿]+", topic or ""):
+        out.add(w)
+        if len(w) >= 4 and w[0] in "הובלמשכ":
+            out.add(w[1:])
+            if len(w) >= 5 and w[1] in "הובלמשכ":
+                out.add(w[2:])
+    return out
+
+
 def topic_items(topic_of, tasks, hist, links=None):
     """{topic: [codes]}: the invoice items a topic of the protocols speaks of. A topic is tied to a chapter when a word
     of the chapter (or its usual name in the field: בטון = שלד) is in the topic's name, and only to the chapter of the
@@ -13247,7 +13260,7 @@ def topic_items(topic_of, tasks, hist, links=None):
             by_topic.setdefault(topic_of[t["id"]], []).append(t)
     out = {}
     for topic, ts in by_topic.items():
-        tw = set(re.split(r"[\s\-–,()\"'״׳:]+", topic or ""))
+        tw = _topic_words(topic)
         hits = [ch for ch, ws in words.items() if ws & tw]
         if not hits:
             continue
