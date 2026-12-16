@@ -1861,8 +1861,8 @@ main:has(.upd){max-width:none}
 .upd{display:flex;flex-direction:column;gap:10px;width:100%}
 .upd nav{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding-bottom:6px;border-bottom:1px solid #E0E0E0}
 .upd nav > div{display:contents}
-.upd nav a{display:block;padding:6px 10px;border-radius:6px;cursor:pointer;color:#C62828;border:1px solid transparent}
-.upd nav a.on{background:#C62828;color:#fff}
+.upd nav a{display:block;padding:6px 10px;border-radius:999px;cursor:pointer;color:var(--brand);border:1px solid transparent}
+.upd nav a.on{background:var(--brand);color:#fff}
 .upd nav h4{margin:0;color:#6B6B6B;font-size:13px}
 .upd nav h4::after{content:" ·";color:#BDBDBD}
 .upd > div{width:100%}
@@ -1920,7 +1920,7 @@ details.qrow>summary::-webkit-details-marker{display:none}
 details.qrow[open] .qline{display:none}
 .qmore{color:#9AA3AF;font-size:20px;line-height:1}details.qrow[open] .qmore{transform:rotate(-90deg)}
 .qbody{padding:0 14px 14px}
-.qmeta{font-size:14px;color:var(--gray)}.qsite{color:#C62828;font-weight:700}
+.qmeta{font-size:14px;color:var(--gray)}.qsite{color:var(--brand);font-weight:700}
 .qfull{font-size:17px;line-height:1.5;margin:6px 0}
 .qcmp{border-radius:10px;padding:10px;margin:8px 0;font-size:15px}
 .qcmp.qg{background:#F3FAF4;border:1px solid #DDEFE0;color:inherit}.qcmp.qo{background:#FFF9EE;border:1px solid #FBE7BE;color:inherit}
@@ -2088,10 +2088,10 @@ SECTION_NAV = """<p class="subnav"><a href="{{ url_for('decisions_view', site_id
 <a href="{{ url_for('progress_view', site_id=site_id) }}">התקדמות</a></p>"""
 PAGE_CSS = """<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>
-body{font-family:Arial;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#C62828}
+body{font-family:Arial;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#2563EB}
 table{border-collapse:collapse;width:100%}th{background:#F2F2F2;color:#6B6B6B}
 td,th{border:1px solid #ddd;padding:6px;vertical-align:top}
-button{background:#C62828;color:#fff;border:0;padding:6px 12px}
+button{background:#2563EB;color:#fff;border:0;padding:6px 12px;border-radius:999px}
 input,textarea,select{padding:4px;margin:2px}
 </style>"""
 
@@ -7271,14 +7271,14 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }}</title>
 <style>
-:root{--red:#C62828;--red-dark:#A31F1F;--red-light:#FDECEA;--ink:#1F2328;--white:#FFFFFF;--gray:#5B6470;--gray-light:#F3F4F6;--gray-line:#D5DAE1;--line:#E3E6EB;--btn:#2F3B4C}
+:root{--brand:#2563EB;--brand-dark:#1D4ED8;--brand-light:#E7EFFF;--accent:#F97316;--accent-ink:#1F0D02;--accent-light:#FFF1E6;--bg:#F2F5FB;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#0F172A;--white:#FFFFFF;--gray:#55607A;--gray-light:#EEF2F8;--gray-line:#D3DAE6;--line:#E2E8F2;--btn:#2563EB;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
 *{box-sizing:border-box}
 body{font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;margin:0;background:#F5F6F8;color:var(--ink);line-height:1.55;font-size:16px}
-a{color:#1A56B8}a:hover{color:#123E85}
+a{color:var(--brand-dark)}a:hover{color:#1E3A8A}
 header.top{background:var(--white);border-bottom:1px solid var(--line);position:relative}
 header.top .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:0 20px;min-height:60px;max-width:1440px;margin:0 auto}
 header.top .brand{text-decoration:none}
-header.top .mark{display:flex;width:34px;height:34px;border-radius:8px;background:var(--red);color:#fff;font-weight:700;align-items:center;justify-content:center}
+header.top .mark{display:flex;width:34px;height:34px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700;align-items:center;justify-content:center}
 header.top .site-name{font-size:17px}
 header.top form.switch label{display:flex;flex-direction:column;font-size:12px;color:var(--gray);line-height:1.2}
 header.top form.switch select{font-size:16px;font-weight:700;color:var(--ink);border:0;background:transparent;padding:2px 0;max-width:300px;font-family:inherit}
@@ -7287,7 +7287,7 @@ header.top .out{margin-inline-start:auto;color:var(--gray);text-decoration:none;
 .side a{display:flex;align-items:center;padding:0 14px;color:#3D4550;text-decoration:none;font-size:15px;border-bottom:3px solid transparent;min-height:56px}
 .side a:hover{color:var(--ink);background:var(--gray-light)}
 .side a.on{color:var(--red);border-bottom-color:var(--red);font-weight:700}
-.navcnt{display:inline-block;min-width:22px;text-align:center;background:var(--red);color:#fff;border-radius:11px;font-size:13px;font-weight:700;padding:0 6px;margin-inline-start:6px;line-height:20px}
+.navcnt{display:inline-block;min-width:22px;text-align:center;background:var(--accent);color:var(--accent-ink);border-radius:11px;font-size:13px;font-weight:700;padding:0 6px;margin-inline-start:6px;line-height:20px}
 .shell{display:block}
 main{padding:20px 24px 40px;max-width:1240px;margin:0 auto;width:100%}
 .crumbs{font-size:14px;color:var(--gray);margin:0 0 4px}.crumbs a{color:var(--gray)}
@@ -7303,11 +7303,11 @@ table .note{font-size:15px!important}
 table div{font-size:15px!important}
 th{background:var(--gray-light);color:var(--gray);text-align:right;font-weight:600}
 tr.overdue{background:var(--red-light);color:#8E1B1B;font-weight:bold}
-tr.urgent{border-right:4px solid var(--red)}
+tr.urgent{border-right:4px solid var(--accent)}
 tr.done{background:var(--gray-light);color:var(--gray)}
 button,input[type=submit]{background:var(--btn);color:var(--white);border:1px solid var(--btn);padding:7px 14px;border-radius:6px;cursor:pointer;font-family:inherit;font-size:15px}
 button:hover{background:#1F2833}
-button.primary{background:var(--red);border-color:var(--red)}button.primary:hover{background:var(--red-dark)}
+button.primary{background:var(--brand);border-color:var(--brand)}button.primary:hover{background:var(--brand-dark)}
 button.secondary{background:var(--white);color:var(--ink);border-color:var(--gray-line)}button.secondary:hover{background:var(--gray-light)}
 button.danger{background:var(--white);color:#A61B1B;border-color:#E3A3A3}
 input,select,textarea{border:1px solid var(--gray-line);padding:6px 8px;border-radius:6px;font-family:inherit;font-size:16px;background:#fff;color:var(--ink)}
@@ -7340,7 +7340,7 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .hub a{display:block;padding:9px 4px;border-bottom:1px solid var(--gray-light);color:var(--ink);text-decoration:none}
 .hub a:last-child{border-bottom:0}.hub a:hover{background:var(--gray-light)}
 .hub small{display:block;color:var(--gray);font-size:13px}
-.hub .cnt{display:inline-block;min-width:22px;text-align:center;background:var(--red);color:#fff;border-radius:11px;font-size:13px;padding:0 6px}
+.hub .cnt{display:inline-block;min-width:22px;text-align:center;background:var(--accent);color:var(--accent-ink);border-radius:11px;font-size:13px;padding:0 6px}
 .waiting{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:0 0 18px}
 .waiting a{display:flex;flex-direction:column;gap:2px;padding:14px 16px;background:#fff;border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--ink)}
 .waiting a:hover{border-color:#9AA3AF}.waiting b{font-size:30px;line-height:1.1}.waiting b.hot{color:#A61B1B}.waiting b.warm{color:#8A3F00}.waiting b.calm{color:#1D6B33}
@@ -7382,6 +7382,36 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 @media (max-width:640px){main{padding:12px 10px 32px}h1{font-size:22px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:15px;padding:6px;white-space:normal}input,select,textarea{max-width:100%}button,input[type=submit],select,input:not([type=checkbox]):not([type=radio]){min-height:44px}td a,li a,.subnav a,.note a,.acts a{display:inline-block;min-height:44px;line-height:44px}.acts button{min-height:44px}main .chips a,main .slinks a{min-height:44px}.crumbs a{display:inline-block;padding:13px 0}input[type=checkbox],input[type=radio]{width:24px;height:24px;margin:10px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}
 header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x:hidden}
 .side{order:5;width:100%;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;border-top:1px solid var(--line)}.side a{min-height:48px;flex:0 0 auto;white-space:nowrap}}
+/* app look: blue top bar, pill buttons, soft cards */
+body{background:var(--bg)}
+header.top{background:var(--brand);border-bottom:0;border-radius:0 0 22px 22px;box-shadow:0 4px 16px rgba(37,99,235,.18);margin-bottom:6px}
+header.top .site-name,header.top form.switch select{color:#fff}
+header.top form.switch select option{color:var(--ink)}
+header.top form.switch label{color:rgba(255,255,255,.8)}
+header.top .out{color:rgba(255,255,255,.85)}header.top .out:hover{color:#fff}
+.side{gap:6px;align-items:center;padding:8px 0}
+.side a{min-height:38px;border:0;border-radius:999px;padding:0 14px;color:#fff;background:rgba(255,255,255,.14);font-weight:600}
+.side a:hover{background:rgba(255,255,255,.26);color:#fff}
+.side a.on{background:#fff;color:var(--brand);border:0}
+button,input[type=submit]{border-radius:999px;padding:8px 18px;font-weight:600}
+button:hover{background:var(--brand-dark)}
+button.secondary{background:var(--brand-light);color:var(--brand-dark);border-color:var(--brand-light)}button.secondary:hover{background:#D6E4FF}
+button.danger{border-radius:999px}
+input,select,textarea{border-radius:10px}
+.panel,.kpi,.hub section,.waiting a,.topics a,.wcard,.bcard,.party,.lastprot a,.topicon{border-color:transparent;border-radius:var(--radius);box-shadow:var(--shadow)}
+.kpi:hover,.waiting a:hover,.topics a:hover,.wcard:hover,.bcard:hover,a.kpi:hover{border-color:var(--brand-light);box-shadow:0 4px 18px rgba(37,99,235,.14)}
+.kpi b{color:var(--brand)}.kpi.warn{background:var(--red-light)}.kpi.warn b,.kpi.warn span{color:var(--red)}
+.waiting b.hot{color:var(--red)}.waiting b.warm{color:#B8460B}
+.chips a{border-color:transparent;box-shadow:var(--shadow)}.chips a.on{background:var(--brand);border-color:var(--brand)}
+.topics a.on,.wcard.on{border:2px solid var(--brand)}.bcard.on,.party.on{outline-color:var(--brand)}
+.step.active{background:var(--brand);border-color:var(--brand)}
+table{box-shadow:var(--shadow)}
+td,th{border-color:var(--line)}th{background:var(--gray-light)}
+.flash{border-radius:12px}
+.lastprot b{color:var(--brand)}
+dialog{border-radius:18px;border-color:transparent}
+button.danger:hover{background:var(--red-light)}
+@media (max-width:640px){header.top{border-radius:0 0 18px 18px}.side{border-top:0;padding:6px 0 10px}.side a{min-height:44px}}
 </style></head><body>
 <header class="top"><div class="bar">
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
@@ -9115,7 +9145,7 @@ def site_view(site_id):
             "ORDER BY meeting_date DESC, id DESC", (site_id, week_ago)).fetchall() if r["meeting_date"]]
     return page(s["name"], """
 {% if invoice_wanted %}<a href="{{ url_for('site_payments', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:600">יש להעלות את החשבון של {{ invoice_wanted[5:] }}/{{ invoice_wanted[:4] }} <span style="margin-inline-start:auto;font-weight:400;font-size:15px">להעלאה ←</span></a>{% endif %}
-{% if awaiting %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#C62828;color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:18px"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:15px">לטיפול ←</span></a>{% endif %}
+{% if awaiting %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:var(--brand);color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:18px"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:15px">לטיפול ←</span></a>{% endif %}
 {% for d in published_notice %}<p class="protnote" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 14px;margin:0 0 8px">לידיעה: פרוטוקול {{ d }} פורסם באתר {{ s['name'] }}.</p>{% endfor %}
 {% if kind_links %}<nav class="chips kindsw" aria-label="ביצוע או תכנון">{% for c in kind_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}<span class="note">פתוחות לפי סוג העבודה. הבחירה נשמרת לאתר הזה.</span></nav>{% endif %}
 <p class="sumlink" style="margin:0 0 12px"><a class="pdfx" href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">סיכומי נושא{% if summaries_n %} <b>&nbsp;{{ summaries_n }}</b>{% endif %}</a> <a class="note" href="#sum-h">האחרונים בתחתית הדף</a></p>
@@ -9177,7 +9207,7 @@ def site_view(site_id):
 .sitestats .lastprot{margin:0 0 8px}.sitestats .lastprot a{border-radius:10px;padding:6px 10px;font-size:14px;width:100%}
 .sitestats .live-strip{margin:8px 0 0;font-size:12px}
 @media (max-width:900px){.sitetop{grid-template-columns:1fr}.sitestats{order:-1;position:static}}
-.mstrip{display:flex;flex-wrap:wrap;gap:2px}.mcell{width:8px;height:8px;border-radius:3px;background:#E0E0E0;display:inline-block}.mcell.done{background:#5B6B80}.mcell.cur{background:#C62828}
+.mstrip{display:flex;flex-wrap:wrap;gap:2px}.mcell{width:8px;height:8px;border-radius:3px;background:#E0E0E0;display:inline-block}.mcell.done{background:#5B6B80}.mcell.cur{background:var(--brand)}
 </style>
 {% if dash_tasks %}<h3>משימות דחופות (נבחרו מהחיפוש)</h3><div class="urgent-list">
 {% for t in dash_tasks %}<div class="ucard">
@@ -9454,7 +9484,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
 .zgrid .zmoved{background:#FDE7D2;color:#8A3F00}
 .late-pill{background:#FDE2E1;color:#8E1B1B}
 .otop form{margin:0}
-.pdfx{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid #5B2C91;border-radius:999px;color:#5B2C91;background:#fff;text-decoration:none;font-size:14px;white-space:nowrap}
+.pdfx{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid var(--brand-light);border-radius:999px;color:var(--brand-dark);background:var(--brand-light);font-weight:600;text-decoration:none;font-size:14px;white-space:nowrap}
 </style>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
         s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
@@ -9686,8 +9716,8 @@ def review_date_field(r):
                       f'placeholder="dd/mm/yy" style="width:110px"></label>')
     if not options:
         return Markup('תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">')
-    parts = ['<fieldset style="border:1px solid var(--red);border-radius:6px;padding:6px 10px;margin:6px 0">'
-             '<legend style="color:var(--red);font-weight:bold">באיזה תאריך הפגישה?</legend>']
+    parts = ['<fieldset style="border:1px solid var(--brand);border-radius:6px;padding:6px 10px;margin:6px 0">'
+             '<legend style="color:var(--brand);font-weight:bold">באיזה תאריך הפגישה?</legend>']
     for i, (day, where) in enumerate(options):
         parts.append(f'<label style="margin-left:14px"><input type="radio" name="date" value="{escape(day)}"'
                      f'{" checked" if i == 0 else ""}> {escape(day)} <span class="note">({escape(where)})</span></label>')
@@ -11705,7 +11735,7 @@ def protocol_desk(site_id):
 <p class="note" style="margin:4px 0 8px">משימות מפרוטוקולים שפורסמו לפני שהמסך האחד נכנס, או שלא הוכרעו בו: שורות שלא זוהו, משימות שנעלמו ומשימות בלי אחראי. זו עבודה חד-פעמית. כשהיא תסתיים החלק הזה ייעלם, ופרוטוקול שמאושר במסך האחד לא מוסיף לכאן.</p>
 <a href="{{ url_for('site_inbox', site_id=s['id'], meeting='all') }}" style="display:inline-block;padding:8px 16px;background:#fff;border:1px solid var(--ink);color:var(--ink);border-radius:8px;text-decoration:none;font-weight:700">טיפול בהחלטות שנשארו</a></div>{% endif %}
 <div class="desk-sum" style="display:flex;gap:12px;align-items:center;background:#fff;border:1px solid #DADDE3;border-radius:14px;padding:12px 14px;margin:0 0 10px">
-<b style="font-size:30px;color:var(--red)">{{ incoming|length }}</b>
+<b style="font-size:30px;color:var(--brand)">{{ incoming|length }}</b>
 <span style="line-height:1.4">{{ 'פרוטוקולים מחכים לך' if incoming else 'אין פרוטוקולים שמחכים לך' }}<br><span class="note">{{ held|length }} קבצים שנעצרו · {{ drafts|length }} טיוטות</span></span>
 <a href="{{ url_for('meeting_upload', site_id=s['id']) }}" style="margin-inline-start:auto;padding:8px 12px;border:1px solid #DADDE3;border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">+ העלאה</a></div>
 {% if incoming|length > 1 %}<p style="margin:0 0 8px"><a href="{{ url_for('catch_up', site_id=s['id']) }}" style="display:inline-block;padding:10px 14px;border:1px solid var(--ink);border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">קליטה מרוכזת של כל הממתינים</a> <a href="{{ url_for('catch_up_check', site_id=s['id']) }}" class="note">בדיקה בלבד</a></p>{% endif %}
@@ -11744,7 +11774,7 @@ def protocol_desk(site_id):
 .dchip{border:1px solid #DADDE3;background:#fff;color:var(--ink);border-radius:14px;padding:4px 12px;font-weight:700;font-size:14px;cursor:pointer;min-height:34px}
 .dchip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 .dstate{border-radius:12px;padding:2px 10px;font-size:13px;font-weight:700;white-space:nowrap}
-.dbtn{display:block;text-align:center;background:var(--red);color:#fff;border-radius:10px;padding:11px;min-height:44px;box-sizing:border-box;font-weight:700;text-decoration:none;cursor:pointer;list-style:none}
+.dbtn{display:block;text-align:center;background:var(--brand);color:#fff;border-radius:10px;padding:11px;min-height:44px;box-sizing:border-box;font-weight:700;text-decoration:none;cursor:pointer;list-style:none}
 .dbtn::-webkit-details-marker{display:none}
 details.dact[open] > summary.dbtn{background:#fff;color:var(--ink);border:1px solid #DADDE3}
 .desk-item.far{display:none}
@@ -11989,17 +12019,17 @@ def site_images(site_id):
 .chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--gray-line);border-radius:18px;
   background:#fff;color:#222;text-decoration:none;font-size:15px}
 .chip b{background:var(--gray-light);border-radius:10px;padding:0 7px;font-size:13px}
-.chip.on{background:var(--red);border-color:var(--red);color:#fff}.chip.on b{background:#fff;color:var(--red)}
+.chip.on{background:var(--brand);border-color:var(--brand);color:#fff}.chip.on b{background:#fff;color:var(--brand)}
 .chip.empty{color:#999;border-style:dashed}
 .gal-group h3{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--gray-line);padding-bottom:4px}
 .gal-group h3 a{font-size:14px;font-weight:normal}
 .gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin:8px 0 22px}
 .gal figure{margin:0;border:1px solid var(--gray-line);border-radius:8px;overflow:hidden;background:#fff;display:flex;flex-direction:column}
 .gal button.pic{all:unset;cursor:zoom-in;display:block;background:#f7f7f7}
-.gal button.pic:focus-visible{outline:3px solid var(--red)}
+.gal button.pic:focus-visible{outline:3px solid var(--brand)}
 .gal img{width:100%;height:180px;object-fit:contain;display:block}
 .gal figcaption{padding:8px 10px;font-size:14px;line-height:1.4}
-.gal .topic{font-weight:bold;color:var(--red)}
+.gal .topic{font-weight:bold;color:var(--brand)}
 .gal .txt{color:#333;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #viewer{max-width:96vw;max-height:96vh;padding:10px}
 #viewer img{max-width:92vw;max-height:78vh;display:block;margin:0 auto}
