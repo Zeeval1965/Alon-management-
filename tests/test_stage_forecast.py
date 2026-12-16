@@ -473,3 +473,26 @@ class MonthsAheadTests(PlanVsPaidTests):
         self.assertIsNotNone(pvp["ahead"])
         h = self.login("sup@test").get("/sites/1/plan-vs-paid").get_data(as_text=True)
         self.assertIn("בזמן", h)
+
+
+class AdvanceItemsTests(unittest.TestCase):
+    def test_advance_items(self):
+        for d in ("מעליות נוסעים - הזמנת המעלית - כנגד ערבות", "אישור שופדרווינג", "נגרות שימור חוץ - שופ דראוינגס",
+                  "נגרות שימור - תחילת ייצור כנגד ערבות בנקאית"):
+            self.assertTrue(A.is_advance_item(d), d)
+        for d in ("מעליות נוסעים - הרכבת התא", "קומה 1", "משקופים עיוורים"):
+            self.assertFalse(A.is_advance_item(d), d)
+
+
+class AdvanceMarkTests(PlanVsPaidTests):
+    def test_mark_advance_changes_progress(self):
+        with A.app.app_context():
+            before = {r["label"]: r for r in A.plan_vs_paid(1)["rows"]}["אינסטלציה"]["paid"]
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn('name="adv:05.01.01.001"', h)
+        self.login("sup@test").post("/sites/1/payments", data={"action": "advances", "adv:05.01.01.001": "10"})
+        with A.app.app_context():
+            self.assertEqual(A.advance_pcts(1), {"05.01.01.001": 10.0})
+            after = {r["label"]: r for r in A.plan_vs_paid(1)["rows"]}["אינסטלציה"]["paid"]
+        self.assertEqual(before, 20)
+        self.assertEqual(after, 11)  # 20% paid, the first 10% an advance: 10 of the 90 done in the field
