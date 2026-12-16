@@ -51,6 +51,27 @@ class InvoiceReaderTests(unittest.TestCase):
         self.assertEqual(r["items"][1]["chapter"], "עבודות בטון התבור 44")
         self.assertEqual((r["items"][1]["pct"], r["items"][1]["prev"], r["items"][1]["amount"]), (80, 0, 1016435))
 
+    def test_other_code_shapes_extra_works_and_references(self):
+        v = lambda t: t[::-1]
+        page = "\n".join([
+            "10/2026 " + v("לתאריך") + " 20 " + v("דוח חשבון חלקי מספר"),
+            "12,498,710.00 13,195,000.00 + 696,290.00 " + v("סעיפי חוזה"),
+            "49,311.00 99,311.00 + 50,000.00 " + v("חריג במחיר חוזה"),
+            "0.00 812,000.00 100.00 100.00 812,000.00 2.00 " + v("ביצוע קורת ראש") + " 01.02.1.030",
+            "0.00 812,000.00 0.00 812,000.00 " + v("דיפון חפירה"),
+            "0.00 49,311.00 100.00 1.00 0.00 49,311.00 " + v("ח תוספת בטון") + " 01.18.1.130",
+            "50,000.00 50,000.00 100.00 1.00 0.00 50,000.00 " + v("ח השבת קיזוז") + " 01.18.1.130",
+            v("כנגד סעיף קטן") + " 01.18.1.130",
+            "01.18.1.130 " + v("כנגד סעיף קטן"),
+            "50,000.00 99,311.00 0.00 0.00 " + v("עבודות נוספות"),
+        ])
+        with mock.patch.object(R.pdfplumber, "open", return_value=_PDF([_Page(page)])):
+            r = R.read_invoice(b"x")
+        self.assertEqual([i["code"] for i in r["items"]], ["01.02.1.030", "01.18.1.130ח", "01.18.1.130ח#2"])
+        self.assertEqual([i["chapter"] for i in r["items"]], ["דיפון חפירה", "עבודות נוספות", "עבודות נוספות"])
+        self.assertEqual(r["totals"]["contract"]["cum"] + r["totals"]["חריג במחיר חוזה"]["cum"],
+                         sum(i["cum"] for i in r["items"]) + 13195000 - 812000)
+
     def test_not_an_invoice(self):
         with mock.patch.object(R.pdfplumber, "open", return_value=_PDF([_Page("hello")])):
             with self.assertRaises(ValueError):
