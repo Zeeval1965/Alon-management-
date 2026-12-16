@@ -13761,15 +13761,26 @@ def plan_vs_paid(site_id, hist=None):
         last_no = inv_of.get(ym, last_no)
         pay.append(sum(amount[ch] * paid(ch, last_no) / 100 for ch in sched) if ym <= last_month and last_no else None)
     today = _month_end(last_month)
+
+    def months_ahead(reached):
+        """Months between the latest invoice and the month the schedule reaches what was paid: + ahead, - behind."""
+        i = next((k for k, ym in enumerate(months) if reached(_month_end(ym))), None)
+        return None if i is None else i - months.index(last_month)
+
     rows = []
     for ch in sorted(sched, key=lambda c: min(st for st, _ in sched[c])):
         rows.append({"chapter": ch, "label": label[ch], "amount": amount[ch], "acts": len(sched[ch]),
                      "plan": round(planned(ch, today)), "paid": round(paid(ch, inv[-1][0])),
                      "start": min(st for st, _ in sched[ch])})
+        p = rows[-1]["paid"]
+        rows[-1]["ahead"] = (months_ahead(lambda day, ch=ch, p=p: planned(ch, day) >= p - 0.5)
+                             if 0 < p and not (p >= 99.5 and rows[-1]["plan"] >= 99.5) else None)
     unlinked = sorted(label[ch] or "ללא פרק" for ch in by_ch if ch not in sched)
     i_now = months.index(last_month)
+    ahead = next((k for k, v in enumerate(plan) if v >= pay[i_now] - 1), None)
     return {"months": months, "plan": plan, "paid": pay, "rows": rows, "unlinked": unlinked, "now": i_now,
-            "month": last_month, "plan_now": plan[i_now], "paid_now": pay[i_now]}
+            "month": last_month, "plan_now": plan[i_now], "paid_now": pay[i_now],
+            "ahead": None if ahead is None else ahead - i_now, "reach_month": months[ahead] if ahead is not None else None}
 
 
 PROCESS_SHOWN = 6  # next processes on the page and in the reminder
@@ -13885,6 +13896,7 @@ def plan_vs_paid_page(site_id):
 {% else %}
 <div class="kp"><div><b>{{ '{:,.0f}'.format(pvp.plan_now) }}</b><small>מתוכנן לפי הלוח עד {{ pvp.month[5:] }}/{{ pvp.month[:4] }} ₪</small></div>
 <div><b>{{ '{:,.0f}'.format(pvp.paid_now) }}</b><small>שולם בפועל ₪</small></div>
+{% if pvp.ahead is not none %}<div><b style="color:{{ '#1E7A46' if pvp.ahead >= 0 else '#B54708' }}">{% if pvp.ahead > 0 %}{{ pvp.ahead }} חודשים{% elif pvp.ahead < 0 %}{{ -pvp.ahead }} חודשים{% else %}בזמן{% endif %}</b><small>{% if pvp.ahead > 0 %}הפרויקט מקדים את הלוח: מה ששולם היה אמור להגיע רק ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}{% elif pvp.ahead < 0 %}הפרויקט מאחר אחרי הלוח: מה ששולם היה אמור להגיע כבר ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}{% else %}לפי הלוח{% endif %}</small></div>{% endif %}
 <div><b style="color:{{ '#1E7A46' if pvp.paid_now >= pvp.plan_now else '#B54708' }}">{{ '+' if pvp.paid_now >= pvp.plan_now else '−' }}{{ '{:,.0f}'.format((pvp.paid_now - pvp.plan_now)|abs) }}</b><small>{{ 'התשלום מקדים את הלוח' if pvp.paid_now >= pvp.plan_now else 'התשלום מאחר אחרי הלוח' }} ₪</small></div></div>
 <div class="two"><div class="box">
 <h2 id="curve-h" style="margin:0 0 6px;font-size:18px">מתוכנן מול שולם, חודש אחרי חודש</h2>
@@ -13906,7 +13918,7 @@ def plan_vs_paid_page(site_id):
 <h2 id="rows-h">לפי פרק <span class="note" style="font-weight:400">בסדר הלוח</span></h2>
 <div class="box">{% for r in pvp.rows %}<div class="row"><div><b>{{ r.label or 'ללא פרק' }}</b><small class="note" style="display:block">{{ r.acts }} פעילויות בלוח</small></div>
 <div class="bars"><span class="bar pl" title="מתוכנן"><i style="width:{{ r.plan }}%"></i></span><span class="bar pd" title="שולם"><i style="width:{{ r.paid }}%"></i></span><small class="note">מתוכנן {{ r.plan }}% · שולם {{ r.paid }}%</small></div>
-<div>{% if r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</div></div>{% endfor %}</div>
+<div>{% if r.ahead and r.ahead > 0 %}<span class="c2 ok">מקדים {{ r.ahead }} חודשים</span>{% elif r.ahead and r.ahead < 0 %}<span class="c2 hot">מאחר {{ -r.ahead }} חודשים</span>{% elif r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</div></div>{% endfor %}</div>
 {% endif %}
 </div>""", s=s, pvp=pvp, procs=procs, curve=curve)
 

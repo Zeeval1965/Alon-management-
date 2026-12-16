@@ -460,3 +460,16 @@ class SkeletonSynonymTests(unittest.TestCase):
         ws = A._chapter_words("עבודות בטון התבור 44")
         for topic in ("שלד", "קונסטרוקציה", "קונסטרוקטור", "מתכנן שלד", "הקונסטרוקציה"):
             self.assertTrue(ws & A._topic_words(topic), topic)
+
+
+class MonthsAheadTests(PlanVsPaidTests):
+    def test_months_ahead(self):
+        with A.app.app_context():
+            pvp = A.plan_vs_paid(1)
+        rows = {r["label"]: r for r in pvp["rows"]}
+        # concrete: 50% paid by 02/2026; the schedule passes 50% during 02/2026 (34% end of Jan, 66% end of Feb)
+        self.assertEqual(rows["עבודות בטון התבור 44"]["ahead"], 0)
+        self.assertIsNone(rows["עבודות צבע"]["ahead"])  # nothing paid: no lead to tell
+        self.assertIsNotNone(pvp["ahead"])
+        h = self.login("sup@test").get("/sites/1/plan-vs-paid").get_data(as_text=True)
+        self.assertIn("בזמן", h)
