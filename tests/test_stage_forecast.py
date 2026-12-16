@@ -400,3 +400,10 @@ class ChapterItemsTests(AppTestCase):
         self.assertIn("30%", sub)
         self.assertIn("בביצוע", sub)
         self.assertNotIn('c2 hot">1 בתנועה', h)
+
+
+class SkeletonSynonymTests(unittest.TestCase):
+    def test_concrete_chapter_matches_structure_words(self):
+        ws = A._chapter_words("עבודות בטון התבור 44")
+        for topic in ("שלד", "קונסטרוקציה", "קונסטרוקטור", "מתכנן שלד", "הקונסטרוקציה"):
+            self.assertTrue(ws & A._topic_words(topic), topic)
