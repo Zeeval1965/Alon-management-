@@ -496,3 +496,86 @@ class AdvanceMarkTests(PlanVsPaidTests):
             after = {r["label"]: r for r in A.plan_vs_paid(1)["rows"]}["אינסטלציה"]["paid"]
         self.assertEqual(before, 20)
         self.assertEqual(after, 11)  # 20% paid, the first 10% an advance: 10 of the 90 done in the field
+
+
+class BuildingMapTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            pays = {"02.01.01.001": ("עבודות בטון התבור 44", "מרתף 1", 100),
+                    "02.01.01.002": ("עבודות בטון התבור 44", "קרקע", 100),
+                    "02.01.01.003": ("עבודות בטון התבור 44", "קומה 1", 60),
+                    "02.01.01.004": ("עבודות בטון התבור 44", "קומה 2", 0),
+                    "07.01.01.001": ("עבודות טייח", "טיח מרתפים", 30),
+                    "07.01.01.002": ("עבודות טייח", "טיח פנים דירות", 0),
+                    "06.01.01.001": ("חשמל", "הכנות ביציקות", 40),
+                    "12.01.01.001": ("מעליות", "הזמנת המעלית - כנגד ערבות", 100)}
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-11')")
+            for code, (ch, desc, p) in pays.items():
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                          "VALUES (1,1,?,?,?,?,1000)", (code, ch, desc, p))
+            for ch in {v[0] for v in pays.values()}:
+                d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,?,'x')", (ch,))
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'m1','טיח','טיח גבס במכונה','החלטה')")
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'m2','טיח','לבדוק אנכיות','פתוחה')")
+            d.commit()
+
+    def cells(self, bm, floor):
+        f = next(f for f in bm["buildings"][0]["floors"] if f["key"] == floor)
+        return {(k if k == "__skel" else bm["label"][k]): c for k, c in f["cells"].items()}
+
+    def test_cells_by_floor_and_area(self):
+        with A.app.app_context():
+            bm = A.building_map(1)
+        self.assertEqual([f["key"] for f in bm["buildings"][0]["floors"]], ["f2", "f1", "g", "b1"])
+        self.assertNotIn("מעליות", [c["label"] for c in bm["columns"]])  # an advance only: no work on the floors
+        b1, f1, f2 = self.cells(bm, "b1"), self.cells(bm, "f1"), self.cells(bm, "f2")
+        self.assertEqual(b1["__skel"]["state"], "done")
+        self.assertEqual((b1["עבודות טייח"]["pct"], b1["עבודות טייח"]["state"]), (30, "now"))  # basements' item
+        self.assertEqual(f1["__skel"]["state"], "now")
+        self.assertEqual(f1["חשמל"]["pct"], 60)  # laid in the concrete: goes with the floor's skeleton
+        self.assertEqual(f1["עבודות טייח"]["pct"], 0)  # no plaster before the floor's skeleton is done
+        self.assertEqual(b1["חשמל"]["state"], "next")  # the floor is ready and the trade is busy elsewhere
+        self.assertEqual(f2["חשמל"]["state"], "")
+
+    def test_decisions_pinned_and_sent(self):
+        with A.app.app_context():
+            bm = A.building_map(1)
+        self.assertEqual([r["t"]["text"] for r in bm["reminders"]["עבודות טייח"]], ["טיח גבס במכונה"])  # not the open task
+        self.assertEqual(self.cells(bm, "b1")["עבודות טייח"]["pin"], "d")
+        c = self.login("sup@test")
+        h = c.get("/sites/1/building-map").get_data(as_text=True)
+        self.assertIn("טיח גבס במכונה", h)  # the first cell under way with a decision is opened
+        self.assertIn("שלח תזכורת עכשיו", h)
+        r = c.post("/sites/1/building-map", data={"action": "send", "b": "44", "f": "b1", "ch": "עבודות טייח"})
+        self.assertEqual(r.status_code, 302)
+        with A.app.app_context():
+            self.assertTrue(A.db().execute("SELECT 1 FROM outbox WHERE body LIKE '%טיח גבס במכונה%'").fetchone())
+
+
+class OneBuildingMapTests(AppTestCase):
+    def test_skeleton_with_no_building_number(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-11')")
+            for code, ch, desc, p in (("01.02.1.010", "עבודות שלד", "מרתף 1", 100), ("01.02.1.020", "עבודות שלד", "קרקע", 100),
+                                      ("01.02.1.030", "עבודות שלד", "קומה 1", 40), ("01.07.1.010", "טיח", "טיח מרתפים", 20)):
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                          "VALUES (1,1,?,?,?,?,1000)", (code, ch, desc, p))
+            for ch in ("עבודות שלד", "טיח"):
+                d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,?,'x')", (ch,))
+            d.commit()
+            bm = A.building_map(1)
+        self.assertEqual(len(bm["buildings"]), 1)
+        self.assertEqual([f["key"] for f in bm["buildings"][0]["floors"]], ["f1", "g", "b1"])
+        self.assertIn("הבניין", self.login("sup@test").get("/sites/1/building-map").get_data(as_text=True))
+
+
+class FloorKeyTests(unittest.TestCase):
+    def test_hebrew_letter_floors(self):
+        self.assertEqual(A._floor_key('רצפה ק"ב'), "f2")
+        self.assertEqual(A._floor_key("איטום מרפסות קומה ג'"), "f3")
+        self.assertEqual(A._floor_key('עמודים וקירות ק"ק'), "g")
+        self.assertEqual(A._floor_key("רצפת מרתף -2"), "b2")
+        self.assertEqual(A._floor_key("קומה 4"), "f4")
