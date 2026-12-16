@@ -196,6 +196,9 @@ CREATE TABLE IF NOT EXISTS invoice_items (
 CREATE TABLE IF NOT EXISTS chapter_links (
   site_id INTEGER NOT NULL, chapter TEXT NOT NULL, topic TEXT NOT NULL, PRIMARY KEY(site_id, chapter)
 );
+CREATE TABLE IF NOT EXISTS item_advances (
+  site_id INTEGER NOT NULL, code TEXT NOT NULL, pct REAL NOT NULL, PRIMARY KEY(site_id, code)
+);
 CREATE TABLE IF NOT EXISTS chapter_names (
   site_id INTEGER NOT NULL, chapter TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(site_id, chapter)
 );
@@ -13484,6 +13487,27 @@ def site_payments(site_id):
     if not is_task_manager(current_contact(), site_id):
         abort(403)
     if request.method == "POST":
+        if request.form.get("action") == "advances":
+            marked, changed = advance_pcts(site_id), []
+            desc = {r[0]: r[1] for r in db().execute(
+                "SELECT code, description FROM invoice_items WHERE site_id=?", (site_id,))}
+            for key, val in request.form.items():
+                if not key.startswith("adv:"):
+                    continue
+                code = key[4:]
+                try:
+                    pct = min(100.0, max(0.0, float(val or 0)))
+                except ValueError:
+                    continue
+                if pct != advance_pct(marked, code, desc.get(code, "")):
+                    db().execute("INSERT OR REPLACE INTO item_advances(site_id, code, pct) VALUES (?,?,?)",
+                                 (site_id, code, pct))
+                    changed.append(f"{code} {pct:g}%")
+            if changed:
+                audit(site_id, "סימון מקדמות בסעיפי החשבון", "; ".join(changed))
+            db().commit()
+            flash("✓ המקדמות נשמרו" if changed else "לא היה שינוי")
+            return redirect(url_for("site_payments", site_id=site_id) + "#chapters-h")
         if request.form.get("action") == "rename_chapter":
             ch, name = request.form.get("chapter", ""), (request.form.get("name") or "").strip()
             if name and name != ch:
@@ -13555,6 +13579,7 @@ def site_payments(site_id):
     buildings = db().execute("SELECT building, COUNT(*) AS n FROM schedule_acts WHERE site_id=? GROUP BY building "
                              "ORDER BY building", (site_id,)).fetchall()
     chapters, counts, pending = invoice_chapter_table(site_id), Counter(), pending_chapters(site_id)
+    marked_adv = advance_pcts(site_id)
     first_time = bool(pending) and not approved_chapters(site_id)
     if hist:
         tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
@@ -13571,6 +13596,7 @@ def site_payments(site_id):
             c["moving"] = sum(1 for x in codes if state.get(x, {}).get("state") in ("now", "next"))
             c["pending"] = c["name"] in pending
             for it in c["items"]:
+                it["adv"] = advance_pct(marked_adv, it["code"], it["desc"])
                 it["code_state"] = state.get(it["code"], {}).get("state") or ""
                 it["state"] = PAY_STATE_LABEL.get(it["code_state"], "")
     tot = {k: sum(c[k] or 0 for c in chapters) for k in ("n", "amount", "cum")}
@@ -13634,10 +13660,10 @@ def site_payments(site_id):
 <details class="ch"><summary{% if c.pending and not first_time %} style="background:#FEF0E6"{% endif %}><span class="nm"><b>{{ c.label or 'ללא פרק' }}</b>{% if c.label != c.name %} <span class="note">(בחשבון: {{ c.name or 'ללא פרק' }})</span>{% endif %}<small>{{ c["items"]|length }} תת סעיפים · חוזה {{ '{:,.0f}'.format(c.amount) }}</small>{% if c.topics or c.moving %}<span class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2">{{ c.moving }} בתנועה</span>{% endif %}</span>{% endif %}</span>
 <span class="track" role="img" aria-label="שולם {{ c.pct }}%">{% if c.amount %}<i style="width:{{ (100 * prevc / c.amount)|round(1) }}%"></i><em style="inset-inline-start:{{ (100 * prevc / c.amount)|round(1) }}%;width:{{ (100 * (c.month or 0) / c.amount)|round(1) }}%"></em>{% endif %}</span>
 <b class="num">{{ c.pct }}%</b><span class="num hide">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</span><span class="num">{{ '{:,.0f}'.format(c.month) if c.month else '–' }}</span></summary>
-<div class="sub">{% if c["items"] %}<div style="overflow-x:auto"><table class="items">
-<thead><tr><th>סעיף</th><th style="text-align:start">תיאור</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th><th>מצב</th></tr></thead><tbody>
-{% for it in c["items"] %}{% set ip = it.pct or 0 %}{% set im = (100 * (it.month or 0) / it.amount) if it.amount else 0 %}<tr><td data-label="סעיף" style="white-space:nowrap;direction:ltr;color:var(--gray)">{{ it.code }}</td><td data-label="תיאור"><b style="font-weight:600">{{ it.desc }}</b><span class="track mini"><i style="width:{{ (ip - im)|round(1) }}%"></i><em style="inset-inline-start:{{ (ip - im)|round(1) }}%;width:{{ im|round(1) }}%"></em></span></td><td data-label="סכום חוזה" class="num">{{ '{:,.0f}'.format(it.amount) }}</td><td data-label="מצטבר" class="num">{{ '{:,.0f}'.format(it.cum) }}</td><td data-label="שולם" class="num">{{ ip|round|int }}%</td><td data-label="החודש" class="num">{{ '{:,.0f}'.format(it.month) if it.month else '–' }}</td><td data-label="מצב">{% if it.state %}<span class="st st-{{ it.code_state }}">{{ it.state }}</span>{% endif %}</td></tr>{% endfor %}
-</tbody></table></div>{% endif %}
+<div class="sub">{% if c["items"] %}<form method="post"><input type="hidden" name="action" value="advances"><div style="overflow-x:auto"><table class="items">
+<thead><tr><th>סעיף</th><th style="text-align:start">תיאור</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th><th>מצב</th><th>מקדמה %</th></tr></thead><tbody>
+{% for it in c["items"] %}{% set ip = it.pct or 0 %}{% set im = (100 * (it.month or 0) / it.amount) if it.amount else 0 %}<tr><td data-label="סעיף" style="white-space:nowrap;direction:ltr;color:var(--gray)">{{ it.code }}</td><td data-label="תיאור"><b style="font-weight:600">{{ it.desc }}</b><span class="track mini"><i style="width:{{ (ip - im)|round(1) }}%"></i><em style="inset-inline-start:{{ (ip - im)|round(1) }}%;width:{{ im|round(1) }}%"></em></span></td><td data-label="סכום חוזה" class="num">{{ '{:,.0f}'.format(it.amount) }}</td><td data-label="מצטבר" class="num">{{ '{:,.0f}'.format(it.cum) }}</td><td data-label="שולם" class="num">{{ ip|round|int }}%</td><td data-label="החודש" class="num">{{ '{:,.0f}'.format(it.month) if it.month else '–' }}</td><td data-label="מצב">{% if it.state %}<span class="st st-{{ it.code_state }}">{{ it.state }}</span>{% endif %}</td><td data-label="מקדמה %"><input type="number" name="adv:{{ it.code }}" value="{{ '%g'|format(it.adv) if it.adv else '' }}" min="0" max="100" step="1" placeholder="0" aria-label="אחוז מקדמה בסעיף {{ it.code }}" style="width:72px"></td></tr>{% endfor %}
+</tbody></table></div><p style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button>שמור מקדמות</button><span class="note">מקדמה = החלק בסעיף שמשולם לפני העבודה בשטח (כנגד ערבות, הזמנה, שופ דרואינג). 100 = כל הסעיף. החלק הזה לא נספר בהתקדמות מול לוח הזמנים.</span></p></form>{% endif %}
 <details style="margin-top:6px"><summary class="note" style="cursor:pointer">שינוי שם הפרק</summary><form method="post" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0"><input type="hidden" name="action" value="rename_chapter"><input type="hidden" name="chapter" value="{{ c.name }}"><input name="name" value="{{ c.label }}" aria-label="שם הפרק באתר הזה" style="min-width:180px"><button>שמור</button></form><span class="note">לאתר הזה בלבד. ריק = השם שבחשבון.</span></details></div></details>{% endfor %}
 <div class="total"><span>סה"כ · {{ tot.n }} סעיפים · חוזה {{ '{:,.0f}'.format(tot.amount) }}</span><span class="hide"></span><span class="num">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</span><span class="num hide">{{ '{:,.0f}'.format(tot.cum) }}</span><span class="num">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</span></div>
 </div>
@@ -13710,11 +13736,33 @@ def chapter_schedule(site_id, hist):
     for ch in {it["chapter"] for it in hist["items"].values()}:
         text = " ".join({ch, next((it.get("label", ch) for it in hist["items"].values() if it["chapter"] == ch), ch)})
         words = [w for k, ws in _SCHEDULE_TRADES.items() if k in text for w in ws]
+        if "חרש" in text or "תלית" in text:  # heavy steel to hang the building over the excavation: the dig's stage
+            words = ["חפירה", "דיפון"]
         b = _building(text)
         hit = [(st, fn) for bb, name, st, fn in acts if words and any(w in name for w in words) and (not b or bb == b)]
         if hit:
             out[ch] = hit
     return out
+
+
+# Items paid ahead of the work in the field, as a matter of course (the elevator ordered against a bank guarantee,
+# the aluminium shop drawings): left out of the progress against the schedule.
+ADVANCE_WORDS = ("כנגד ערבות", "הזמנת", "מקדמה", "שופ", "shop")
+
+
+def is_advance_item(desc):
+    d = (desc or "").replace("-", " ").lower()
+    return any(w in d for w in ADVANCE_WORDS)
+
+
+def advance_pcts(site_id):
+    """{code: percent of the item that is an advance} as the supervisor marked it on the payments page."""
+    return {r[0]: r[1] for r in db().execute("SELECT code, pct FROM item_advances WHERE site_id=?", (site_id,))}
+
+
+def advance_pct(marked, code, desc):
+    """The advance part of an item: as marked, else all of it for an item that is an advance by its wording."""
+    return marked[code] if code in marked else (100.0 if is_advance_item(desc) else 0.0)
 
 
 def plan_vs_paid(site_id, hist=None):
@@ -13725,12 +13773,17 @@ def plan_vs_paid(site_id, hist=None):
     if not hist:
         return None
     sched = chapter_schedule(site_id, hist)
-    if not sched:
-        return None
-    by_ch, label = {}, {}
+    by_ch, label, advances, adv = {}, {}, {}, {}
+    marked = advance_pcts(site_id)
     for code, it in hist["items"].items():
-        by_ch.setdefault(it["chapter"], []).append(code)
         label[it["chapter"]] = it.get("label", it["chapter"])
+        adv[code] = min(100.0, max(0.0, advance_pct(marked, code, it["desc"])))
+        if adv[code]:
+            advances.setdefault(it["chapter"], []).append(
+                it["desc"] + ("" if adv[code] >= 100 else f" ({adv[code]:g}%)"))
+        if adv[code] >= 100:
+            continue
+        by_ch.setdefault(it["chapter"], []).append(code)
     inv = hist["invoices"]
     last_month = inv[-1][1]
     first = min(min(st for st, _ in v) for v in sched.values()).strftime("%Y-%m")
@@ -13748,12 +13801,18 @@ def plan_vs_paid(site_id, hist=None):
         done = sum(((fn - st).days + 1) if day >= fn else max(0, (day - st).days + 1) for st, fn in sched[ch])
         return 100 * done / tot if tot else 0
 
+    field = lambda c: hist["items"][c]["amount"] * (100 - adv[c]) / 100  # the part of the item done in the field
+
     def paid(ch, no):
         codes = by_ch[ch]
-        amt = sum(hist["items"][c]["amount"] for c in codes)
-        return sum(hist["items"][c]["amount"] * hist["items"][c]["pct"].get(no, 0) for c in codes) / amt if amt else 0
+        amt = sum(field(c) for c in codes)
+        return sum(hist["items"][c]["amount"] * max(0.0, hist["items"][c]["pct"].get(no, 0) - adv[c]) / 100
+                   for c in codes) * 100 / amt if amt else 0
 
-    amount = {ch: sum(hist["items"][c]["amount"] for c in by_ch[ch]) for ch in sched}
+    sched = {ch: v for ch, v in sched.items() if ch in by_ch}
+    if not sched:
+        return None
+    amount = {ch: sum(field(c) for c in by_ch[ch]) for ch in sched}
     plan, pay, last_no = [], [], None
     for ym in months:
         day = _month_end(ym)
@@ -13761,15 +13820,26 @@ def plan_vs_paid(site_id, hist=None):
         last_no = inv_of.get(ym, last_no)
         pay.append(sum(amount[ch] * paid(ch, last_no) / 100 for ch in sched) if ym <= last_month and last_no else None)
     today = _month_end(last_month)
+
+    def months_ahead(reached):
+        """Months between the latest invoice and the month the schedule reaches what was paid: + ahead, - behind."""
+        i = next((k for k, ym in enumerate(months) if reached(_month_end(ym))), None)
+        return None if i is None else i - months.index(last_month)
+
     rows = []
     for ch in sorted(sched, key=lambda c: min(st for st, _ in sched[c])):
         rows.append({"chapter": ch, "label": label[ch], "amount": amount[ch], "acts": len(sched[ch]),
                      "plan": round(planned(ch, today)), "paid": round(paid(ch, inv[-1][0])),
-                     "start": min(st for st, _ in sched[ch])})
+                     "start": min(st for st, _ in sched[ch]), "advances": advances.get(ch, [])})
+        p = rows[-1]["paid"]
+        rows[-1]["ahead"] = (months_ahead(lambda day, ch=ch, p=p: planned(ch, day) >= p - 0.5)
+                             if 0 < p and not (p >= 99.5 and rows[-1]["plan"] >= 99.5) else None)
     unlinked = sorted(label[ch] or "ללא פרק" for ch in by_ch if ch not in sched)
     i_now = months.index(last_month)
+    ahead = next((k for k, v in enumerate(plan) if v >= pay[i_now] - 1), None)
     return {"months": months, "plan": plan, "paid": pay, "rows": rows, "unlinked": unlinked, "now": i_now,
-            "month": last_month, "plan_now": plan[i_now], "paid_now": pay[i_now]}
+            "month": last_month, "plan_now": plan[i_now], "paid_now": pay[i_now],
+            "ahead": None if ahead is None else ahead - i_now, "reach_month": months[ahead] if ahead is not None else None}
 
 
 PROCESS_SHOWN = 6  # next processes on the page and in the reminder
@@ -13885,6 +13955,7 @@ def plan_vs_paid_page(site_id):
 {% else %}
 <div class="kp"><div><b>{{ '{:,.0f}'.format(pvp.plan_now) }}</b><small>מתוכנן לפי הלוח עד {{ pvp.month[5:] }}/{{ pvp.month[:4] }} ₪</small></div>
 <div><b>{{ '{:,.0f}'.format(pvp.paid_now) }}</b><small>שולם בפועל ₪</small></div>
+{% if pvp.ahead is not none %}<div><b style="color:{{ '#1E7A46' if pvp.ahead >= 0 else '#B54708' }}">{% if pvp.ahead > 0 %}{{ pvp.ahead }} חודשים{% elif pvp.ahead < 0 %}{{ -pvp.ahead }} חודשים{% else %}בזמן{% endif %}</b><small>{% if pvp.ahead > 0 %}הפרויקט מקדים את הלוח: מה ששולם היה אמור להגיע רק ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}{% elif pvp.ahead < 0 %}הפרויקט מאחר אחרי הלוח: מה ששולם היה אמור להגיע כבר ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}{% else %}לפי הלוח{% endif %}</small></div>{% endif %}
 <div><b style="color:{{ '#1E7A46' if pvp.paid_now >= pvp.plan_now else '#B54708' }}">{{ '+' if pvp.paid_now >= pvp.plan_now else '−' }}{{ '{:,.0f}'.format((pvp.paid_now - pvp.plan_now)|abs) }}</b><small>{{ 'התשלום מקדים את הלוח' if pvp.paid_now >= pvp.plan_now else 'התשלום מאחר אחרי הלוח' }} ₪</small></div></div>
 <div class="two"><div class="box">
 <h2 id="curve-h" style="margin:0 0 6px;font-size:18px">מתוכנן מול שולם, חודש אחרי חודש</h2>
@@ -13896,7 +13967,7 @@ def plan_vs_paid_page(site_id):
 <polyline fill="none" stroke="#1D4E89" stroke-width="3" points="{{ curve.paid }}"/>
 <text x="{{ curve.w - curve.pad }}" y="{{ curve.top_y - 6 }}" font-size="14" fill="#5B6470" direction="rtl" text-anchor="start">{{ '{:,.0f}'.format(curve.top) }} ₪ מתוכנן בסוף הלוח</text></svg>
 <div class="legend"><span>מתוכנן לפי הלוח החוזי</span><span class="p">שולם בפועל</span><span class="t">החשבון האחרון</span></div>
-<p class="note" style="margin:4px 0 0">רק פרקים שמחוברים ללוח (לפי המקצוע ולפי הבניין). הלוח החוזי לא מתעדכן, ולכן הפער הוא מדד ולא אזעקה. הניבוי נשען על התשלום ועל סדר העבודות.{% if pvp.unlinked %} לא מחוברים ללוח: {{ pvp.unlinked|join(', ') }}.{% endif %}</p>
+<p class="note" style="margin:4px 0 0">רק פרקים שמחוברים ללוח (לפי המקצוע ולפי הבניין), ובלי סעיפי מקדמה (כנגד ערבות, הזמנה, שופ דרואינג) שמשולמים לפני העבודה בשטח. הלוח החוזי לא מתעדכן, ולכן הפער הוא מדד ולא אזעקה. הניבוי נשען על התשלום ועל סדר העבודות.{% if pvp.unlinked %} לא מחוברים ללוח: {{ pvp.unlinked|join(', ') }}.{% endif %}</p>
 </div>
 <div class="box"><h2 id="next-h" style="margin:0 0 6px;font-size:18px">התהליכים הבאים</h2>
 {% for p in procs %}<div class="nx"><b>{{ p.title }}</b><span class="note">{{ p.why }}</span>
@@ -13904,9 +13975,9 @@ def plan_vs_paid_page(site_id):
 {% else %}<p class="note">אין תהליך שמתקרב לפי החשבון האחרון.</p>{% endfor %}
 <p class="note" style="margin:8px 0 0">ב-10 בכל חודש, אחרי שהחשבון של החודש הקודם הועלה, הרשימה הזאת נשלחת כתזכורת למפקח.</p></div></div>
 <h2 id="rows-h">לפי פרק <span class="note" style="font-weight:400">בסדר הלוח</span></h2>
-<div class="box">{% for r in pvp.rows %}<div class="row"><div><b>{{ r.label or 'ללא פרק' }}</b><small class="note" style="display:block">{{ r.acts }} פעילויות בלוח</small></div>
+<div class="box">{% for r in pvp.rows %}<div class="row"><div><b>{{ r.label or 'ללא פרק' }}</b><small class="note" style="display:block">{{ r.acts }} פעילויות בלוח{% if r.advances %} · בלי מקדמות: {{ r.advances|join(', ') }}{% endif %}</small></div>
 <div class="bars"><span class="bar pl" title="מתוכנן"><i style="width:{{ r.plan }}%"></i></span><span class="bar pd" title="שולם"><i style="width:{{ r.paid }}%"></i></span><small class="note">מתוכנן {{ r.plan }}% · שולם {{ r.paid }}%</small></div>
-<div>{% if r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</div></div>{% endfor %}</div>
+<div>{% if r.ahead and r.ahead > 0 %}<span class="c2 ok">מקדים {{ r.ahead }} חודשים</span>{% elif r.ahead and r.ahead < 0 %}<span class="c2 hot">מאחר {{ -r.ahead }} חודשים</span>{% elif r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</div></div>{% endfor %}</div>
 {% endif %}
 </div>""", s=s, pvp=pvp, procs=procs, curve=curve)
 
