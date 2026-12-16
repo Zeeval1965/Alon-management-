@@ -1,0 +1,218 @@
+"""Forecast from the contractor's monthly paid invoices, with the schedule used only for the order of the work
+(the contract schedule is not kept up to date). Only invoices issued by a protocol's day count in the check on the
+past."""
+import datetime as dt
+import unittest
+from unittest import mock
+
+from test_app import AppTestCase
+import app as A
+import invoice_reader as R
+A.app.config["WTF_CSRF_ENABLED"] = False
+
+day = lambda d: (dt.date.today() + dt.timedelta(days=d)).isoformat()
+
+
+class _Page:
+    def __init__(self, text):
+        self.text = text
+
+    def extract_text(self):
+        return self.text
+
+
+class _PDF:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class InvoiceReaderTests(unittest.TestCase):
+    def test_reads_items_chapters_and_header(self):
+        v = lambda t: t[::-1]  # the PDF holds Hebrew in visual order
+        page = "\n".join([
+            "11/2026 " + v("לתאריך") + " 17 " + v("דוח חשבון חלקי מספר"),
+            "514,000.00 4,112,000.00 80.00 70.00 5,140,000.00 1.00 " + v("עבודות חפירה") + " 01.01.01.001",
+            "514,000.00 4,112,000.00 0.00 5,140,000.00 " + v("עבודות חפירה"),
+            "813,148.00 813,148.00 80.00 0.00 1,016,435.00 1.00 1 " + v("קומה") + " 02.01.01.006",
+            "0.00 0.00 0.00 0.00 1,016,435.00 1.00 2 " + v("קומה") + " 02.01.01.007",
+            "813,148.00 8,327,508.00 0.00 13,504,066.00 44 " + v("עבודות בטון התבור"),
+        ])
+        with mock.patch.object(R.pdfplumber, "open", return_value=_PDF([_Page(page)])):
+            r = R.read_invoice(b"x")
+        self.assertEqual((r["no"], r["month"]), (17, "2026-11"))
+        self.assertEqual([i["code"] for i in r["items"]], ["01.01.01.001", "02.01.01.006", "02.01.01.007"])
+        self.assertEqual(r["items"][1]["description"], "קומה 1")
+        self.assertEqual(r["items"][1]["chapter"], "עבודות בטון התבור 44")
+        self.assertEqual((r["items"][1]["pct"], r["items"][1]["prev"], r["items"][1]["amount"]), (80, 0, 1016435))
+
+    def test_not_an_invoice(self):
+        with mock.patch.object(R.pdfplumber, "open", return_value=_PDF([_Page("hello")])):
+            with self.assertRaises(ValueError):
+                R.read_invoice(b"x")
+
+
+class PaymentForecastTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            # five monthly invoices, 01/2026 to 05/2026
+            pays = {  # code: (chapter, desc, [pct per invoice])
+                "02.01.01.005": ("עבודות בטון התבור 44", "קרקע", [0, 40, 100, 100, 100]),
+                "02.01.01.006": ("עבודות בטון התבור 44", "קומה 1", [0, 0, 20, 60, 80]),
+                "02.01.01.007": ("עבודות בטון התבור 44", "קומה 2", [0, 0, 0, 0, 0]),
+                "05.01.01.001": ("אינסטלציה", "צנרת ביציקה", [10, 20, 20, 20, 20]),
+                "16.01.01.001": ("הריסה", "הריסת מבנה", [50, 100, 100, 100, 100]),
+            }
+            for n in range(5):
+                d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,?,?)", (n + 1, f"2026-0{n + 1}"))
+                for code, (ch, desc, ps) in pays.items():
+                    d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                              "VALUES (1,?,?,?,?,?,1000)", (n + 1, code, ch, desc, ps[n]))
+            for i, name in enumerate(["קירות ותקרה קומת קרקע", "קירות ותקרה קומה 1", "קירות ותקרה קומה 2"]):
+                d.execute("INSERT INTO schedule_acts(site_id, building, name, planned_start) VALUES (1,'44',?,?)",
+                          (name, f"2027-0{i + 1}-01"))
+            ms = [d.execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,'ביצוע',?,'published')",
+                            (day(-40 + 7 * i),)).lastrowid for i in range(5)]
+            add = lambda no, topic, text: d.execute(
+                "INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,?,?,?,'פתוחה')",
+                (no, topic, text)).lastrowid
+            self.skel = add("s1", "שלד", "ממ\"ד קומה 2 התבור 44")
+            self.plumb = add("p1", "אינסטלציה", "שרוולים בתקרה")
+            self.demo = add("h1", "הריסה", "פינוי פסולת הריסה קומה 1")
+            self.ground = add("g1", "שלד", "תיקון סדק בקומת קרקע 44")
+            for i, m in enumerate(ms):
+                for t in (self.skel, self.ground) + ((self.plumb,) if i < 2 else ()):
+                    d.execute("INSERT INTO task_occurrences(task_id, meeting_id, target) VALUES (?,?,'31.12.30')", (t, m))
+            d.execute("INSERT INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
+                      (self.plumb, ms[-1], day(0)))
+            d.commit()
+
+    def _state(self, when=None):
+        with A.app.app_context():
+            h = A.payment_history(1)
+            return A.pay_state(h, A.chapter_orders(1, h), when)
+
+    def test_state_from_invoices_and_schedule_order(self):
+        st = self._state()
+        self.assertEqual(st["02.01.01.005"]["state"], "done")
+        self.assertEqual(st["02.01.01.006"]["state"], "now")
+        self.assertEqual(st["02.01.01.007"]["state"], "next")  # floor 1 paid 80%, floor 2 is next by the schedule
+        self.assertEqual(st["05.01.01.001"]["state"], "stalled")  # 20% for three invoices
+
+    def test_only_invoices_issued_by_that_day(self):
+        st = self._state("2026-04-20")  # by then only the invoices for 01-03/2026 were issued
+        self.assertEqual(st["02.01.01.006"]["pct"], 20)
+        self.assertEqual(st["02.01.01.007"]["state"], "")  # floor 1 not yet half paid
+
+    def test_order_ignores_schedule_dates(self):
+        # the schedule's dates are long after the invoices: only its order counts
+        with A.app.app_context():
+            h = A.payment_history(1)
+            self.assertEqual(A.chapter_orders(1, h)["עבודות בטון התבור 44"],
+                             ["02.01.01.005", "02.01.01.006", "02.01.01.007"])
+
+    def test_topics_tied_to_chapters(self):
+        with A.app.app_context():
+            tasks = A.db().execute("SELECT * FROM tasks WHERE site_id=1").fetchall()
+            topic_of = A.site_topics(1, tasks)
+            tc = A.topic_items(topic_of, tasks, A.payment_history(1))
+        self.assertIn("02.01.01.006", tc[topic_of[self.skel]])  # שלד = concrete works
+        self.assertEqual(tc[topic_of[self.plumb]], ["05.01.01.001"])
+
+    def test_board(self):
+        h = self.login("sup@test").get("/sites/1/supervisor-board").get_data(as_text=True)
+        fc = h[h.index('id="fc-h"'):h.index('id="crit-h"')]
+        self.assertIn("הבא בתור לפי החשבונות: קומה 2", fc)
+        sec = h[h.index('id="stage-h"'):h.index('id="check-h"')]
+        gone, paid = sec.split("כבר שולם במלואו")[0], sec.split("כבר שולם במלואו")[1]
+        self.assertNotIn("שרוולים", gone)  # plumbing stalled, not being paid: not flagged as gone
+        self.assertIn("תיקון סדק", paid)  # ground floor paid in full, task still open
+        self.assertNotIn("ממ\"ד קומה 2", sec)
+        self.assertIn("נעלמו לפני תשלום", h)
+        self.assertIn("בלי החשבונות", h)
+
+    def test_gone_while_paid(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE invoice_items SET pct=30 WHERE code='05.01.01.001' AND invoice_no=5")
+            A.db().commit()
+        h = self.login("sup@test").get("/sites/1/supervisor-board").get_data(as_text=True)
+        sec = h[h.index('id="stage-h"'):h.index('id="check-h"')]
+        self.assertIn("שרוולים", sec.split("כבר שולם במלואו")[0])
+
+    def test_no_invoices_no_change(self):
+        with A.app.app_context():
+            A.db().execute("DELETE FROM invoices")
+            A.db().execute("DELETE FROM invoice_items")
+            A.db().commit()
+        h = self.login("sup@test").get("/sites/1/supervisor-board").get_data(as_text=True)
+        self.assertNotIn('id="stage-h"', h)
+        self.assertNotIn("נעלמו לפני תשלום", h)
+
+
+XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project"><Title>x</Title><Tasks>
+<Task><Name>התבור 44</Name><OutlineLevel>0</OutlineLevel><Start>2025-11-03T08:00:00</Start></Task>
+<Task><Name>קירות ותקרה קומה 1</Name><OutlineLevel>2</OutlineLevel><Start>2027-05-27T08:00:00</Start><Finish>2027-07-08T17:00:00</Finish></Task>
+<Task><Name>קירות ותקרה קומה 2</Name><OutlineLevel>2</OutlineLevel><Start>2027-07-09T08:00:00</Start><Finish>2027-08-20T17:00:00</Finish></Task>
+</Tasks></Project>""".encode()
+
+
+class PaymentsPageTests(AppTestCase):
+    def _post(self, files, who="sup@test"):
+        import io
+        return self.login(who).post("/sites/1/payments", data={"files": [(io.BytesIO(b), n) for n, b in files]},
+                                    content_type="multipart/form-data", follow_redirects=True)
+
+    def test_managers_only(self):
+        self.assertEqual(self.login("cons@test").get("/sites/1/payments").status_code, 403)
+        self.assertEqual(self.login("sup@test").get("/sites/1/payments").status_code, 200)
+
+    def test_schedule_xml_and_invoice_taken_in(self):
+        inv = {"no": 3, "month": "2026-11", "items": [
+            {"code": "02.01.01.006", "chapter": "עבודות בטון התבור 44", "description": "קומה 1", "pct": 80, "amount": 10},
+            {"code": "09.01.01.001", "chapter": "צבע", "description": "צבע מרתפים", "pct": 0, "amount": 10}]}
+        with mock.patch.object(R, "read_invoice", return_value=inv):
+            h = self._post([("44.xml", XML), ("חן 3.pdf", b"%PDF"), ("x.mpp", b"zz")]).get_data(as_text=True)
+        self.assertIn("לוח זמנים בניין 44 (2 פעילויות)", h)
+        self.assertIn("חשבון 3 · 11/2026 (2 סעיפים)", h)
+        self.assertIn("בתור XML", h)  # the .mpp file is refused with how to save it
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT COUNT(*) FROM invoice_items WHERE site_id=1").fetchone()[0], 2)
+            self.assertEqual(A.db().execute("SELECT COUNT(*) FROM schedule_acts WHERE site_id=1 AND building='44'"
+                                            ).fetchone()[0], 2)
+        with mock.patch.object(R, "read_invoice", return_value=dict(inv, items=inv["items"][:1])):
+            self._post([("חן 3.pdf", b"%PDF")])  # the same invoice again replaces it
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT COUNT(*) FROM invoice_items WHERE site_id=1").fetchone()[0], 1)
+
+    def test_chapter_link_kept_and_used(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-10')")
+            d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct) "
+                      "VALUES (1,1,'09.01.01.001','צבע','צבע מרתפים',20)")
+            t = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) "
+                          "VALUES (1,'c1','גמר','לבחור גוון','פתוחה')").lastrowid
+            d.commit()
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("1 מחכים לבחירה שלך", h)
+        self.login("sup@test").post("/sites/1/payments", data={"action": "links", "ch:צבע": "גמר"})
+        with A.app.app_context():
+            tasks = A.db().execute("SELECT * FROM tasks WHERE site_id=1").fetchall()
+            topic_of = A.site_topics(1, tasks)
+            tc = A.topic_items(topic_of, tasks, A.payment_history(1), A.chapter_links(1))
+        self.assertEqual(tc[topic_of[t]], ["09.01.01.001"])
+        self.assertIn("כל הפרקים הותאמו", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+
+    def test_schedule_reader_building_from_file_name(self):
+        xml = XML.replace("התבור 44".encode(), "פרויקט".encode())
+        self.assertEqual(R.read_schedule_xml(xml, "התבור 46 - לוח.xml")["building"], "46")
+        with self.assertRaises(ValueError):
+            R.read_schedule_xml(b"<x", "a.xml")
