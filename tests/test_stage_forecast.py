@@ -402,6 +402,59 @@ class ChapterItemsTests(AppTestCase):
         self.assertNotIn('c2 hot">1 בתנועה', h)
 
 
+class PlanVsPaidTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            pays = {"02.01.01.001": ("עבודות בטון התבור 44", "קומה 1", [50, 100]),
+                    "02.01.01.002": ("עבודות בטון התבור 44", "קומה 2", [0, 0]),
+                    "05.01.01.001": ("אינסטלציה", "צנרת", [10, 20]),
+                    "09.01.01.001": ("עבודות צבע", "צבע", [0, 0])}
+            for n, month in ((1, "2026-01"), (2, "2026-02")):
+                d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,?,?)", (n, month))
+                for code, (ch, desc, ps) in pays.items():
+                    d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                              "VALUES (1,?,?,?,?,?,1000)", (n, code, ch, desc, ps[n - 1]))
+            for ch in {v[0] for v in pays.values()}:
+                d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,?,'x')", (ch,))
+            for b, name, st, fn in (("44", "קירות ותקרה קומה 1", "2026-01-01", "2026-01-31"),
+                                    ("44", "קירות ותקרה קומה 2", "2026-02-01", "2026-03-31"),
+                                    ("44", "עבודות אינסטלציה קומה 1", "2026-02-01", "2026-05-31"),
+                                    ("44", "צבע סופי קומה 1", "2026-06-01", "2026-06-30")):
+                d.execute("INSERT INTO schedule_acts(site_id, building, name, planned_start, planned_end) "
+                          "VALUES (1,?,?,?,?)", (b, name, st, fn))
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'p1','צבע','דוגמת גוון','פתוחה')")
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'p2','צבע','גוון סופי','בוצע')")
+            d.commit()
+
+    def test_plan_and_paid_by_month(self):
+        with A.app.app_context():
+            pvp = A.plan_vs_paid(1)
+        rows = {r["label"]: r for r in pvp["rows"]}
+        self.assertEqual([r["label"] for r in pvp["rows"]], ["עבודות בטון התבור 44", "אינסטלציה", "עבודות צבע"])
+        self.assertEqual(rows["עבודות בטון התבור 44"]["paid"], 50)  # floor 1 in full, floor 2 not yet
+        self.assertEqual(rows["אינסטלציה"]["paid"], 20)
+        self.assertEqual(pvp["month"], "2026-02")
+        self.assertAlmostEqual(pvp["paid_now"], 1000 + 200)
+        self.assertGreater(pvp["plan_now"], 0)
+        self.assertIsNone(pvp["paid"][-1])  # no invoice yet for the months to come
+
+    def test_next_processes_and_reminder(self):
+        with A.app.app_context():
+            procs = A.next_processes(1)
+            titles = [p["title"] for p in procs]
+            self.assertIn("עבודות צבע", titles)  # after plumbing, which is being paid
+            paint = next(p for p in procs if p["title"] == "עבודות צבע")
+            self.assertEqual([t["text"] for t in paint["tasks"]], ["דוגמת גוון"])  # closed tasks left out
+            self.assertTrue(A.send_process_reminder(1, dt.date(2026, 3, 12)))
+            self.assertFalse(A.send_process_reminder(1, dt.date(2026, 3, 20)))  # once a month
+            self.assertFalse(A.send_process_reminder(1, dt.date(2026, 4, 5)))  # not before the 10th
+        h = self.login("sup@test").get("/sites/1/plan-vs-paid").get_data(as_text=True)
+        self.assertIn("התהליכים הבאים", h)
+        self.assertIn("דוגמת גוון", h)
+        self.assertIn("<polyline", h)
+        self.assertIn("לוח זמנים מול תשלומים", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
 class SkeletonSynonymTests(unittest.TestCase):
     def test_concrete_chapter_matches_structure_words(self):
         ws = A._chapter_words("עבודות בטון התבור 44")

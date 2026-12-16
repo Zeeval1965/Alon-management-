@@ -3136,7 +3136,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_payments": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3483,7 +3483,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments"}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page"}
 
 
 def _site_of_args(view_args):
@@ -13618,7 +13618,7 @@ def site_payments(site_id):
 .pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:12px}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
-<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a></p>
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a>{% if buildings and not pending %} · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}"><b>לוח זמנים מול תשלומים</b></a>{% endif %}</p>
 <div class="grid"><div>
 {% if pending %}
 <h2 id="approve-h" style="margin-top:0">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
@@ -13672,6 +13672,243 @@ def site_payments(site_id):
 {% endif %}
 </div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
                 pending=pending, first_time=first_time, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check)
+
+
+# The schedule's activities of a chapter's trade: a chapter of the invoice is tied to the schedule's activities whose
+# name has one of these words, and, when the chapter names a building, only to that building's schedule.
+_SCHEDULE_TRADES = {
+    "בטון": ("טפסנות", "יציקה", "זיון", "קירות ותקרה"), "טייח": ("טיח", "שפכטל"), "טיח": ("טיח", "שפכטל"),
+    "צבע": ("צבע",), "מסגרות": ("מסגרות", "משקופי פלדה"), "נגרות": ("נגרות",), "ריצוף": ("ריצוף",),
+    "חיפוי": ("חיפוי",), "איטום": ("איטום",), "אינסטלציה": ("אינסטלציה", "אמבטיה", "אסלות", "מקלחונים"),
+    "חשמל": ("חשמל", "תאורה"), "אלומיניום": ("אלומיניום", "חלונות"), "מיזוג": ("מיזוג",), "מעליות": ("מעלית",),
+    "פיתוח": ("פיתוח",), "חפירה": ("חפירה",), "דיפון": ("דיפון",), "הריסה": ("הריסה",)}
+
+
+def _month_end(ym):
+    y, m = int(ym[:4]), int(ym[5:7])
+    return dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)
+
+
+def _next_month(ym):
+    y, m = int(ym[:4]), int(ym[5:7])
+    return f"{y + (m == 12)}-{m % 12 + 1:02d}"
+
+
+def chapter_schedule(site_id, hist):
+    """{chapter: [(start, finish) dates]}: each invoice chapter's activities in the schedule, by its trade's words
+    (and its building, when it names one). Chapters with no such activity are left out."""
+    acts = []
+    for a in db().execute("SELECT building, name, planned_start, planned_end FROM schedule_acts WHERE site_id=?",
+                          (site_id,)):
+        try:
+            st = dt.date.fromisoformat((a["planned_start"] or "")[:10])
+            fn = dt.date.fromisoformat((a["planned_end"] or a["planned_start"] or "")[:10])
+        except ValueError:
+            continue
+        acts.append((a["building"], a["name"] or "", st, max(st, fn)))
+    out = {}
+    for ch in {it["chapter"] for it in hist["items"].values()}:
+        text = " ".join({ch, next((it.get("label", ch) for it in hist["items"].values() if it["chapter"] == ch), ch)})
+        words = [w for k, ws in _SCHEDULE_TRADES.items() if k in text for w in ws]
+        b = _building(text)
+        hit = [(st, fn) for bb, name, st, fn in acts if words and any(w in name for w in words) and (not b or bb == b)]
+        if hit:
+            out[ch] = hit
+    return out
+
+
+def plan_vs_paid(site_id, hist=None):
+    """The contract schedule against the invoices, for the chapters tied to the schedule: per month, the amount that
+    should have been done by the schedule (each activity weighted by its length) and the amount paid by the invoice
+    of that month; and per chapter, the percent planned and paid by the latest invoice. None without both."""
+    hist = hist or approved_history(site_id)
+    if not hist:
+        return None
+    sched = chapter_schedule(site_id, hist)
+    if not sched:
+        return None
+    by_ch, label = {}, {}
+    for code, it in hist["items"].items():
+        by_ch.setdefault(it["chapter"], []).append(code)
+        label[it["chapter"]] = it.get("label", it["chapter"])
+    inv = hist["invoices"]
+    last_month = inv[-1][1]
+    first = min(min(st for st, _ in v) for v in sched.values()).strftime("%Y-%m")
+    end = max(max(fn for _, fn in v) for v in sched.values()).strftime("%Y-%m")
+    months, ym = [], min(first, inv[0][1])
+    while ym <= max(end, last_month):
+        months.append(ym)
+        ym = _next_month(ym)
+    inv_of = {}
+    for no, m in inv:
+        inv_of[m] = no  # the last invoice of a month counts
+
+    def planned(ch, day):
+        tot = sum((fn - st).days + 1 for st, fn in sched[ch])
+        done = sum(((fn - st).days + 1) if day >= fn else max(0, (day - st).days + 1) for st, fn in sched[ch])
+        return 100 * done / tot if tot else 0
+
+    def paid(ch, no):
+        codes = by_ch[ch]
+        amt = sum(hist["items"][c]["amount"] for c in codes)
+        return sum(hist["items"][c]["amount"] * hist["items"][c]["pct"].get(no, 0) for c in codes) / amt if amt else 0
+
+    amount = {ch: sum(hist["items"][c]["amount"] for c in by_ch[ch]) for ch in sched}
+    plan, pay, last_no = [], [], None
+    for ym in months:
+        day = _month_end(ym)
+        plan.append(sum(amount[ch] * planned(ch, day) / 100 for ch in sched))
+        last_no = inv_of.get(ym, last_no)
+        pay.append(sum(amount[ch] * paid(ch, last_no) / 100 for ch in sched) if ym <= last_month and last_no else None)
+    today = _month_end(last_month)
+    rows = []
+    for ch in sorted(sched, key=lambda c: min(st for st, _ in sched[c])):
+        rows.append({"chapter": ch, "label": label[ch], "amount": amount[ch], "acts": len(sched[ch]),
+                     "plan": round(planned(ch, today)), "paid": round(paid(ch, inv[-1][0])),
+                     "start": min(st for st, _ in sched[ch])})
+    unlinked = sorted(label[ch] or "ללא פרק" for ch in by_ch if ch not in sched)
+    i_now = months.index(last_month)
+    return {"months": months, "plan": plan, "paid": pay, "rows": rows, "unlinked": unlinked, "now": i_now,
+            "month": last_month, "plan_now": plan[i_now], "paid_now": pay[i_now]}
+
+
+PROCESS_SHOWN = 6  # next processes on the page and in the reminder
+PROCESS_TASKS = 3  # tasks named per process
+
+
+def next_processes(site_id, pvp=None, fc=None):
+    """What comes next by the payments and the work order, each with the protocols' tasks of its topic that are still
+    open (to do, for information, to follow): the next floor (or item) after one being paid, then the chapters of
+    the schedule not yet paid, earliest in the contract order first."""
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    if fc is None:
+        topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+        fc = topic_forecast(site_id, tasks, topic_of)
+    else:
+        topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+    hist = approved_history(site_id)
+    if not hist:
+        return []
+    pvp = pvp if pvp is not None else plan_vs_paid(site_id, hist)
+    state, topic_codes = fc["state"], fc["topic_codes"]
+    label = {it["chapter"]: it.get("label", it["chapter"]) for it in hist["items"].values()}
+    out = []
+    for code, r in sorted(state.items(), key=lambda x: x[0]):
+        if r["state"] == "next":
+            out.append({"title": f"{label.get(r['chapter'], r['chapter'])}, {r['desc']}",
+                        "why": f"הבא בסדר העבודות אחרי {r.get('after', '')}, שמשולם עכשיו", "codes": {code}})
+    if pvp:
+        rows = pvp["rows"]
+        for i, row in enumerate(rows):
+            if i and row["paid"] < PAY_MIN_STEP and rows[i - 1]["paid"] >= PAY_MIN_STEP:
+                before = rows[i - 1]["label"]
+                codes = {c for c, it in hist["items"].items() if it["chapter"] == row["chapter"]}
+                late = row["plan"] >= PAY_MIN_STEP
+                out.append({"title": row["label"],
+                            "why": (f"לפי הלוח היה אמור להתחיל ({row['plan']}% מתוכנן), ועוד לא שולם" if late
+                                    else f"הבא בסדר הלוח אחרי {before}"), "codes": codes})
+    open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES]
+    for p in out:
+        topics = sorted(t for t, cs in topic_codes.items() if set(cs) & p["codes"])
+        ts = sorted((t for t in open_t if topic_of.get(t["id"]) in topics), key=lambda t: t["id"])
+        p.update(topics=topics, tasks=ts[:PROCESS_TASKS], n_tasks=len(ts))
+    return out[:PROCESS_SHOWN]
+
+
+def send_process_reminder(site_id, today=None):
+    """Once a month, from the 10th, when the previous month's invoice is in: a message to the site's supervisors with
+    the next processes and how many open tasks each one's topic has, to check them before the work gets there."""
+    today = today or dt.date.today()
+    if today.day < INVOICE_DUE_DAY or invoice_due(site_id, today):
+        return False
+    key = f"process_reminder:{site_id}:{today.strftime('%Y-%m')}"
+    if db().execute("SELECT 1 FROM app_settings WHERE key=?", (key,)).fetchone():
+        return False
+    procs = next_processes(site_id)
+    if not procs:
+        return False
+    s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
+    lines = [f"- {p['title']}: {p['why']}" + (f" · {p['n_tasks'] if p['n_tasks'] > 1 else 'משימה'} {'משימות פתוחות' if p['n_tasks'] > 1 else 'פתוחה אחת'} בנושא {', '.join(p['topics'])}"
+                                              if p["n_tasks"] else "") for p in procs]
+    text = (f"התהליכים הבאים באתר {s['name'] if s else ''}, לפי החשבון האחרון וסדר לוח הזמנים. כדאי לעבור על המשימות "
+            f"שלהם לפני שהעבודה מגיעה אליהם:\n" + "\n".join(lines) + "\n(לוח בקרה מפקח > לוח זמנים מול תשלומים)")
+    for contact, mode in recipients_for_event(site_id):
+        if contact["site_role"] in SUPERVISOR_ROLES:
+            enqueue(site_id, contact, text, mode)
+    db().execute("INSERT INTO app_settings(key, value) VALUES (?,?)", (key, today.isoformat()))
+    db().commit()
+    return True
+
+
+def _curve_svg(pvp, w=1000, h=280, pad=36):
+    """Points of the two lines, right to left in time (Hebrew reads right to left)."""
+    n = len(pvp["months"])
+    top = max(max(pvp["plan"]), max(v for v in pvp["paid"] if v is not None)) or 1
+    x = lambda i: w - pad - (w - 2 * pad) * i / max(1, n - 1)
+    y = lambda v: h - pad - (h - 2 * pad) * v / top
+    pts = lambda vals: " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(vals) if v is not None)
+    years = [(x(i), m[:4]) for i, m in enumerate(pvp["months"]) if m.endswith("-01")]
+    return {"w": w, "h": h, "pad": pad, "plan": pts(pvp["plan"]), "paid": pts(pvp["paid"]), "years": years,
+            "now_x": x(pvp["now"]), "top": top, "top_y": y(top)}
+
+
+@app.route("/sites/<int:site_id>/plan-vs-paid")
+def plan_vs_paid_page(site_id):
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    pvp = plan_vs_paid(site_id)
+    procs = next_processes(site_id, pvp) if pvp else []
+    curve = _curve_svg(pvp) if pvp else None
+    return page("לוח זמנים מול תשלומים", """
+<style>
+.pvp{max-width:1240px}
+.pvp .kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 12px}
+.pvp .kp div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 12px}.pvp .kp b{font-size:26px;display:block;line-height:1.2}.pvp .kp small{color:var(--gray)}
+.pvp .two{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+@media (min-width:1000px){.pvp .two{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}}
+.pvp .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.pvp svg{width:100%;height:auto;display:block}
+.pvp .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--gray);margin:6px 0}.pvp .legend span::before{content:"";display:inline-block;width:16px;height:4px;margin-inline-end:6px;vertical-align:middle;background:#9AA8BA}.pvp .legend .p::before{background:#1D4E89}.pvp .legend .t::before{background:#C62828;width:2px;height:12px}
+.pvp .nx{border-top:1px solid #EEF0F3;padding:10px 0}.pvp .nx:first-of-type{border-top:0}.pvp .nx b{display:block}
+.pvp .rem{background:#E8F0FA;border-radius:10px;padding:8px 10px;margin-top:6px;font-size:14px}
+.pvp .rem ul{margin:4px 0 0;padding-inline-start:18px}
+.pvp .row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) 120px;gap:4px 14px;align-items:center;padding:8px 0;border-top:1px solid #EEF0F3}
+.pvp .bars{display:flex;flex-direction:column;gap:3px}.pvp .bar{height:9px;background:#E8ECF1;border-radius:5px;overflow:hidden}.pvp .bar i{display:block;height:100%}
+.pvp .bar.pl i{background:#9AA8BA}.pvp .bar.pd i{background:#1D4E89}
+.pvp .c2{display:inline-block;padding:1px 9px;border-radius:999px;font-size:13px;white-space:nowrap;background:#F1F2F4;color:#4A5568}.pvp .c2.ok{background:#E7F4EC;color:#1E7A46}.pvp .c2.hot{background:#FEF0E6;color:#B54708}
+@media (max-width:700px){.pvp .row{grid-template-columns:minmax(0,1fr) 110px}.pvp .bars{grid-column:1/-1}}
+</style>
+<div class="pvp">
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a></p>
+{% if not pvp %}<p class="note">צריך חשבון מאושר ולוח זמנים כדי להשוות. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
+{% else %}
+<div class="kp"><div><b>{{ '{:,.0f}'.format(pvp.plan_now) }}</b><small>מתוכנן לפי הלוח עד {{ pvp.month[5:] }}/{{ pvp.month[:4] }} ₪</small></div>
+<div><b>{{ '{:,.0f}'.format(pvp.paid_now) }}</b><small>שולם בפועל ₪</small></div>
+<div><b style="color:{{ '#1E7A46' if pvp.paid_now >= pvp.plan_now else '#B54708' }}">{{ '+' if pvp.paid_now >= pvp.plan_now else '−' }}{{ '{:,.0f}'.format((pvp.paid_now - pvp.plan_now)|abs) }}</b><small>{{ 'התשלום מקדים את הלוח' if pvp.paid_now >= pvp.plan_now else 'התשלום מאחר אחרי הלוח' }} ₪</small></div></div>
+<div class="two"><div class="box">
+<h2 id="curve-h" style="margin:0 0 6px;font-size:18px">מתוכנן מול שולם, חודש אחרי חודש</h2>
+<svg viewBox="0 0 {{ curve.w }} {{ curve.h }}" role="img" aria-label="עקומת מתוכנן מול שולם">
+<line x1="{{ curve.pad }}" x2="{{ curve.w - curve.pad }}" y1="{{ curve.h - curve.pad }}" y2="{{ curve.h - curve.pad }}" stroke="#E3E6EB"/>
+{% for x, yr in curve.years %}<text x="{{ x }}" y="{{ curve.h - 12 }}" font-size="14" fill="#5B6470" text-anchor="middle">{{ yr }}</text>{% endfor %}
+<line x1="{{ curve.now_x }}" x2="{{ curve.now_x }}" y1="{{ curve.pad - 10 }}" y2="{{ curve.h - curve.pad }}" stroke="#C62828" stroke-width="2"/>
+<polyline fill="none" stroke="#9AA8BA" stroke-width="3" points="{{ curve.plan }}"/>
+<polyline fill="none" stroke="#1D4E89" stroke-width="3" points="{{ curve.paid }}"/>
+<text x="{{ curve.w - curve.pad }}" y="{{ curve.top_y - 6 }}" font-size="14" fill="#5B6470" direction="rtl" text-anchor="start">{{ '{:,.0f}'.format(curve.top) }} ₪ מתוכנן בסוף הלוח</text></svg>
+<div class="legend"><span>מתוכנן לפי הלוח החוזי</span><span class="p">שולם בפועל</span><span class="t">החשבון האחרון</span></div>
+<p class="note" style="margin:4px 0 0">רק פרקים שמחוברים ללוח (לפי המקצוע ולפי הבניין). הלוח החוזי לא מתעדכן, ולכן הפער הוא מדד ולא אזעקה. הניבוי נשען על התשלום ועל סדר העבודות.{% if pvp.unlinked %} לא מחוברים ללוח: {{ pvp.unlinked|join(', ') }}.{% endif %}</p>
+</div>
+<div class="box"><h2 id="next-h" style="margin:0 0 6px;font-size:18px">התהליכים הבאים</h2>
+{% for p in procs %}<div class="nx"><b>{{ p.title }}</b><span class="note">{{ p.why }}</span>
+<div class="rem">{% if p.n_tasks %}{{ p.n_tasks ~ ' משימות פתוחות' if p.n_tasks > 1 else 'משימה פתוחה אחת' }} בנושא {{ p.topics|join(', ') }}:<ul>{% for t in p.tasks %}<li>{{ t['text'] }}{% if t['status'] in ('לידיעה', 'למעקב') %} <span class="c2">{{ t['status'] }}</span>{% endif %}</li>{% endfor %}</ul>{% elif p.topics %}אין משימות פתוחות בנושא {{ p.topics|join(', ') }}.{% else %}לא נמצא נושא בפרוטוקולים שמקושר לפרק הזה.{% endif %}</div></div>
+{% else %}<p class="note">אין תהליך שמתקרב לפי החשבון האחרון.</p>{% endfor %}
+<p class="note" style="margin:8px 0 0">ב-10 בכל חודש, אחרי שהחשבון של החודש הקודם הועלה, הרשימה הזאת נשלחת כתזכורת למפקח.</p></div></div>
+<h2 id="rows-h">לפי פרק <span class="note" style="font-weight:400">בסדר הלוח</span></h2>
+<div class="box">{% for r in pvp.rows %}<div class="row"><div><b>{{ r.label or 'ללא פרק' }}</b><small class="note" style="display:block">{{ r.acts }} פעילויות בלוח</small></div>
+<div class="bars"><span class="bar pl" title="מתוכנן"><i style="width:{{ r.plan }}%"></i></span><span class="bar pd" title="שולם"><i style="width:{{ r.paid }}%"></i></span><small class="note">מתוכנן {{ r.plan }}% · שולם {{ r.paid }}%</small></div>
+<div>{% if r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</div></div>{% endfor %}</div>
+{% endif %}
+</div>""", s=s, pvp=pvp, procs=procs, curve=curve)
 
 
 @app.route("/sites/<int:site_id>/supervisor-board")
@@ -13759,7 +13996,7 @@ def supervisor_board(site_id):
 {% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if chapters_wait %}<a href="{{ url_for('site_payments', site_id=s['id']) }}#approve-h" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש לאשר את החלוקה של החשבון לפרקים, כדי שישמש בניבוי<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if due %}<a href="{{ url_for('site_payments', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">להעלאה</span></a>
-{% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
+{% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
 <div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
 
 <h2 id="fc-h">נושאים שצפויים להיתקע בישיבה הבאה <span class="note">{% if fc.kind %}פרוטוקולי {{ fc.kind }}{% endif %}</span></h2>
@@ -13813,6 +14050,7 @@ if __name__ == "__main__":
             for site in db().execute("SELECT id FROM sites").fetchall():
                 send_task_reminders(site["id"])
                 send_invoice_reminder(site["id"])
+                send_process_reminder(site["id"])
             db().commit()
             print("queued:", db().execute("SELECT COUNT(*) FROM outbox WHERE status='queued'").fetchone()[0])
     elif len(sys.argv) == 2 and sys.argv[1] == "deliver-outbox":
