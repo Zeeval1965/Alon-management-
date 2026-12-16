@@ -13556,6 +13556,21 @@ def site_payments(site_id):
 <form method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
+{% if pending %}
+<h2 id="approve-h">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
+<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;margin:0 0 8px">{% if first_time %}זה החשבון הראשון של האתר. בדקו שהפרקים הראשיים והסכומים נקראו כמו בחשבון.{% else %}בחשבון האחרון יש {{ pending|length }} פרקים שלא היו קודם. בדקו שנקראו נכון.{% endif %} עד האישור החשבונות לא משמשים בניבוי. אם פרק נקרא לא נכון, אל תאשרו ושלחו את החשבון לבדיקה.</p>
+{% endif %}
+{% if chapters %}
+{% if not pending %}<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
+<h2 id="chapters-h">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }}</span></h2>{% endif %}
+<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff">
+<thead><tr><th style="text-align:start">פרק</th><th>סעיפים</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th></tr></thead><tbody>
+{% for c in chapters %}<tr style="border-top:1px solid #EEF0F3{% if c.pending and not first_time %};background:#FEF0E6{% endif %}"><td style="padding:6px 4px"><b>{{ c.name or 'ללא פרק' }}</b>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2 hot">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>{% endfor %}
+<tr style="border-top:2px solid #16202B;font-weight:700"><td style="padding:6px 4px">סה"כ</td><td style="text-align:center">{{ tot.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.cum) }}</td><td style="text-align:center">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</td></tr>
+</tbody></table></div>
+{% if pending %}<form method="post" style="margin:10px 0"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
+{% else %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
+{% endif %}
 {% if due %}<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;font-weight:600">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}. החשבון תמיד מתייחס לחודש הקלנדרי הקודם, ומועלה אחרי ה-{{ due_day }} בחודש.</p>{% endif %}
 <p class="note">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p>
 <div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות · האחרון {{ invoices[0]['invoice_no'] }} ({{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }})</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
@@ -13572,21 +13587,6 @@ def site_payments(site_id):
 <thead><tr><th style="text-align:start;padding:4px 6px">פרק</th>{% for h in check.heads %}<th style="padding:4px 6px">{{ h }}</th>{% endfor %}</tr></thead><tbody>
 {% for g in check.grid %}<tr style="border-top:1px solid #EEF0F3"><td style="padding:4px 6px">{{ g.name or 'ללא פרק' }}</td>{% for c in g.cells %}<td style="padding:4px 6px;text-align:center">{{ c if c is not none else '' }}</td>{% endfor %}</tr>{% endfor %}
 </tbody></table></div></details>
-{% endif %}
-{% if pending %}
-<h2 id="approve-h">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
-<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;margin:0 0 8px">{% if first_time %}זה החשבון הראשון של האתר. בדקו שהפרקים הראשיים והסכומים נקראו כמו בחשבון.{% else %}בחשבון האחרון יש {{ pending|length }} פרקים שלא היו קודם. בדקו שנקראו נכון.{% endif %} עד האישור החשבונות לא משמשים בניבוי. אם פרק נקרא לא נכון, אל תאשרו ושלחו את החשבון לבדיקה.</p>
-{% endif %}
-{% if chapters %}
-{% if not pending %}<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
-<h2 id="chapters-h">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }}</span></h2>{% endif %}
-<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff">
-<thead><tr><th style="text-align:start">פרק</th><th>סעיפים</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th></tr></thead><tbody>
-{% for c in chapters %}<tr style="border-top:1px solid #EEF0F3{% if c.pending and not first_time %};background:#FEF0E6{% endif %}"><td style="padding:6px 4px"><b>{{ c.name or 'ללא פרק' }}</b>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2 hot">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>{% endfor %}
-<tr style="border-top:2px solid #16202B;font-weight:700"><td style="padding:6px 4px">סה"כ</td><td style="text-align:center">{{ tot.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.cum) }}</td><td style="text-align:center">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</td></tr>
-</tbody></table></div>
-{% if pending %}<form method="post" style="margin:10px 0"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
-{% else %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
 {% endif %}
 </div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
                 pending=pending, first_time=first_time, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check)
