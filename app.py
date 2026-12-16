@@ -232,6 +232,7 @@ def same_task(existing, row):
 
 
 _DONE_TARGET = re.compile(r"(^|\s)בוצע$")
+_INFO_TARGET = re.compile(r"(^|\s)(לידיעה|החלטה)$")
 
 
 def to_queue(site_id, meeting_id, row, reason):
@@ -339,22 +340,29 @@ def publish_meeting(meeting_id):
     # Done by removal: only for full protocols, only tasks that were in this protocol's
     # listing and are missing from it. Tasks matched into the queue are not closed.
     closing_suspended = m["kind"] in ("ביצוע", "שבועית") and uncertain > 0
+    needs_review = 0
     if m["kind"] in ("ביצוע", "שבועית") and not closing_suspended:
         listed_ids = set(published) | still_listed
         # only tasks from the same kind of protocol: a weekly report does not close execution items
         gone = db().execute(
-            """SELECT t.id FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
+            """SELECT t.id, t.target_text FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
                WHERE t.site_id=? AND t.status!='בוצע' AND lm.kind=? AND t.last_meeting_id != ?""",
             (site_id, m["kind"], meeting_id)).fetchall()
         for t in gone:
-            if t["id"] not in listed_ids:
+            if t["id"] in listed_ids:
+                continue
+            # Closed by removal only when its last status was information or a decision.
+            # Any other status (action, follow-up, immediate...) stays open for the supervisor.
+            if _INFO_TARGET.search((t["target_text"] or "").strip()):
                 db().execute("UPDATE tasks SET status='בוצע' WHERE id=?", (t["id"],))
+            else:
+                needs_review += 1
     for task_id in published:
         suggest_assignees(task_id)
     db().execute("UPDATE meetings SET status='published' WHERE id=?", (meeting_id,))
     db().commit()
     return {"published": len(published), "queued": len(queued), "reopened": reopened,
-            "closing_suspended": closing_suspended}
+            "closing_suspended": closing_suspended, "needs_review": needs_review}
 
 
 # ---------- notifications (queued; provider adapter attaches later) ----------
@@ -1158,6 +1166,9 @@ def meeting_review(meeting_id):
                       "ולכן בפרסום הזה לא נסגרה אף משימה אוטומטית.")
             if res.get("reopened"):
                 flash(f"{res['reopened']} משימות שסומנו 'בוצע' חזרו בפרוטוקול עם יעד חדש ונפתחו מחדש.")
+            if res.get("needs_review"):
+                flash(f"{res['needs_review']} משימות נעלמו מהפרוטוקול אך סטטוסם אינו 'לידיעה' או 'החלטה' - "
+                      "הן נשארו פתוחות ודורשות בדיקה של המפקח.")
             return redirect(url_for("site_view", site_id=m["site_id"]))
         db().commit()
         flash("נשמר כטיוטה")

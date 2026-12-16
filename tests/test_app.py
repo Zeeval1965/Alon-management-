@@ -215,9 +215,21 @@ class ReviewFixTests(ProtocolHelpers):
 
     # finding 1
     def test_task_removed_from_protocol_is_closed(self):
-        self.publish_rows([self.row("10.11.26", "01.11.26")])
+        self.publish_rows([self.row("לידיעה", "01.11.26")])
+        _, res = self.publish_rows([self.row("שוטף", "08.11.26", text="משימה אחרת לגמרי על איטום הגג והמרפסות העליונות")])
+        self.assertEqual(self.status(), "בוצע")
+        self.assertEqual(res["needs_review"], 0)
+
+    def test_decision_removed_from_protocol_is_closed(self):
+        self.publish_rows([self.row("החלטה", "01.11.26")])
         self.publish_rows([self.row("שוטף", "08.11.26", text="משימה אחרת לגמרי על איטום הגג והמרפסות העליונות")])
         self.assertEqual(self.status(), "בוצע")
+
+    def test_action_task_removed_from_protocol_stays_open(self):
+        self.publish_rows([self.row("10.11.26", "01.11.26")])
+        _, res = self.publish_rows([self.row("שוטף", "08.11.26", text="משימה אחרת לגמרי על איטום הגג והמרפסות העליונות")])
+        self.assertEqual(self.status(), "פתוחה")
+        self.assertEqual(res["needs_review"], 1)
 
     def test_task_whose_row_went_to_queue_stays_open(self):
         self.publish_rows([self.row("10.11.26", "01.11.26")])
