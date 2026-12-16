@@ -154,3 +154,65 @@ class PaymentForecastTests(AppTestCase):
         h = self.login("sup@test").get("/sites/1/supervisor-board").get_data(as_text=True)
         self.assertNotIn('id="stage-h"', h)
         self.assertNotIn("נעלמו לפני תשלום", h)
+
+
+XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project"><Title>x</Title><Tasks>
+<Task><Name>התבור 44</Name><OutlineLevel>0</OutlineLevel><Start>2025-11-03T08:00:00</Start></Task>
+<Task><Name>קירות ותקרה קומה 1</Name><OutlineLevel>2</OutlineLevel><Start>2027-05-27T08:00:00</Start><Finish>2027-07-08T17:00:00</Finish></Task>
+<Task><Name>קירות ותקרה קומה 2</Name><OutlineLevel>2</OutlineLevel><Start>2027-07-09T08:00:00</Start><Finish>2027-08-20T17:00:00</Finish></Task>
+</Tasks></Project>""".encode()
+
+
+class PaymentsPageTests(AppTestCase):
+    def _post(self, files, who="sup@test"):
+        import io
+        return self.login(who).post("/sites/1/payments", data={"files": [(io.BytesIO(b), n) for n, b in files]},
+                                    content_type="multipart/form-data", follow_redirects=True)
+
+    def test_managers_only(self):
+        self.assertEqual(self.login("cons@test").get("/sites/1/payments").status_code, 403)
+        self.assertEqual(self.login("sup@test").get("/sites/1/payments").status_code, 200)
+
+    def test_schedule_xml_and_invoice_taken_in(self):
+        inv = {"no": 3, "month": "2026-11", "items": [
+            {"code": "02.01.01.006", "chapter": "עבודות בטון התבור 44", "description": "קומה 1", "pct": 80, "amount": 10},
+            {"code": "09.01.01.001", "chapter": "צבע", "description": "צבע מרתפים", "pct": 0, "amount": 10}]}
+        with mock.patch.object(R, "read_invoice", return_value=inv):
+            h = self._post([("44.xml", XML), ("חן 3.pdf", b"%PDF"), ("x.mpp", b"zz")]).get_data(as_text=True)
+        self.assertIn("לוח זמנים בניין 44 (2 פעילויות)", h)
+        self.assertIn("חשבון 3 · 11/2026 (2 סעיפים)", h)
+        self.assertIn("בתור XML", h)  # the .mpp file is refused with how to save it
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT COUNT(*) FROM invoice_items WHERE site_id=1").fetchone()[0], 2)
+            self.assertEqual(A.db().execute("SELECT COUNT(*) FROM schedule_acts WHERE site_id=1 AND building='44'"
+                                            ).fetchone()[0], 2)
+        with mock.patch.object(R, "read_invoice", return_value=dict(inv, items=inv["items"][:1])):
+            self._post([("חן 3.pdf", b"%PDF")])  # the same invoice again replaces it
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT COUNT(*) FROM invoice_items WHERE site_id=1").fetchone()[0], 1)
+
+    def test_chapter_link_kept_and_used(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-10')")
+            d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct) "
+                      "VALUES (1,1,'09.01.01.001','צבע','צבע מרתפים',20)")
+            t = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) "
+                          "VALUES (1,'c1','גמר','לבחור גוון','פתוחה')").lastrowid
+            d.commit()
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("1 מחכים לבחירה שלך", h)
+        self.login("sup@test").post("/sites/1/payments", data={"action": "links", "ch:צבע": "גמר"})
+        with A.app.app_context():
+            tasks = A.db().execute("SELECT * FROM tasks WHERE site_id=1").fetchall()
+            topic_of = A.site_topics(1, tasks)
+            tc = A.topic_items(topic_of, tasks, A.payment_history(1), A.chapter_links(1))
+        self.assertEqual(tc[topic_of[t]], ["09.01.01.001"])
+        self.assertIn("כל הפרקים הותאמו", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+
+    def test_schedule_reader_building_from_file_name(self):
+        xml = XML.replace("התבור 44".encode(), "פרויקט".encode())
+        self.assertEqual(R.read_schedule_xml(xml, "התבור 46 - לוח.xml")["building"], "46")
+        with self.assertRaises(ValueError):
+            R.read_schedule_xml(b"<x", "a.xml")

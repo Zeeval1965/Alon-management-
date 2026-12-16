@@ -67,3 +67,32 @@ def read_invoice(data):
     if not items:
         raise ValueError("לא נמצאו סעיפים בחשבון")
     return {"no": no, "month": month, "items": items}
+
+
+def read_schedule_xml(data, file_name=""):
+    """Activities from an MS Project schedule saved as XML (File > Save as > XML):
+    {"building", "acts": [{"name", "start", "finish", "level"}]}. building is the number in the project's name
+    ('התבור 44' -> '44'), else in the file name. Raises ValueError when the file is not such a schedule."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        raise ValueError("קובץ XML לא תקין")
+    ns = {"p": root.tag[1:root.tag.index("}")]} if root.tag.startswith("{") else {"p": ""}
+    q = (lambda tag: f"p:{tag}") if ns["p"] else (lambda tag: tag)
+    tasks = root.findall(f"{q('Tasks')}/{q('Task')}", ns if ns["p"] else None)
+    if not tasks:
+        raise ValueError("לא נמצאו פעילויות בקובץ. יש לשמור מ-Project בתור XML")
+    text = lambda t, tag: (t.findtext(q(tag), default="", namespaces=ns if ns["p"] else None) or "").strip()
+    acts, title = [], text(root, "Title") or text(root, "Name")
+    for t in tasks:
+        level = int(text(t, "OutlineLevel") or 0)
+        name = text(t, "Name")
+        if level == 0:
+            title = name or title
+            continue
+        if name and text(t, "Start"):
+            acts.append({"name": name, "start": text(t, "Start")[:10], "finish": text(t, "Finish")[:10],
+                         "level": level})
+    m = re.search(r"(?<!\d)(\d{2,3})(?!\d)", title or "") or re.search(r"(?<!\d)(\d{2,3})(?!\d)", file_name or "")
+    return {"building": m.group(1) if m else "", "acts": acts}

@@ -30,6 +30,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
 import scan_reader
+import invoice_reader
 
 DB_PATH = os.environ.get("APP_DB", os.path.join(os.path.dirname(__file__), "app.db"))
 SCHEMA = """
@@ -191,6 +192,9 @@ CREATE TABLE IF NOT EXISTS invoices (
 CREATE TABLE IF NOT EXISTS invoice_items (
   site_id INTEGER NOT NULL, invoice_no INTEGER NOT NULL, code TEXT NOT NULL, chapter TEXT, description TEXT,
   pct REAL, amount REAL, PRIMARY KEY(site_id, invoice_no, code)
+);
+CREATE TABLE IF NOT EXISTS chapter_links (
+  site_id INTEGER NOT NULL, chapter TEXT NOT NULL, topic TEXT NOT NULL, PRIMARY KEY(site_id, chapter)
 );
 CREATE TABLE IF NOT EXISTS schedule_acts (
   site_id INTEGER NOT NULL, building TEXT NOT NULL, name TEXT NOT NULL, planned_start TEXT, planned_end TEXT,
@@ -3121,7 +3125,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_payments": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3468,7 +3472,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board"}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments"}
 
 
 def _site_of_args(view_args):
@@ -12998,7 +13002,7 @@ def topic_forecast(site_id, tasks, topic_of):
     plain_hits, plain_picks = 0, 0
     hist = payment_history(site_id)
     orders = chapter_orders(site_id, hist) if hist else {}
-    topic_codes = topic_items(topic_of, tasks, hist) if hist else {}
+    topic_codes = topic_items(topic_of, tasks, hist, chapter_links(site_id)) if hist else {}
     cache = {}
     state_at = lambda day: cache.setdefault(day, pay_state(hist, orders, day))
     top = lambda sc: [t for t, _ in sorted(sc.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]]
@@ -13171,7 +13175,10 @@ def _chapter_words(chapter):
     return {w for w in out if len(w) >= 3}
 
 
-def topic_items(topic_of, tasks, hist):
+CHAPTER_NO_TOPIC = "-"  # a chapter the supervisor marked as tied to no topic
+
+
+def topic_items(topic_of, tasks, hist, links=None):
     """{topic: [codes]}: the invoice items a topic of the protocols speaks of. A topic is tied to a chapter when a word
     of the chapter (or its usual name in the field: בטון = שלד) is in the topic's name, and only to the chapter of the
     building that the topic or most of its tasks name, when the chapters are per building."""
@@ -13195,7 +13202,21 @@ def topic_items(topic_of, tasks, hist):
         if b and per_b:
             hits = [ch for ch in hits if not _building(ch) or _building(ch) == b] or hits
         out[topic] = [c for ch in hits for c in chapters[ch]]
+    for ch, topic in (links or {}).items():
+        if ch not in chapters:
+            continue
+        for t in list(out):
+            out[t] = [c for c in out[t] if c not in chapters[ch]]
+            if not out[t]:
+                del out[t]
+        if topic != CHAPTER_NO_TOPIC:
+            out.setdefault(topic, []).extend(chapters[ch])
     return out
+
+
+def chapter_links(site_id):
+    return {r["chapter"]: r["topic"] for r in db().execute(
+        "SELECT chapter, topic FROM chapter_links WHERE site_id=?", (site_id,))}
 
 
 def topic_pay_signal(codes, state):
@@ -13256,6 +13277,131 @@ def pay_watch(tasks, topic_of, open_ids, gone_ids, topic_codes, state):
             paid_open.append(row)
     key = lambda r: (r["item"], r["t"]["public_no"] or "", r["t"]["id"])
     return {"gone": sorted(gone, key=key), "paid_open": sorted(paid_open, key=key)}
+
+
+@app.route("/sites/<int:site_id>/payments", methods=["GET", "POST"])
+def site_payments(site_id):
+    """חשבונות ולוח זמנים: the supervisor drops the monthly invoice (PDF) or the schedule (XML from Project); each file
+    is recognised and taken in. Invoice chapters are tied to protocol topics by name; only those left untied wait
+    for a choice, and a choice is kept for the next invoices."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    if request.method == "POST":
+        if request.form.get("action") == "links":
+            for key, topic in request.form.items():
+                if not key.startswith("ch:"):
+                    continue
+                ch = key[3:]
+                if topic:
+                    db().execute("INSERT OR REPLACE INTO chapter_links(site_id, chapter, topic) VALUES (?,?,?)",
+                                 (site_id, ch, topic))
+                else:
+                    db().execute("DELETE FROM chapter_links WHERE site_id=? AND chapter=?", (site_id, ch))
+            audit(site_id, "התאמת פרקי חשבון לנושאים")
+            db().commit()
+            flash("ההתאמה נשמרה")
+            return redirect(url_for("site_payments", site_id=site_id))
+        done, failed = [], []
+        for f in request.files.getlist("files"):
+            if not f or not f.filename:
+                continue
+            data, name = f.read(), f.filename
+            try:
+                if name.lower().endswith(".xml"):
+                    sch = invoice_reader.read_schedule_xml(data, name)
+                    if not sch["building"]:
+                        raise ValueError("לא נמצא מספר בניין בשם הפרויקט או בשם הקובץ")
+                    db().execute("DELETE FROM schedule_acts WHERE site_id=? AND building=?", (site_id, sch["building"]))
+                    for a in sch["acts"]:
+                        db().execute("INSERT OR IGNORE INTO schedule_acts(site_id, building, name, planned_start, "
+                                     "planned_end) VALUES (?,?,?,?,?)",
+                                     (site_id, sch["building"], a["name"], a["start"], a["finish"]))
+                    done.append(f"לוח זמנים בניין {sch['building']} ({len(sch['acts'])} פעילויות)")
+                elif name.lower().endswith(".mpp"):
+                    raise ValueError("קובץ Project צריך להישמר קודם בתור XML (שמירה בשם > XML)")
+                else:
+                    inv = invoice_reader.read_invoice(data)
+                    db().execute("DELETE FROM invoice_items WHERE site_id=? AND invoice_no=?", (site_id, inv["no"]))
+                    db().execute("INSERT OR REPLACE INTO invoices(site_id, invoice_no, month, file_name, created_at) "
+                                 "VALUES (?,?,?,?,?)", (site_id, inv["no"], inv["month"], name,
+                                                        dt.datetime.now().isoformat(timespec="minutes")))
+                    for i in inv["items"]:
+                        db().execute("INSERT OR REPLACE INTO invoice_items(site_id, invoice_no, code, chapter, "
+                                     "description, pct, amount) VALUES (?,?,?,?,?,?,?)",
+                                     (site_id, inv["no"], i["code"], i["chapter"], i["description"], i["pct"],
+                                      i["amount"]))
+                    done.append(f"חשבון {inv['no']} · {inv['month'][5:]}/{inv['month'][:4]} ({len(inv['items'])} סעיפים)")
+            except Exception as e:  # one bad file does not stop the others
+                failed.append(f"{name}: {e if isinstance(e, ValueError) else 'הקובץ לא נקרא'}")
+        if done:
+            audit(site_id, "קליטת חשבונות ולוח זמנים", "; ".join(done))
+        db().commit()
+        for x in done:
+            flash("✓ " + x)
+        for x in failed:
+            flash("✗ " + x)
+        return redirect(url_for("site_payments", site_id=site_id))
+    hist = payment_history(site_id)
+    invoices = db().execute("SELECT invoice_no, month FROM invoices WHERE site_id=? ORDER BY month DESC, invoice_no DESC",
+                            (site_id,)).fetchall()
+    buildings = db().execute("SELECT building, COUNT(*) AS n FROM schedule_acts WHERE site_id=? GROUP BY building "
+                             "ORDER BY building", (site_id,)).fetchall()
+    chapters, counts, topics = [], Counter(), []
+    if hist:
+        tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+        topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+        links = chapter_links(site_id)
+        auto = topic_items(topic_of, tasks, hist)
+        state = pay_state(hist, chapter_orders(site_id, hist))
+        counts = Counter(v["state"] for v in state.values())
+        topics = sorted({t for t in topic_of.values() if t})
+        by_ch = {}
+        for code, it in hist["items"].items():
+            by_ch.setdefault(it["chapter"], []).append(code)
+        for ch, codes in sorted(by_ch.items(), key=lambda x: min(x[1])):
+            matched = sorted(t for t, cs in auto.items() if set(cs) & set(codes))
+            paid = [state[c]["pct"] for c in codes if c in state]
+            chapters.append({"name": ch, "auto": matched, "link": links.get(ch, ""), "n": len(codes),
+                             "pct": round(sum(paid) / len(paid)) if paid else 0,
+                             "moving": sum(1 for c in codes if state.get(c, {}).get("state") in ("now", "next"))})
+        chapters.sort(key=lambda c: (bool(c["auto"] or c["link"]), -c["moving"], c["name"]))
+    waiting = sum(1 for c in chapters if not c["auto"] and not c["link"])
+    return page("חשבונות ולוח זמנים", """
+<style>
+.pay{max-width:760px}
+.pay .drop{display:block;border:2px dashed #1240e0;border-radius:12px;padding:16px;text-align:center;background:#F5F7FF;margin:0 0 8px}
+.pay .drop input{font-size:16px;max-width:100%}
+.pay .chips2{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.pay .c2{display:inline-block;padding:2px 9px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:13px;white-space:nowrap}
+.pay .c2.ok{background:#E7F4EC;color:#1E7A46}.pay .c2.hot{background:#FEF0E6;color:#B54708}
+.pay .panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:4px 14px;margin-bottom:10px}
+.pay .crow{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 0;border-top:1px solid #EEF0F3}.pay .crow:first-child{border-top:0}
+.pay .crow select{font-size:16px;max-width:100%}
+.pay .sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:6px 0 12px}
+.pay .sum div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 12px}.pay .sum b{font-size:24px;display:block}
+@media (min-width:700px){.pay .sum{grid-template-columns:repeat(4,minmax(0,1fr))}}
+</style>
+<div class="pay">
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a></p>
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
+<button>קליטה</button></form>
+<p class="note">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p>
+<div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות · האחרון {{ invoices[0]['invoice_no'] }} ({{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }})</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
+{% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2">אין לוח זמנים</span>{% endfor %}</div>
+{% if chapters %}
+<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
+<h2>פרקי החשבון מול נושאי הפרוטוקולים</h2>
+<p class="note" style="margin-top:0">{% if waiting %}{{ chapters|length - waiting }} פרקים הותאמו לפי השם · {{ waiting }} מחכים לבחירה שלך{% else %}כל הפרקים הותאמו{% endif %}. הבחירה נשמרת לחשבונות הבאים.</p>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="links">
+<div class="panel">{% for c in chapters %}<div class="crow"><div><b>{{ c.name or 'ללא פרק' }}</b> <span class="note">{{ c.n }} סעיפים · שולם {{ c.pct }}%{% if c.moving %} · {{ c.moving }} בתנועה{% endif %}</span>
+<div class="chips2">{% for t in c.auto %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if not c.auto and not c.link %}<span class="c2 hot">לא הותאם</span>{% endif %}</div></div>
+<select name="ch:{{ c.name }}" aria-label="נושא לפרק {{ c.name }}"><option value="">{{ 'לפי השם' if c.auto else 'בחר נושא…' }}</option><option value="{{ no_topic }}"{% if c.link == no_topic %} selected{% endif %}>לא קשור לנושא</option>{% for t in topics %}<option{% if c.link == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></div>{% endfor %}</div>
+<button>שמור ועדכן את הניבוי</button></form>
+{% endif %}
+</div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, topics=topics,
+                waiting=waiting, no_topic=CHAPTER_NO_TOPIC)
 
 
 @app.route("/sites/<int:site_id>/supervisor-board")
@@ -13340,6 +13486,7 @@ def supervisor_board(site_id):
 <div class="sb">
 <p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('site_view', site_id=s['id']) }}">ללוח הבקרה של האתר</a></p>
 {% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
+<p class="note" style="margin:0 0 8px"><a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>
 <div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
 
 <h2 id="fc-h">נושאים שצפויים להיתקע בישיבה הבאה <span class="note">{% if fc.kind %}פרוטוקולי {{ fc.kind }}{% endif %}</span></h2>
