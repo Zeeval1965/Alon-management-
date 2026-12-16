@@ -10,9 +10,12 @@ import pdfplumber
 
 from protocol_parser import _fix_line
 
-CODE = re.compile(r"(\d{2}\.\d{2}\.\d{2}\.\d{3})\s*$")
+CODE = re.compile(r"(?:(?:^|(?<=\s))([֐-׿])\s+)?(\d{2}(?:\.\d{1,3}){2,4})\s*$")  # 02.01.01.006, 01.02.1.010; extra works have a lone letter before it: 'ק 01.18.1.010'
 NUM = re.compile(r"-?\d[\d,]*\.\d\d")
 HEB = re.compile(r"[֐-׿]")
+LEADING_NUM = re.compile(r"^\s*[-+=]?\s*-?\d[\d,]*\.\d\d")
+ANY_CODE = re.compile(r"\d{2}(?:\.\d{1,3}){2,4}")
+EXTRAS = ("חריג במחיר חוזה", "חריגים במחיר קבוע")
 HEAD = re.compile(r"מספר\s*(\d+)\s*לתאריך\s*(\d{1,2})/(\d{4})")
 
 
@@ -52,21 +55,28 @@ def read_invoice(data):
         label = _label(l)
         n = _nums(l)
         # summary page: 'previous cumulative, current cumulative, this invoice' then the label
-        if len(n) >= 3 and label in ("סעיפי חוזה", 'סכום לתשלום ללא מע"מ'):
-            key = "contract" if label == "סעיפי חוזה" else "pay"
+        if len(n) >= 3 and label in ("סעיפי חוזה", 'סכום לתשלום ללא מע"מ') + EXTRAS:
+            key = {"סעיפי חוזה": "contract", 'סכום לתשלום ללא מע"מ': "pay"}.get(label, label)
             totals.setdefault(key, {"prev": n[0], "cum": n[1], "month": n[2]})
-    items, pending = [], []
+    items, pending, seen = [], [], set()
     for l in lines:
         m = CODE.search(l)
         if m:
             n = _nums(l[:m.start()])
-            if len(n) < 5:
-                continue
+            if len(n) < 5 or not LEADING_NUM.match(l):
+                continue  # a reference inside a description ('כנגד סעיף קטן 01.18.1.130')
+            # extra works carry a letter after the code (ק, ח); the same code can repeat in one invoice
+            code = m.group(2) + (m.group(1) or "")
+            base, k = code, 2
+            while code in seen:
+                code, k = f"{base}#{k}", k + 1
+            seen.add(code)
             # columns: this invoice, cumulative, % now, % before, contract total, % in contract (some rows lack % before)
             pct, prev, amount = (n[2], n[3], n[4]) if len(n) >= 6 else (n[2], None, n[3])
-            pending.append({"code": m.group(1), "description": _label(l[:m.start()]), "pct": pct, "prev": prev,
+            pending.append({"code": code, "description": _label(l[:m.start()]), "pct": pct, "prev": prev,
                             "amount": amount, "cum": n[1]})
-        elif pending and HEB.search(l) and len(_nums(l)) >= 2:
+        elif pending and HEB.search(l) and len(_nums(l)) >= 2 and LEADING_NUM.match(l) \
+                and not ANY_CODE.search(l):
             for p in pending:
                 p["chapter"] = _label(l)
             items += pending

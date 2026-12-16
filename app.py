@@ -619,6 +619,7 @@ def init_db():
                  "ALTER TABLE invoices ADD COLUMN contract_cum REAL",
                  "ALTER TABLE invoices ADD COLUMN contract_month REAL",
                  "ALTER TABLE invoices ADD COLUMN pay_month REAL",
+                 "ALTER TABLE invoices ADD COLUMN extras_cum REAL",
                  "ALTER TABLE tasks ADD COLUMN work_kind TEXT",
                  "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
                  "ALTER TABLE meetings ADD COLUMN original_path TEXT",
@@ -13363,9 +13364,11 @@ def invoice_check(site_id):
                 issues.append(f"{len(down)} סעיפים ירדו באחוז")
         match = None
         if cum is not None and r["contract_cum"] is not None:
-            match = abs(cum - r["contract_cum"]) < 1
+            # the items include the extra works, which the summary lists apart from the contract items
+            want = r["contract_cum"] + (r["extras_cum"] or 0)
+            match = abs(cum - want) < 1
             if not match:
-                issues.append(f"סכום הסעיפים שונה מסיכום החשבון ב-{cum - r['contract_cum']:,.0f} ₪")
+                issues.append(f"סכום הסעיפים שונה מסיכום החשבון ב-{cum - want:,.0f} ₪")
         rows.append({"no": r["invoice_no"], "month": f"{r['month'][5:]}/{r['month'][:4]}", "n": n,
                      "month_amount": r["contract_month"], "cum": r["contract_cum"] if r["contract_cum"] is not None else cum,
                      "pay": r["pay_month"], "match": match, "issues": issues})
@@ -13428,11 +13431,12 @@ def site_payments(site_id):
                     inv = invoice_reader.read_invoice(data)
                     db().execute("DELETE FROM invoice_items WHERE site_id=? AND invoice_no=?", (site_id, inv["no"]))
                     tot = inv.get("totals", {})
+                    extras = sum(tot[k]["cum"] for k in invoice_reader.EXTRAS if k in tot)
                     db().execute("INSERT OR REPLACE INTO invoices(site_id, invoice_no, month, file_name, created_at, "
-                                 "contract_cum, contract_month, pay_month) VALUES (?,?,?,?,?,?,?,?)",
+                                 "contract_cum, contract_month, pay_month, extras_cum) VALUES (?,?,?,?,?,?,?,?,?)",
                                  (site_id, inv["no"], inv["month"], name, dt.datetime.now().isoformat(timespec="minutes"),
                                   tot.get("contract", {}).get("cum"), tot.get("contract", {}).get("month"),
-                                  tot.get("pay", {}).get("month")))
+                                  tot.get("pay", {}).get("month"), extras))
                     for i in inv["items"]:
                         db().execute("INSERT OR REPLACE INTO invoice_items(site_id, invoice_no, code, chapter, "
                                      "description, pct, amount, cum) VALUES (?,?,?,?,?,?,?,?)",
