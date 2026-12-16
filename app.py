@@ -196,6 +196,9 @@ CREATE TABLE IF NOT EXISTS invoice_items (
 CREATE TABLE IF NOT EXISTS chapter_links (
   site_id INTEGER NOT NULL, chapter TEXT NOT NULL, topic TEXT NOT NULL, PRIMARY KEY(site_id, chapter)
 );
+CREATE TABLE IF NOT EXISTS invoice_chapters (
+  site_id INTEGER NOT NULL, chapter TEXT NOT NULL, approved_at TEXT, PRIMARY KEY(site_id, chapter)
+);
 CREATE TABLE IF NOT EXISTS schedule_acts (
   site_id INTEGER NOT NULL, building TEXT NOT NULL, name TEXT NOT NULL, planned_start TEXT, planned_end TEXT,
   PRIMARY KEY(site_id, building, name, planned_start)
@@ -13007,9 +13010,9 @@ def topic_forecast(site_id, tasks, topic_of):
     all_series = topic_series(site_id, topic_of)
     checks, hits, picks, base_hits, base_picks = [], 0, 0, 0, 0
     plain_hits, plain_picks = 0, 0
-    hist = payment_history(site_id)
+    hist = approved_history(site_id)
     orders = chapter_orders(site_id, hist) if hist else {}
-    topic_codes = topic_items(topic_of, tasks, hist, chapter_links(site_id)) if hist else {}
+    topic_codes = topic_items(topic_of, tasks, hist) if hist else {}
     cache = {}
     state_at = lambda day: cache.setdefault(day, pay_state(hist, orders, day))
     top = lambda sc: [t for t, _ in sorted(sc.items(), key=lambda x: (-x[1], x[0]))[:BOARD_TOP_TOPICS]]
@@ -13230,13 +13233,29 @@ def _chapter_words(chapter):
     return {w for w in out if len(w) >= 3}
 
 
-CHAPTER_NO_TOPIC = "-"  # a chapter the supervisor marked as tied to no topic
+def _topic_words(topic):
+    """The words of a topic's name, each also without a leading ה/ו/ב/ל/מ/ש/כ ('השלד' -> 'שלד'), split on any mark
+    ('שלד/בטון', 'שלד.', 'שלד-44')."""
+    out = set()
+    for w in re.findall(r"[0-9A-Za-z֐-׿]+", topic or ""):
+        out.add(w)
+        if len(w) >= 4 and w[0] in "הובלמשכ":
+            out.add(w[1:])
+            if len(w) >= 5 and w[1] in "הובלמשכ":
+                out.add(w[2:])
+    return out
 
 
-def topic_items(topic_of, tasks, hist, links=None):
-    """{topic: [codes]}: the invoice items a topic of the protocols speaks of. A topic is tied to a chapter when a word
-    of the chapter (or its usual name in the field: בטון = שלד) is in the topic's name, and only to the chapter of the
-    building that the topic or most of its tasks name, when the chapters are per building."""
+TOPIC_TEXT_MIN = 2  # tasks of a topic whose wording names a chapter, to tie the topic to it by the tasks' text
+TOPIC_TEXT_SHARE = 0.25
+
+
+def topic_items(topic_of, tasks, hist):
+    """{topic: [codes]}: the invoice items a topic of the protocols speaks of, found with no choice by hand. A topic is
+    tied to a chapter when a word of the chapter (or its usual name in the field: בטון = שלד) is in the topic's name;
+    when its name names no chapter, by its tasks' wording: at least TOPIC_TEXT_MIN tasks, and a TOPIC_TEXT_SHARE of
+    them, name the chapter. When the chapters are per building, only the chapter of the building that the topic or
+    most of its tasks name."""
     chapters = {}
     for code, it in hist["items"].items():
         chapters.setdefault(it["chapter"], []).append(code)
@@ -13247,8 +13266,12 @@ def topic_items(topic_of, tasks, hist, links=None):
             by_topic.setdefault(topic_of[t["id"]], []).append(t)
     out = {}
     for topic, ts in by_topic.items():
-        tw = set(re.split(r"[\s\-–,()\"'״׳:]+", topic or ""))
+        tw = _topic_words(topic)
         hits = [ch for ch, ws in words.items() if ws & tw]
+        if not hits:
+            tws = [_topic_words(t["text"]) for t in ts]
+            need = max(TOPIC_TEXT_MIN, TOPIC_TEXT_SHARE * len(ts))
+            hits = [ch for ch, ws in words.items() if ws and sum(1 for w in tws if ws & w) >= need]
         if not hits:
             continue
         b = _building(topic) or Counter(_building(t["text"]) for t in ts if _building(t["text"])).most_common(1)
@@ -13257,21 +13280,58 @@ def topic_items(topic_of, tasks, hist, links=None):
         if b and per_b:
             hits = [ch for ch in hits if not _building(ch) or _building(ch) == b] or hits
         out[topic] = [c for ch in hits for c in chapters[ch]]
-    for ch, topic in (links or {}).items():
-        if ch not in chapters:
-            continue
-        for t in list(out):
-            out[t] = [c for c in out[t] if c not in chapters[ch]]
-            if not out[t]:
-                del out[t]
-        if topic != CHAPTER_NO_TOPIC:
-            out.setdefault(topic, []).extend(chapters[ch])
     return out
 
 
-def chapter_links(site_id):
-    return {r["chapter"]: r["topic"] for r in db().execute(
-        "SELECT chapter, topic FROM chapter_links WHERE site_id=?", (site_id,))}
+def approved_chapters(site_id):
+    return {r[0] for r in db().execute("SELECT chapter FROM invoice_chapters WHERE site_id=?", (site_id,))}
+
+
+def pending_chapters(site_id):
+    """The main chapters read from the invoices that the supervisor has not yet confirmed (all of them, after the
+    site's first invoice; later, only a chapter that a new invoice brought)."""
+    names = {r[0] or "" for r in db().execute("SELECT DISTINCT chapter FROM invoice_items WHERE site_id=?", (site_id,))}
+    return names - approved_chapters(site_id)
+
+
+def approved_history(site_id):
+    """payment_history with only the confirmed chapters: the forecast uses an invoice's chapters only after the
+    supervisor confirmed that they were read right."""
+    hist = payment_history(site_id)
+    if not hist:
+        return None
+    ok = approved_chapters(site_id)
+    items = {c: it for c, it in hist["items"].items() if it["chapter"] in ok}
+    return dict(hist, items=items) if items else None
+
+
+def invoice_chapter_table(site_id):
+    """The chapters as the latest invoice has them, in its order: items, contract amount, cumulative paid, percent
+    paid and this month's amount (against the invoice before)."""
+    inv = db().execute("SELECT invoice_no FROM invoices WHERE site_id=? ORDER BY month DESC, invoice_no DESC LIMIT 2",
+                       (site_id,)).fetchall()
+    if not inv:
+        return []
+    last, prev = inv[0][0], (inv[1][0] if len(inv) > 1 else None)
+    rows = {}
+    for r in db().execute("SELECT invoice_no, code, chapter, amount, pct, cum FROM invoice_items WHERE site_id=? "
+                          "AND invoice_no IN (?,?)", (site_id, last, prev if prev is not None else last)):
+        d = rows.setdefault(r["chapter"] or "", {"name": r["chapter"] or "", "first": r["code"], "n": 0, "amount": 0.0,
+                                                 "cum": None, "prev": None})
+        if r["invoice_no"] == last:
+            d["first"] = min(d["first"], r["code"])
+            d["n"] += 1
+            d["amount"] += r["amount"] or 0
+            cum = r["cum"] if r["cum"] is not None else (r["amount"] or 0) * (r["pct"] or 0) / 100
+            d["cum"] = (d["cum"] or 0) + cum
+        else:
+            cum = r["cum"] if r["cum"] is not None else (r["amount"] or 0) * (r["pct"] or 0) / 100
+            d["prev"] = (d["prev"] or 0) + cum
+    out = [d for d in rows.values() if d["n"]]
+    for d in out:
+        d["pct"] = round(100 * d["cum"] / d["amount"]) if d["amount"] else 0
+        d["month"] = d["cum"] - (d["prev"] or 0) if prev is not None else None
+    return sorted(out, key=lambda d: d["first"])
 
 
 def topic_pay_signal(codes, state):
@@ -13383,31 +13443,29 @@ def invoice_check(site_id):
     grid = [{"name": ch, "cells": [round(d[no][0] / d[no][1]) if no in d and d[no][1] else None for no in nos]}
             for ch, d in sorted(chapters.items(), key=lambda x: x[0])]
     return {"rows": rows, "grid": grid, "heads": [f"{r['month'][5:]}/{r['month'][2:4]}" for r in inv],
-            "ok": all(not r["issues"] for r in rows)}
+            "ok": all(not r["issues"] for r in rows),
+            "unchecked": sum(1 for r in rows if r["match"] is None)}
 
 
 @app.route("/sites/<int:site_id>/payments", methods=["GET", "POST"])
 def site_payments(site_id):
     """חשבונות ולוח זמנים: the supervisor drops the monthly invoice (PDF) or the schedule (XML from Project); each file
-    is recognised and taken in. Invoice chapters are tied to protocol topics by name; only those left untied wait
-    for a choice, and a choice is kept for the next invoices."""
+    is recognised and taken in. After the site's first invoice (and when a later one brings a new chapter) the main
+    chapters as read are shown for confirmation; then the chapters and their totals are shown as the invoice has them.
+    The forecast ties chapters to the protocols' topics by itself, by the topics' names and their tasks' wording."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     if not is_task_manager(current_contact(), site_id):
         abort(403)
     if request.method == "POST":
-        if request.form.get("action") == "links":
-            for key, topic in request.form.items():
-                if not key.startswith("ch:"):
-                    continue
-                ch = key[3:]
-                if topic:
-                    db().execute("INSERT OR REPLACE INTO chapter_links(site_id, chapter, topic) VALUES (?,?,?)",
-                                 (site_id, ch, topic))
-                else:
-                    db().execute("DELETE FROM chapter_links WHERE site_id=? AND chapter=?", (site_id, ch))
-            audit(site_id, "התאמת פרקי חשבון לנושאים")
+        if request.form.get("action") == "approve_chapters":
+            now = dt.datetime.now().isoformat(timespec="minutes")
+            names = sorted(pending_chapters(site_id))
+            for ch in names:
+                db().execute("INSERT OR REPLACE INTO invoice_chapters(site_id, chapter, approved_at) VALUES (?,?,?)",
+                             (site_id, ch, now))
+            audit(site_id, "אישור חלוקת החשבון לפרקים", "; ".join(n or "ללא פרק" for n in names))
             db().commit()
-            flash("ההתאמה נשמרה")
+            flash("✓ החלוקה לפרקים אושרה. מעכשיו החשבונות משמשים בניבוי")
             return redirect(url_for("site_payments", site_id=site_id))
         done, failed = [], []
         for f in request.files.getlist("files"):
@@ -13453,31 +13511,30 @@ def site_payments(site_id):
         for x in failed:
             flash("✗ " + x)
         return redirect(url_for("site_payments", site_id=site_id))
-    hist = payment_history(site_id)
+    hist = approved_history(site_id)
     invoices = db().execute("SELECT invoice_no, month FROM invoices WHERE site_id=? ORDER BY month DESC, invoice_no DESC",
                             (site_id,)).fetchall()
     buildings = db().execute("SELECT building, COUNT(*) AS n FROM schedule_acts WHERE site_id=? GROUP BY building "
                              "ORDER BY building", (site_id,)).fetchall()
-    chapters, counts, topics = [], Counter(), []
+    chapters, counts, pending = invoice_chapter_table(site_id), Counter(), pending_chapters(site_id)
+    first_time = bool(pending) and not approved_chapters(site_id)
     if hist:
         tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
         topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
-        links = chapter_links(site_id)
         auto = topic_items(topic_of, tasks, hist)
         state = pay_state(hist, chapter_orders(site_id, hist))
         counts = Counter(v["state"] for v in state.values())
-        topics = sorted({t for t in topic_of.values() if t})
         by_ch = {}
         for code, it in hist["items"].items():
             by_ch.setdefault(it["chapter"], []).append(code)
-        for ch, codes in sorted(by_ch.items(), key=lambda x: min(x[1])):
-            matched = sorted(t for t, cs in auto.items() if set(cs) & set(codes))
-            paid = [state[c]["pct"] for c in codes if c in state]
-            chapters.append({"name": ch, "auto": matched, "link": links.get(ch, ""), "n": len(codes),
-                             "pct": round(sum(paid) / len(paid)) if paid else 0,
-                             "moving": sum(1 for c in codes if state.get(c, {}).get("state") in ("now", "next"))})
-        chapters.sort(key=lambda c: (bool(c["auto"] or c["link"]), -c["moving"], c["name"]))
-    waiting = sum(1 for c in chapters if not c["auto"] and not c["link"])
+        for c in chapters:
+            codes = set(by_ch.get(c["name"], []))
+            c["topics"] = sorted(t for t, cs in auto.items() if set(cs) & codes)
+            c["moving"] = sum(1 for x in codes if state.get(x, {}).get("state") in ("now", "next"))
+            c["pending"] = c["name"] in pending
+    tot = {k: sum(c[k] or 0 for c in chapters) for k in ("n", "amount", "cum")}
+    tot["month"] = sum(c["month"] for c in chapters if c.get("month") is not None) if any(
+        c.get("month") is not None for c in chapters) else None
     check = invoice_check(site_id) if invoices else None
     return page("חשבונות ולוח זמנים", """
 <style>
@@ -13505,10 +13562,10 @@ def site_payments(site_id):
 {% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2">אין לוח זמנים</span>{% endfor %}</div>
 {% if check %}
 <h2 id="check-h">בקרת קליטה לפי חודשים</h2>
-<p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
+<p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו ואין חודש חסר. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
 <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff;white-space:nowrap">
 <thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
-{% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓{% endif %}</td></tr>{% endfor %}
+{% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓ להעלות שוב להשוואה{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 <details style="margin:10px 0"><summary>אחוז ששולם לפי פרק וחודש</summary>
 <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:13px;background:#fff;white-space:nowrap">
@@ -13516,18 +13573,23 @@ def site_payments(site_id):
 {% for g in check.grid %}<tr style="border-top:1px solid #EEF0F3"><td style="padding:4px 6px">{{ g.name or 'ללא פרק' }}</td>{% for c in g.cells %}<td style="padding:4px 6px;text-align:center">{{ c if c is not none else '' }}</td>{% endfor %}</tr>{% endfor %}
 </tbody></table></div></details>
 {% endif %}
-{% if chapters %}
-<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
-<h2>פרקי החשבון מול נושאי הפרוטוקולים</h2>
-<p class="note" style="margin-top:0">{% if waiting %}{{ chapters|length - waiting }} פרקים הותאמו לפי השם · {{ waiting }} מחכים לבחירה שלך{% else %}כל הפרקים הותאמו{% endif %}. הבחירה נשמרת לחשבונות הבאים.</p>
-<form method="post"><input type="hidden" name="action" value="links">
-<div class="panel">{% for c in chapters %}<div class="crow"><div><b>{{ c.name or 'ללא פרק' }}</b> <span class="note">{{ c.n }} סעיפים · שולם {{ c.pct }}%{% if c.moving %} · {{ c.moving }} בתנועה{% endif %}</span>
-<div class="chips2">{% for t in c.auto %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if not c.auto and not c.link %}<span class="c2 hot">לא הותאם</span>{% endif %}</div></div>
-<select name="ch:{{ c.name }}" aria-label="נושא לפרק {{ c.name }}"><option value="">{{ 'לפי השם' if c.auto else 'בחר נושא…' }}</option><option value="{{ no_topic }}"{% if c.link == no_topic %} selected{% endif %}>לא קשור לנושא</option>{% for t in topics %}<option{% if c.link == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></div>{% endfor %}</div>
-<button>שמור ועדכן את הניבוי</button></form>
+{% if pending %}
+<h2 id="approve-h">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
+<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;margin:0 0 8px">{% if first_time %}זה החשבון הראשון של האתר. בדקו שהפרקים הראשיים והסכומים נקראו כמו בחשבון.{% else %}בחשבון האחרון יש {{ pending|length }} פרקים שלא היו קודם. בדקו שנקראו נכון.{% endif %} עד האישור החשבונות לא משמשים בניבוי. אם פרק נקרא לא נכון, אל תאשרו ושלחו את החשבון לבדיקה.</p>
 {% endif %}
-</div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, topics=topics,
-                waiting=waiting, no_topic=CHAPTER_NO_TOPIC, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check)
+{% if chapters %}
+{% if not pending %}<div class="sum"><div><b>{{ counts['now'] }}</b>סעיפים בביצוע</div><div><b>{{ counts['next'] }}</b>הבאים בתור</div><div><b>{{ counts['stalled'] }}</b>נעצרו</div><div><b>{{ counts['done'] }}</b>שולמו במלואם</div></div>
+<h2 id="chapters-h">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }}</span></h2>{% endif %}
+<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff">
+<thead><tr><th style="text-align:start">פרק</th><th>סעיפים</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th></tr></thead><tbody>
+{% for c in chapters %}<tr style="border-top:1px solid #EEF0F3{% if c.pending and not first_time %};background:#FEF0E6{% endif %}"><td style="padding:6px 4px"><b>{{ c.name or 'ללא פרק' }}</b>{% if c.topics or c.moving %}<div class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2 hot">{{ c.moving }} בתנועה</span>{% endif %}</div>{% endif %}</td><td style="text-align:center">{{ c.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</td><td style="text-align:center">{{ c.pct }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(c.month) if c.month is not none else '–' }}</td></tr>{% endfor %}
+<tr style="border-top:2px solid #16202B;font-weight:700"><td style="padding:6px 4px">סה"כ</td><td style="text-align:center">{{ tot.n }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.amount) }}</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.cum) }}</td><td style="text-align:center">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</td><td style="text-align:center;white-space:nowrap">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</td></tr>
+</tbody></table></div>
+{% if pending %}<form method="post" style="margin:10px 0"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
+{% else %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
+{% endif %}
+</div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
+                pending=pending, first_time=first_time, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check)
 
 
 @app.route("/sites/<int:site_id>/supervisor-board")
@@ -13591,6 +13653,7 @@ def supervisor_board(site_id):
         tiles.append({"n": len(watch["gone"]), "label": "נעלמו לפני תשלום", "tone": "hot" if watch["gone"] else "",
                       "sub": "ירדו מהפרוטוקולים והעבודה עוד משולמת", "url": "#stage-h"})
     awaiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
+    chapters_wait = bool(pending_chapters(site_id))
     return page("לוח בקרה מפקח", """
 <style>
 .sb{max-width:760px}
@@ -13612,6 +13675,7 @@ def supervisor_board(site_id):
 <div class="sb">
 <p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('site_view', site_id=s['id']) }}">ללוח הבקרה של האתר</a></p>
 {% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
+{% if chapters_wait %}<a href="{{ url_for('site_payments', site_id=s['id']) }}#approve-h" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש לאשר את החלוקה של החשבון לפרקים, כדי שישמש בניבוי<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if due %}<a href="{{ url_for('site_payments', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">להעלאה</span></a>
 {% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
 <div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
@@ -13647,7 +13711,7 @@ def supervisor_board(site_id):
 {% if c.missed %}<div class="chips2"><small class="note">נתקעו ולא נצפו:</small>{% for t in c.missed[:6] %}<span class="c2 hot">{{ t }}</span>{% endfor %}{% if c.missed|length > 6 %}<small class="note">ועוד {{ c.missed|length - 6 }}</small>{% endif %}</div>{% endif %}</div></div>{% endfor %}</div>
 {% else %}<p class="note">צריך לפחות {{ min_hist + 1 }} פרוטוקולים מאותו סוג כדי לבדוק.</p>{% endif %}
 </div>""", s=s, tiles=tiles, crit=crit, crit_shown=BOARD_CRITICAL_SHOWN, crit_seen=CRITICAL_SEEN,
-                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, awaiting=awaiting, watch=watch, due=invoice_due(site_id),
+                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, awaiting=awaiting, watch=watch, chapters_wait=chapters_wait, due=invoice_due(site_id),
                 min_hist=BOARD_MIN_HISTORY)
 
 

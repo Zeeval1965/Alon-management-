@@ -113,6 +113,8 @@ class PaymentForecastTests(AppTestCase):
                     d.execute("INSERT INTO task_occurrences(task_id, meeting_id, target) VALUES (?,?,'31.12.30')", (t, m))
             d.execute("INSERT INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
                       (self.plumb, ms[-1], day(0)))
+            for ch in {v[0] for v in pays.values()}:
+                d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,?,'x')", (ch,))
             d.commit()
 
     def _state(self, when=None):
@@ -213,24 +215,56 @@ class PaymentsPageTests(AppTestCase):
         with A.app.app_context():
             self.assertEqual(A.db().execute("SELECT COUNT(*) FROM invoice_items WHERE site_id=1").fetchone()[0], 1)
 
-    def test_chapter_link_kept_and_used(self):
+    def test_first_invoice_chapters_wait_for_approval(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-09')")
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,2,'2026-10')")
+            for no, pct, cum in ((1, 10, 100), (2, 20, 200)):
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount, cum) "
+                          "VALUES (1,?,'09.01.01.001','צבע','צבע מרתפים',?,1000,?)", (no, pct, cum))
+            d.commit()
+            self.assertIsNone(A.approved_history(1))  # not used in the forecast before approval
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("אישור החלוקה לפרקים ראשיים", h)
+        self.assertIn("אשר את החלוקה", h)
+        self.assertNotIn("<select", h)  # no topic chosen by hand
+        self.assertIn("יש לאשר את החלוקה", self.login("sup@test").get("/sites/1/supervisor-board").get_data(as_text=True))
+        self.login("sup@test").post("/sites/1/payments", data={"action": "approve_chapters"})
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertNotIn("אשר את החלוקה", h)
+        self.assertIn('id="chapters-h"', h)
+        row = h[h.index("<b>צבע</b>"):]
+        self.assertIn("1,000", row)  # contract amount
+        self.assertIn("200", row)  # cumulative
+        self.assertIn("20%", row)
+        with A.app.app_context():
+            self.assertEqual(list(A.approved_history(1)["items"]), ["09.01.01.001"])
+            d = A.db()  # a later invoice brings a new chapter: only it waits
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,3,'2026-11')")
+            d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                      "VALUES (1,3,'10.01.01.001','ריצוף','ריצוף לובי',5,500)")
+            d.commit()
+            self.assertEqual(A.pending_chapters(1), {"ריצוף"})
+        self.assertIn("פרקים חדשים בחשבון לאישור", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+
+    def test_topic_tied_by_its_tasks_wording(self):
         with A.app.app_context():
             d = A.db()
             d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-10')")
             d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct) "
                       "VALUES (1,1,'09.01.01.001','צבע','צבע מרתפים',20)")
-            t = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) "
-                          "VALUES (1,'c1','גמר','לבחור גוון','פתוחה')").lastrowid
+            for i, text in enumerate(["לבחור גוון צבע ללובי", "דוגמת צבע בחדר מדרגות", "להזמין ידיות"]):
+                d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,?,'גמר',?,'פתוחה')",
+                          (f"c{i}", text))
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) "
+                      "VALUES (1,'x1','חשמל','לוח חשמל בצבע אדום','פתוחה')")  # one task only: not enough
             d.commit()
-        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
-        self.assertIn("1 מחכים לבחירה שלך", h)
-        self.login("sup@test").post("/sites/1/payments", data={"action": "links", "ch:צבע": "גמר"})
-        with A.app.app_context():
-            tasks = A.db().execute("SELECT * FROM tasks WHERE site_id=1").fetchall()
+            tasks = d.execute("SELECT * FROM tasks WHERE site_id=1").fetchall()
             topic_of = A.site_topics(1, tasks)
-            tc = A.topic_items(topic_of, tasks, A.payment_history(1), A.chapter_links(1))
-        self.assertEqual(tc[topic_of[t]], ["09.01.01.001"])
-        self.assertIn("כל הפרקים הותאמו", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+            tc = A.topic_items(topic_of, tasks, A.payment_history(1))
+        self.assertEqual(tc.get("גמר"), ["09.01.01.001"])
+        self.assertNotIn("חשמל", tc)
 
     def test_schedule_reader_building_from_file_name(self):
         xml = XML.replace("התבור 44".encode(), "פרויקט".encode())
@@ -304,3 +338,20 @@ class InvoiceCheckTests(AppTestCase):
         self.assertIn("מספר החשבון הקודם הוא 1", txt)
         self.assertIn("1 סעיפים ירדו באחוז", txt)
         self.assertIn("סכום הסעיפים שונה מסיכום החשבון", txt)
+
+    def test_old_upload_without_totals_asks_to_upload_again(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-10')")
+            A.db().execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                           "VALUES (1,1,'a','פרק','סעיף',10,100)")
+            A.db().commit()
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("1 מהם נקלטו לפני שנוספה ההשוואה לסיכום", h)
+        self.assertIn("להעלות שוב להשוואה", h)
+
+
+class TopicWordsTests(unittest.TestCase):
+    def test_marks_and_prefixes(self):
+        for t in ("השלד", "שלד/בטון", "שלד.", "עבודות שלד - 44", "ושלד"):
+            self.assertIn("שלד", A._topic_words(t), t)
+        self.assertNotIn("שלד", A._topic_words("שלדים"))
