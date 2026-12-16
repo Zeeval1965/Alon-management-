@@ -13128,7 +13128,7 @@ PAY_WEIGHT_NEXT, PAY_WEIGHT_NOW, PAY_WEIGHT_STALLED = 2, 1, 1
 PAY_NEXT_FROM = 50  # the next item in order counts as coming once the one before it is paid this far
 PAY_MIN_STEP = 5  # percent paid in the lookback for work to count as under way (2% advances on every floor do not)
 _CHAPTER_NOISE = {"עבודות", "עבודת", "תת", "פרק", "התבור", "חלק"}
-_TOPIC_SYNONYMS = {"בטון": ("שלד", "בטון", "יציקה", "יציקות"), "טייח": ("טיח", "טייח"),
+_TOPIC_SYNONYMS = {"בטון": ("שלד", "בטון", "יציקה", "יציקות", "קונסטרוקציה", "קונסטרוקטור", "קונסטרוקטיבי"), "טייח": ("טיח", "טייח"),
                    "הריסה": ("הריסה", "הריסות"), "דיפון": ("דיפון", "כלונסאות")}
 
 

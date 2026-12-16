@@ -455,3 +455,8 @@ class PlanVsPaidTests(AppTestCase):
         self.assertIn("דוגמת גוון", h)
         self.assertIn("<polyline", h)
         self.assertIn("לוח זמנים מול תשלומים", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+class SkeletonSynonymTests(unittest.TestCase):
+    def test_concrete_chapter_matches_structure_words(self):
+        ws = A._chapter_words("עבודות בטון התבור 44")
+        for topic in ("שלד", "קונסטרוקציה", "קונסטרוקטור", "מתכנן שלד", "הקונסטרוקציה"):
+            self.assertTrue(ws & A._topic_words(topic), topic)
