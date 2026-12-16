@@ -37,3 +37,27 @@ class AdminHomeTests(AppTestCase):
     def test_others_never_reach_it(self):
         r = self.login("sup@test").get("/")
         self.assertEqual(r.status_code, 302)
+
+
+class SupervisorMenuTests(AppTestCase):
+    """Option א, step 3: the supervisor's menu in the order of the chosen structure."""
+    def nav(self, who, url="/sites/1"):
+        h = self.login(who).get(url).get_data(as_text=True)
+        i = h.index('<nav class="side"')
+        return h[i:h.index("</nav>", i)]
+
+    def test_supervisor_menu_order(self):
+        nav = self.nav("sup@test")
+        labels = ["לוח בקרה", "לוח בקרה מפקח", "פרוטוקולים לאישור", "משימות וחיפוש", "אינדקס החלטות", "ביצוע וכסף",
+                  "פיקוח", "ניהול אתר"]
+        pos = [nav.index(f">{x}") for x in labels]
+        self.assertEqual(pos, sorted(pos))
+
+    def test_money_is_on_for_its_pages(self):
+        nav = self.nav("sup@test", "/sites/1/building-map")
+        self.assertIn('class="on" aria-current="page" href="/sites/1/payments">ביצוע וכסף', nav)
+
+    def test_owner_has_no_money_or_supervision(self):
+        nav = self.nav("owner@test")
+        self.assertNotIn("ביצוע וכסף", nav)
+        self.assertNotIn(">פיקוח<", nav)

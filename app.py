@@ -7498,13 +7498,17 @@ button.danger:hover{background:var(--red-light)}
 </body></html>"""
 
 
+# Order of option א of the site structure by role (16.12.2026): home, the supervisor's board, protocols, tasks,
+# decisions, execution and money, supervision, then the site's management page.
 SIDE_SITE_ITEMS = [
     ("משימות", "לוח בקרה", "site_view", "tasks"),
     ("משימות", "לוח בקרה מפקח", "supervisor_board", "tasks"),  # task managers only (see _side_menu)
-    ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
     ("משימות", "פרוטוקולים לאישור", "protocol_desk", "protocols"),  # those who approve protocols only
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols (see _side_menu)
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
+    ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
+    ("משימות", "ביצוע וכסף", "site_payments", "tasks"),  # task managers only: invoices, schedule, building map
+    ("משימות", "פיקוח", "supervision_view", "supervision"),
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
     # Every other site screen is reached from the site management page (SITE_HUB),
     # so it is not repeated here (kept routable, with the same permissions).
@@ -7643,12 +7647,13 @@ def _side_menu():
                     continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
                     continue
-                if endpoint == "supervisor_board" and not is_task_manager(me, site_id):
+                if endpoint in ("supervisor_board", "site_payments") and not is_task_manager(me, site_id):
                     continue
                 if (me["is_admin"] or section in sections) and label not in seen_labels:
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
-                                 "on": request.endpoint == endpoint,
+                                 "on": request.endpoint == endpoint or (endpoint == "site_payments" and request.endpoint in
+                                                                         ("plan_vs_paid_page", "building_map_page")),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else 0})
     if side and len(my_sites(me)) > 1:
