@@ -3139,7 +3139,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3486,7 +3486,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page"}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "building_map_page"}
 
 
 def _site_of_args(view_args):
@@ -13644,7 +13644,7 @@ def site_payments(site_id):
 .pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:12px}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
-<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a>{% if buildings and not pending %} · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}"><b>לוח זמנים מול תשלומים</b></a>{% endif %}</p>
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a>{% if buildings and not pending %} · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}"><b>לוח זמנים מול תשלומים</b></a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}"><b>מפת בניינים</b></a>{% endif %}</p>
 <div class="grid"><div>
 {% if pending %}
 <h2 id="approve-h" style="margin-top:0">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
@@ -13910,6 +13910,163 @@ def send_process_reminder(site_id, today=None):
     return True
 
 
+# The building map: per building and floor, which trade the invoices show done, under way or next, and the
+# decisions and for-information items of each trade's topic, to come back as the work reaches the floor.
+FLOOR_ORDER = lambda k: (-10 if k == "raft" else -int(k[1:]) if k.startswith("b") else 0 if k == "g"
+                         else int(k[1:]) if k.startswith("f") else 99)
+FLOOR_LABEL = lambda k: ("רפסודה" if k == "raft" else f"מרתף \u200e-{k[1:]}" if k.startswith("b") else "קרקע" if k == "g"
+                         else f"קומה {k[1:]}" if k.startswith("f") else "גג")
+# An item of a trade chapter (no building in its name) belongs to the floors of an area by its wording; an item laid
+# in the concrete follows the skeleton floor by floor.
+ZONE_WORDS = {"basement": ("מרתף", "מרתפים"), "apartments": ("דירות", "דירתי", "בדירות", "פנים"),
+              "ground": ("קרקע", "מסחר"), "roof": ("גג", "גגות")}
+IN_POUR_WORDS = ("ביציקה", "ביציקות", "לפי קומות")
+RAFT_WORDS = ("רצפה", "ריצפה", "רפסודה")
+MAP_DONE = 95  # percent paid for a cell to count as done
+
+
+def _floor_zone(key):
+    return "basement" if key == "raft" or key.startswith("b") else "ground" if key == "g" else \
+        "apartments" if key.startswith("f") else "roof"
+
+
+def _item_zone(desc):
+    d = desc or ""
+    if any(w in d for w in IN_POUR_WORDS):
+        return "pour"
+    return next((z for z, ws in ZONE_WORDS.items() if any(w in d for w in ws)), "")
+
+
+def _cell_state(pct):
+    return "done" if pct >= MAP_DONE else "now" if pct >= PAY_MIN_STEP else ""
+
+
+def decision_info_tasks(site_id, tasks=None):
+    """The site's decisions and for-information items (by status, or a target that says so), merged ones left out."""
+    tasks = tasks if tasks is not None else db().execute(
+        "SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    out = []
+    for t in tasks:
+        tgt = t["target_text"] or ""
+        if t["status"] == "החלטה" or (t["status"] not in ("לידיעה", "בוטלה") and "החלטה" in tgt):
+            out.append((t, "החלטה"))
+        elif t["status"] == "לידיעה" or (t["status"] != "בוטלה" and "לידיעה" in tgt):
+            out.append((t, "לידיעה"))
+    return out
+
+
+def building_map(site_id):
+    """{"buildings": [{"name", "floors": [{"key", "label", "cells": {chapter: cell}}]}], "columns": [{chapter, label,
+    reminders}], "month"} from the latest approved invoice, or None. The skeleton's cell comes from the building's
+    own item for that floor; another trade's from its items for the floor's area (basements, apartments, ground,
+    roof), the same for every floor of the area, and from items laid in the concrete by the skeleton of that floor.
+    Advances are left out. A cell not started is 'next' when its floor's skeleton is done and the trade is under way
+    elsewhere."""
+    hist = approved_history(site_id)
+    if not hist:
+        return None
+    last = hist["invoices"][-1][0]
+    marked = advance_pcts(site_id)
+    pct = {}
+    for code, it in hist["items"].items():
+        a = min(100.0, max(0.0, advance_pct(marked, code, it["desc"])))
+        if a >= 100:
+            continue
+        pct[code] = max(0.0, it["pct"].get(last, 0) - a) * 100 / (100 - a)
+    by_ch = {}
+    for code in pct:
+        by_ch.setdefault(hist["items"][code]["chapter"], []).append(code)
+    label = {it["chapter"]: it.get("label", it["chapter"]) for it in hist["items"].values()}
+    buildings, skel_ch = {}, {}
+    for ch, codes in by_ch.items():
+        b = _building(label[ch]) or _building(ch)
+        floors = {_floor_key(hist["items"][c]["desc"]): c for c in codes if _floor_key(hist["items"][c]["desc"])}
+        if b and len(floors) >= 3:
+            buildings.setdefault(b, {}).update({k: pct[c] for k, c in floors.items()})
+            skel_ch[b] = ch
+    if not buildings:
+        return None
+    trades = {}
+    for ch, codes in by_ch.items():
+        if ch in skel_ch.values() or _building(label[ch]) or _building(ch) or "מסיר" in label[ch]:
+            continue  # a building's own chapter is the skeleton; handovers are not a trade on the floors
+        zones = {}
+        for c in codes:
+            z = _item_zone(hist["items"][c]["desc"])
+            if z:
+                zones.setdefault(z, []).append(c)
+        if zones:
+            trades[ch] = zones
+    pvp_order = {}
+    try:
+        sched = chapter_schedule(site_id, hist)
+        pvp_order = {ch: min(st for st, _ in v) for ch, v in sched.items()}
+    except ValueError:
+        pass
+    first_code = {ch: min(cs) for ch, cs in by_ch.items()}
+    cols = sorted(trades, key=lambda ch: (pvp_order.get(ch, dt.date.max), first_code[ch]))
+    amount = lambda c: hist["items"][c]["amount"] or 0
+
+    def trade_pct(ch, key, skel):
+        """The trade's percent on the floor; None when no item of it is for the floor. Work of the area's items
+        counts only on a floor whose skeleton is done; an item laid in the concrete counts on its own only while the
+        floor's concrete is being cast."""
+        zone_items, pour = trades[ch].get(_floor_zone(key), []), trades[ch].get("pour", [])
+        if key == "raft":  # the raft is the floor of the lowest basement: only work on a floor slab is there
+            zone_items = [c for c in zone_items if any(w in hist["items"][c]["desc"] for w in RAFT_WORDS)]
+            if not zone_items:
+                return None
+        if not zone_items:
+            return None if not pour else (skel if skel < MAP_DONE else 0)
+        if skel < MAP_DONE:
+            return 0
+        parts = [(amount(c), pct[c]) for c in zone_items] + [(amount(c), 100) for c in pour]
+        tot = sum(w for w, _ in parts)
+        return sum(w * p for w, p in parts) / tot if tot else 0
+
+    out = []
+    for b in sorted(buildings):
+        floors = []
+        for key in sorted(buildings[b], key=FLOOR_ORDER, reverse=True):
+            skel = buildings[b][key]
+            cells = {"__skel": {"pct": round(skel), "state": _cell_state(skel), "chapter": skel_ch[b]}}
+            for ch in cols:
+                p = trade_pct(ch, key, skel)
+                if p is not None:
+                    cells[ch] = {"pct": round(p), "state": _cell_state(p), "chapter": ch}
+            floors.append({"key": key, "label": FLOOR_LABEL(key), "cells": cells, "skel": skel})
+        out.append({"name": b, "floors": floors, "chapter": skel_ch[b]})
+    for ch in cols:
+        busy = any(f["cells"].get(ch, {}).get("state") == "now" for bb in out for f in bb["floors"])
+        for bb in out:
+            for f in bb["floors"]:
+                c = f["cells"].get(ch)
+                if c and not c["state"] and busy and f["skel"] >= MAP_DONE:
+                    c["state"] = "next"
+    # decisions and for-information items of each chapter's topic
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+    tcodes = topic_items(topic_of, tasks, hist)
+    items_of = {ch: set(cs) for ch, cs in by_ch.items()}
+    rem = {}
+    for t, kind in decision_info_tasks(site_id, tasks):
+        tp = topic_of.get(t["id"])
+        for ch, cs in items_of.items():
+            if tp in tcodes and cs & set(tcodes[tp]):
+                rem.setdefault(ch, []).append({"t": t, "kind": kind, "topic": tp})
+    for ch in rem:
+        rem[ch].sort(key=lambda r: (r["kind"] != "החלטה", -r["t"]["id"]))
+    for bb in out:
+        for f in bb["floors"]:
+            for c in f["cells"].values():
+                rs = rem.get(c["chapter"], [])
+                c["pin"] = ("d" if any(r["kind"] == "החלטה" for r in rs) else "i") if rs and c["state"] in ("now", "next") else ""
+    columns = [{"chapter": ch, "label": label[ch]} for ch in cols]
+    return {"buildings": out, "columns": columns, "reminders": rem, "month": hist["invoices"][-1][1],
+            "label": label, "items": {ch: [(hist["items"][c]["desc"], round(pct[c]), _item_zone(hist["items"][c]["desc"]))
+                                          for c in sorted(cs)] for ch, cs in by_ch.items()}}
+
+
 def _curve_svg(pvp, w=1000, h=280, pad=36):
     """Points of the two lines, right to left in time (Hebrew reads right to left)."""
     n = len(pvp["months"])
@@ -13950,7 +14107,7 @@ def plan_vs_paid_page(site_id):
 @media (max-width:700px){.pvp .row{grid-template-columns:minmax(0,1fr) 110px}.pvp .bars{grid-column:1/-1}}
 </style>
 <div class="pvp">
-<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a></p>
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a></p>
 {% if not pvp %}<p class="note">צריך חשבון מאושר ולוח זמנים כדי להשוות. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
 {% else %}
 <div class="kp"><div><b>{{ '{:,.0f}'.format(pvp.plan_now) }}</b><small>מתוכנן לפי הלוח עד {{ pvp.month[5:] }}/{{ pvp.month[:4] }} ₪</small></div>
@@ -13980,6 +14137,102 @@ def plan_vs_paid_page(site_id):
 <div>{% if r.ahead and r.ahead > 0 %}<span class="c2 ok">מקדים {{ r.ahead }} חודשים</span>{% elif r.ahead and r.ahead < 0 %}<span class="c2 hot">מאחר {{ -r.ahead }} חודשים</span>{% elif r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</div></div>{% endfor %}</div>
 {% endif %}
 </div>""", s=s, pvp=pvp, procs=procs, curve=curve)
+
+
+MAP_STATE_LABEL = {"done": "שולם במלואו", "now": "בביצוע לפי החשבון", "next": "הבא בתור", "": "טרם"}
+
+
+def _short_trade(label):
+    return re.sub(r"^עבודות\s+", "", label or "").strip() or "ללא פרק"
+
+
+@app.route("/sites/<int:site_id>/building-map", methods=["GET", "POST"])
+def building_map_page(site_id):
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    bm = building_map(site_id)
+    b_sel, f_sel, ch_sel = (request.values.get("b", ""), request.values.get("f", ""), request.values.get("ch", ""))
+    if bm and not (b_sel and f_sel and ch_sel):  # start on the first cell under way with something to come back
+        first = next(((b["name"], f["key"], k) for b in bm["buildings"] for f in reversed(b["floors"])
+                      for k, c in f["cells"].items() if c["pin"] and c["state"] == "now"), None)
+        if first:
+            b_sel, f_sel, ch_sel = first
+    sel = None
+    if bm:
+        bb = next((b for b in bm["buildings"] if b["name"] == b_sel), None)
+        ff = next((f for f in bb["floors"] if f["key"] == f_sel), None) if bb else None
+        cell = ff["cells"].get(ch_sel) if ff else None
+        if cell:
+            ch = cell["chapter"]
+            zone = _floor_zone(ff["key"])
+            if ch_sel == "__skel":
+                items = [(d, p) for d, p, _z in bm["items"].get(ch, []) if _floor_key(d) == ff["key"]]
+            else:
+                items = [(d, p) for d, p, z in bm["items"].get(ch, []) if z in (zone, "pour")]
+            sel = {"b": bb["name"], "floor": ff["label"], "key": ff["key"], "ch": ch_sel, "chapter": ch,
+                   "trade": "שלד" if ch_sel == "__skel" else _short_trade(bm["label"].get(ch, ch)),
+                   "cell": cell, "items": items, "rem": bm["reminders"].get(ch, [])}
+    if request.method == "POST" and request.form.get("action") == "send" and sel and sel["rem"]:
+        lines = [f"- {r['kind']}: {r['t']['text']}" for r in sel["rem"][:10]]
+        text = (f"תזכורת באתר {s['name']}: {sel['trade']} בבניין {sel['b']}, {sel['floor']} "
+                f"({MAP_STATE_LABEL[sel['cell']['state']]}). החלטות ונושאים לידיעה מהפרוטוקולים:\n" + "\n".join(lines))
+        n = 0
+        for contact, mode in recipients_for_event(site_id):
+            if contact["site_role"] in SUPERVISOR_ROLES:
+                enqueue(site_id, contact, text, mode)
+                n += 1
+        audit(site_id, "תזכורת ממפת הבניינים", f"{sel['trade']} {sel['b']} {sel['floor']}")
+        db().commit()
+        flash(f"התזכורת נשלחה ל-{n} {'נמענים' if n != 1 else 'נמען'}." if n else "אין מפקח באתר לשלוח אליו.")
+        return redirect(url_for("building_map_page", site_id=site_id, b=sel["b"], f=sel["key"], ch=sel["ch"]) + "#cell-h")
+    cols = [{"key": "__skel", "label": "שלד"}] + [{"key": c["chapter"], "label": _short_trade(c["label"])}
+                                                  for c in (bm["columns"] if bm else [])]
+    return page("מפת בניינים", """
+<style>
+.bm{max-width:1280px}
+.bm .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--gray);margin:0 0 10px;align-items:center}
+.bm .lg{display:inline-block;width:18px;height:12px;border-radius:3px;vertical-align:middle;margin-inline-end:5px;box-sizing:border-box}
+.bm .blds{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
+.bm .bld{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow-x:auto;max-width:100%}
+.bm .bld h2{margin:0 0 8px;font-size:18px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.bm .bld h2 small{font-weight:400;color:var(--gray);font-size:13px}
+.bm table.grid{border-collapse:separate;border-spacing:4px;margin:0}
+.bm table.grid th{font-size:11px;font-weight:600;color:#4A5568;padding:0;text-align:center;width:50px;max-width:50px;line-height:1.2;overflow-wrap:anywhere;vertical-align:bottom}
+.bm table.grid th.fl{text-align:start;white-space:nowrap;font-size:13px;color:#16202B;font-weight:400;padding-inline-end:6px;width:auto;max-width:none;vertical-align:middle}
+.bm table.grid td{padding:0}
+.bm a.c{position:relative;display:block;width:50px;height:32px;border-radius:5px;box-sizing:border-box;text-decoration:none;font-size:11px;line-height:32px;text-align:center}
+.bm .c-done{background:#334155;color:#fff}.bm .c-now{background:#8FA3BF;color:#fff}.bm .c-next{background:#fff;border:2px dashed #334155;color:#334155}.bm .c-{background:#ECECEA;color:#6B7280}
+.bm .c-na{display:block;width:50px;height:32px;border-radius:5px;background:repeating-linear-gradient(45deg,#F5F5F3,#F5F5F3 4px,#fff 4px,#fff 8px)}
+.bm a.c.sel{outline:3px solid #1D4ED8;outline-offset:1px}
+.bm .pin{position:absolute;top:-5px;inset-inline-end:-5px;width:13px;height:13px;transform:rotate(45deg);border:2px solid #fff;box-sizing:border-box}
+.bm .pin.d{background:#1D4ED8}.bm .pin.i{background:#C2410C}
+.bm .panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:14px}
+.bm .k{display:inline-block;font-size:12px;font-weight:700;color:#fff;border-radius:6px;padding:2px 8px;margin-inline-end:6px}.bm .k.d{background:#1D4ED8}.bm .k.i{background:#C2410C}
+.bm .rem{padding:8px 0;border-top:1px solid #EEF0F3}.bm .rem:first-child{border-top:0}
+</style>
+<div class="bm">
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a> · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a></p>
+{% if not bm %}<p class="note">צריך חשבון מאושר שמפרט את השלד לפי בניין וקומה. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
+{% else %}
+<p class="note" style="margin:0 0 8px">לפי חשבון {{ bm.month[5:] }}/{{ bm.month[:4] }}, בלי מקדמות. לחיצה על משבצת מציגה את הסעיפים שלה ואת ההחלטות והנושאים לידיעה שיחזרו כשהעבודה תגיע אליה.</p>
+<div class="legend"><span><i class="lg c-done"></i>שולם במלואו</span><span><i class="lg c-now"></i>בביצוע לפי החשבון</span><span><i class="lg c-next" style="border:2px dashed #334155"></i>הבא בתור</span><span><i class="lg c-"></i>טרם</span><span><i class="lg" style="background:repeating-linear-gradient(45deg,#ECECEA,#ECECEA 3px,#fff 3px,#fff 6px);border:1px solid #E3E3E0"></i>אין סעיף לקומה</span>
+<span><i class="lg" style="background:#1D4ED8;width:11px;height:11px;transform:rotate(45deg)"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#C2410C;width:11px;height:11px;transform:rotate(45deg)"></i>יש נושא לידיעה</span></div>
+<div class="blds">{% for b in bm.buildings %}<section class="bld" aria-label="בניין {{ b.name }}"><h2>{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') or b.name }}</h2>
+<table class="grid"><tr><th class="fl"></th>{% for c in cols %}<th scope="col">{{ c.label }}</th>{% endfor %}</tr>
+{% for f in b.floors %}<tr><th class="fl" scope="row">{{ f.label }}</th>{% for c in cols %}{% set x = f.cells.get(c.key) %}<td>{% if x %}<a class="c c-{{ x.state }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == c.key else '' }}" href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=c.key) }}#cell-h" title="{{ c.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%" aria-label="{{ c.label }}, {{ f.label }}: {{ state_label[x.state] }}">{{ x.pct ~ '%' if x.state in ('now',) else '' }}{% if x.pin %}<span class="pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="c-na" aria-hidden="true"></span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</table></section>{% endfor %}</div>
+<section class="panel" aria-labelledby="cell-h"><h2 id="cell-h" style="margin:0 0 6px;font-size:18px">{% if sel %}{{ sel.b }} · {{ sel.floor }} · {{ sel.trade }} <span class="note" style="font-weight:400">{{ state_label[sel.cell.state] }}{% if sel.cell.pct %} · {{ sel.cell.pct }}%{% endif %}</span>{% else %}בחרו משבצת{% endif %}</h2>
+{% if sel %}
+{% if sel['items'] %}<p class="note" style="margin:0 0 8px">סעיפי החשבון: {% for d, p in sel['items'] %}{{ d }} {{ p }}%{{ ' · ' if not loop.last }}{% endfor %}{% if sel.ch != '__skel' %} (לכל האזור, לא רק לקומה הזאת){% endif %}</p>{% endif %}
+{% if sel.rem %}{% for r in sel.rem[:12] %}<div class="rem"><span class="k {{ 'd' if r.kind == 'החלטה' else 'i' }}">{{ r.kind }}</span>{{ r.t['text'] }} <span class="note">· נושא {{ r.topic }}</span></div>{% endfor %}
+{% if sel.rem|length > 12 %}<p class="note">ועוד {{ sel.rem|length - 12 }}.</p>{% endif %}
+<form method="post" style="margin-top:10px"><input type="hidden" name="b" value="{{ sel.b }}"><input type="hidden" name="f" value="{{ sel.key }}"><input type="hidden" name="ch" value="{{ sel.ch }}"><button name="action" value="send">שלח תזכורת עכשיו למפקח</button></form>
+{% else %}<p class="note">אין החלטות או נושאים לידיעה בנושא שמקושר לפרק הזה.</p>{% endif %}
+{% else %}<p class="note">משבצת עם יהלום היא מקצוע שהעבודה בו מגיעה לקומה, ויש לו החלטות או נושאים לידיעה מהפרוטוקולים.</p>{% endif %}
+</section>
+<p class="note">השלד לפי הסעיף של כל קומה בחשבון. בשאר המקצועות החשבון מפרט לפי אזור (מרתפים, דירות, קרקע, גגות) ולא לפי קומה, ולכן כל קומות האזור מקבלות אותו אחוז, ורק בקומה שהשלד שלה הושלם. הכנות ביציקה הולכות עם השלד של הקומה. הנושאים מקושרים לפרקים לפי השם, כמו בלוח הבקרה.</p>
+{% endif %}
+</div>""", s=s, bm=bm, cols=cols, sel=sel, state_label=MAP_STATE_LABEL)
 
 
 @app.route("/sites/<int:site_id>/supervisor-board")
@@ -14067,7 +14320,7 @@ def supervisor_board(site_id):
 {% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if chapters_wait %}<a href="{{ url_for('site_payments', site_id=s['id']) }}#approve-h" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש לאשר את החלוקה של החשבון לפרקים, כדי שישמש בניבוי<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if due %}<a href="{{ url_for('site_payments', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">להעלאה</span></a>
-{% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
+{% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
 <div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
 
 <h2 id="fc-h">נושאים שצפויים להיתקע בישיבה הבאה <span class="note">{% if fc.kind %}פרוטוקולי {{ fc.kind }}{% endif %}</span></h2>
