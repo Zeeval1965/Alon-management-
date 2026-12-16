@@ -13396,7 +13396,8 @@ def invoice_check(site_id):
     grid = [{"name": ch, "cells": [round(d[no][0] / d[no][1]) if no in d and d[no][1] else None for no in nos]}
             for ch, d in sorted(chapters.items(), key=lambda x: x[0])]
     return {"rows": rows, "grid": grid, "heads": [f"{r['month'][5:]}/{r['month'][2:4]}" for r in inv],
-            "ok": all(not r["issues"] for r in rows)}
+            "ok": all(not r["issues"] for r in rows),
+            "unchecked": sum(1 for r in rows if r["match"] is None)}
 
 
 @app.route("/sites/<int:site_id>/payments", methods=["GET", "POST"])
@@ -13518,10 +13519,10 @@ def site_payments(site_id):
 {% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2">אין לוח זמנים</span>{% endfor %}</div>
 {% if check %}
 <h2 id="check-h">בקרת קליטה לפי חודשים</h2>
-<p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
+<p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו ואין חודש חסר. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
 <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;background:#fff;white-space:nowrap">
 <thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
-{% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓{% endif %}</td></tr>{% endfor %}
+{% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓ להעלות שוב להשוואה{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 <details style="margin:10px 0"><summary>אחוז ששולם לפי פרק וחודש</summary>
 <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:13px;background:#fff;white-space:nowrap">

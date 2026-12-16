@@ -305,6 +305,16 @@ class InvoiceCheckTests(AppTestCase):
         self.assertIn("1 סעיפים ירדו באחוז", txt)
         self.assertIn("סכום הסעיפים שונה מסיכום החשבון", txt)
 
+    def test_old_upload_without_totals_asks_to_upload_again(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-10')")
+            A.db().execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                           "VALUES (1,1,'a','פרק','סעיף',10,100)")
+            A.db().commit()
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertIn("1 מהם נקלטו לפני שנוספה ההשוואה לסיכום", h)
+        self.assertIn("להעלות שוב להשוואה", h)
+
 
 class TopicWordsTests(unittest.TestCase):
     def test_marks_and_prefixes(self):
