@@ -601,6 +601,7 @@ def init_db():
                  "ALTER TABLE sites ADD COLUMN mail_keyword TEXT",
                  "ALTER TABLE contacts ADD COLUMN password_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN is_admin INTEGER DEFAULT 0",
+                 "ALTER TABLE contacts ADD COLUMN must_change_password INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN is_guest INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN guest_token_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
@@ -3526,7 +3527,7 @@ def access_decision(me, endpoint, view_args, method):
         return None
     if me is None:
         return "login"
-    if me["is_admin"] or endpoint in ("switch_site", "choose_site", "my_items", "desk"):  # they check the person's own sites themselves
+    if me["is_admin"] or endpoint in ("switch_site", "choose_site", "my_items", "desk", "change_password"):  # they check the person's own sites themselves
         return None
     if endpoint in MANAGER_ENDPOINTS:
         return None if is_manager(me) else 403
@@ -3563,6 +3564,9 @@ def require_access():
             return redirect(url_for("choose_site"))
         if mine:
             return redirect(url_for("site_view", site_id=mine[0]["id"]))
+    if me is not None and me["must_change_password"] and request.endpoint not in (
+            "change_password", "logout", "login", "static") and request.endpoint not in PUBLIC_ENDPOINTS:
+        return redirect(url_for("change_password"))  # signed in with a temporary password: choose one first
     decision = access_decision(me, request.endpoint, request.view_args, request.method)
     if decision == "login":
         return redirect(url_for("login"))
@@ -3573,7 +3577,7 @@ def require_access():
 
 # The active site: the one this sign-in works on (session["last_site_id"]). Opening a page of another site asks
 # first, and a change sent from an old tab of another site is not saved, so nothing goes to the wrong site.
-SITE_LOCK_FREE = {"switch_site", "choose_site", "logout", "login", "static", "my_items", "desk"}
+SITE_LOCK_FREE = {"switch_site", "choose_site", "logout", "login", "static", "my_items", "desk", "change_password"}
 
 
 def _app_page_site(url):
@@ -3763,6 +3767,8 @@ def login():
         row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
             start_session(row["id"])
+            if row["must_change_password"]:
+                return redirect(url_for("change_password"))
             if row["is_admin"]:
                 return redirect(url_for("sites"))
             if desk_kind(row):
@@ -7209,6 +7215,7 @@ def site_contacts(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     rows = db().execute(
         """SELECT c.id, c.first_name, c.last_name, c.org, c.phone, c.mobile, c.email,
+                  c.password_hash IS NOT NULL AS has_login, COALESCE(c.must_change_password, 0) AS pw_temp, c.is_admin,
                   GROUP_CONCAT(m.site_role, ', ') AS site_roles
            FROM contacts c JOIN memberships m ON m.contact_id = c.id
            WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
@@ -7223,20 +7230,195 @@ def site_contacts(site_id):
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import', site_id=s['id']) }}">ייבוא או עדכון רשימת אנשי הקשר של האתר מקובץ</a></p>
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
-{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'להסיר את האנשים שסומנו מהאתר {{ s['name'] }} בלבד? הם יישארו באתרים האחרים.')">{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var l=event.submitter&&event.submitter.dataset.login;if(l){return l==='open'||confirm('לקבוע סיסמה זמנית חדשה? הסיסמה הנוכחית של האדם תפסיק לעבוד.')}var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'להסיר את האנשים שסומנו מהאתר {{ s['name'] }} בלבד? הם יישארו באתרים האחרים.')">{% endif %}
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
 <th>שם</th><th>ארגון</th><th>תפקיד באתר</th>{% if show_phone %}<th>טלפון</th><th>נייד</th>{% endif %}{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
 <td><a href="{{ url_for('contact_card', site_id=s['id'], contact_id=r['id']) }}">{{ r['first_name'] }} {{ r['last_name'] or '' }}</a>{% if open_by.get(r['id']) %} <span class="note">· {{ open_by[r['id']] }} פתוחות</span>{% endif %}</td><td>{{ r['org'] or '' }}</td>
 <td>{{ r['site_roles'] }}</td>{% if show_phone %}<td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% endif %}{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
 {% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}
+{% if is_admin and r['id'] != me_id %}<button type="submit" class="secondary" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="{{ 'reset' if r['has_login'] else 'open' }}" title="{{ 'יש לו כניסה' ~ (' (עוד לא בחר סיסמה)' if r['pw_temp'] else '') ~ '. נקבע סיסמה זמנית חדשה' if r['has_login'] else 'נקבע סיסמה זמנית, שתוצג לך פעם אחת' }}">{{ 'סיסמה חדשה' if r['has_login'] else 'פתיחת כניסה' }}</button>{% if r['has_login'] %} <span class="note">{{ 'מנהל מערכת' if r['is_admin'] else ('ממתין לבחירת סיסמה' if r['pw_temp'] else 'יש כניסה') }}</span>{% endif %} {% endif %}
 {% if is_admin %}<button type="submit" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>{% else %}<form method="post" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" style="display:inline"><button>הסר מהאתר</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
 {% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>הסרת הנבחרים מהאתר</button> <span class="note">ההסרה חלה על האתר {{ s['name'] }} בלבד; האנשים נשארים באתרים האחרים שלהם. מנהל המערכת לא מוסר.</span></p>{% endif %}
 {% if is_admin %}</form>{% endif %}
 """, rows=rows, s=s, url_for=url_for, can_edit=can_edit, missing=missing, open_by=open_by,
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
         show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
-        is_admin=bool(current_contact()["is_admin"]))
+        is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"])
+
+
+# ---------- opening a login for a contact (from the site's contacts table) ----------
+TEMP_PW_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: read aloud or copied by hand
+PASSWORD_MIN = 8
+
+
+def temp_password():
+    return "".join(secrets.choice(TEMP_PW_CHARS) for _ in range(10))
+
+
+# A first explanation by role, sent with the first password (and shown on the screen that opens the login).
+ROLE_GUIDES = {
+    "supervisor": ("מפקח", [
+        "אחרי הכניסה נפתח לוח הבקרה של האתר. פס אדום בראש הדף מראה פרוטוקול חדש שממתין לאישורך.",
+        "פרוטוקולים לאישור: עוברים על הפרוטוקול פריט אחר פריט, מכריעים בכפילויות ובהמשכיות, ומאשרים. רק אחרי האישור המשימות מתפרסמות לכולם.",
+        "יעדים השבוע (בלוח הבקרה): משימות שהיעד שלהן ב-7 הימים הקרובים. משם עוברים ל\"הכנה לישיבה הבאה\", סדר יום לפי נושא שאפשר להדפיס.",
+        "לוח בקרה מפקח: נושאים בסיכון, משימות קריטיות, ועל מי הכדור.",
+        "משימות וחיפוש: כל סעיפי הפרוטוקולים, עם סינון לפי סטטוס, נושא ואחראי.",
+        "ביצוע וכסף: חשבונות חודשיים, לוח זמנים ומפת בניינים. פיקוח: דוחות הפיקוח.",
+        "ניהול אתר: כל שאר המסכים, כמו אנשי קשר, קליטת פרוטוקולים, כפילויות ושליחת קישורים.",
+    ]),
+    "pm_dev": ("מנהל פרויקט (יזם)", [
+        "אחרי הכניסה נפתח לוח הבקרה של האתר: נושאים למעקב, משימות פתוחות ומה באיחור.",
+        "אינדקס החלטות: כל ההחלטות והסעיפים לידיעה, לפי גורם.",
+        "פרוטוקולים: כל הפרוטוקולים שפורסמו באתר, לקריאה.",
+        "פיקוח: דוחות הפיקוח. תוכניות: הגרסאות האחרונות לפי מקצוע.",
+    ]),
+    "contractor": ("קבלן", [
+        "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך.",
+        "השבוע: משימות שלך שהיעד שלהן בשבוע הקרוב. באיחור אצלי: משימות שעבר היעד שלהן.",
+        "מחכה לאחרים: משימות שכתוב בהן שהן ממתינות לתוכנית, לאישור או לתשובה.",
+        "החלטות ולידיעה: מה שהוחלט בפרוטוקולים ונוגע אליך. החלטה מחייבת גם בלי אישור קבלה.",
+        "המשימות שלי: הרשימה המלאה מכל האתרים. בכל משימה אפשר להוסיף הערה (מה נעשה, מה חסר, מתי יסתיים), וההערה נשלחת למפקח.",
+        "תוכניות, ולוח זמנים וקומות: הגרסה האחרונה של כל תוכנית, ומצב הביצוע לפי קומה.",
+    ]),
+    "consultant": ("יועץ", [
+        "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך.",
+        "שאלות מהשטח: משימות שלך שעלו בפרוטוקולי ביצוע ומחכות לתשובתך.",
+        "הגשות לאישור: מפרטים, דוגמאות ותוכניות שעליך להגיש. מהתכנון: משימות שלך מפרוטוקולי תכנון.",
+        "החלטות במקצוע שלי: מה שהוחלט בפרוטוקולים ונוגע למקצוע שלך.",
+        "המשימות שלי: הרשימה המלאה מכל האתרים. בכל משימה אפשר להוסיף הערה, וההערה נשלחת למפקח.",
+        "תוכניות: הגרסה האחרונה של כל תוכנית.",
+    ]),
+    "viewer": ("צופה", [
+        "אחרי הכניסה נפתח לוח הבקרה של האתר: נושאים למעקב, משימות פתוחות ומה באיחור.",
+        "אינדקס החלטות: ההחלטות והסעיפים לידיעה מהפרוטוקולים.",
+        "תוכניות: הגרסאות האחרונות. התקדמות: מצב הבנייה לפי קומה ושלב.",
+        "כשפרוטוקול חדש מתפרסם, מופיעה על כך הודעה בראש הדף.",
+    ]),
+    "admin": ("מנהל מערכת", [
+        "אחרי הכניסה נפתח \"בית מנהל מערכת\": מה תקוע בקליטה ומה מחכה לך, וטבלה של כל האתרים.",
+        "ניהול כללי: ייבוא אנשי קשר, מיפוי תפקידים, יומן קליטה, תור מנהל והגדרות.",
+        "בכל אתר: לוח הבקרה, פרוטוקולים לאישור וניהול אתר, כמו המפקח.",
+        "פתיחת כניסה לאדם: ניהול אתר ← אנשי קשר ← \"פתיחת כניסה\" בשורה שלו.",
+    ]),
+}
+
+
+def role_guide(contact, site_id):
+    """(title, lines) of the first explanation that fits the person's role on this site."""
+    roles = roles_on_site(contact, site_id)
+    if contact["is_admin"]:
+        key = "admin"
+    elif roles & set(SITE_LEAD_ROLES):
+        key = "supervisor"
+    elif PM_DEV in roles:
+        key = "pm_dev"
+    elif roles & DESK_CONTRACTOR_ROLES:
+        key = "contractor"
+    elif roles & DESK_CONSULTANT_ROLES:
+        key = "consultant"
+    else:
+        key = "viewer"
+    return ROLE_GUIDES[key]
+
+
+def role_guide_text(contact, site_id):
+    title, lines = role_guide(contact, site_id)
+    return f"איך מתחילים ({title}):\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(lines, 1))
+
+
+def send_login_mail(contact, subject, body):
+    """Sends the user name and first password to the person straight away, when the administrator opens the login
+    (never through the outbox, so the password is not stored, and not redirected by APP_DEV_MODE: it is asked for by
+    hand, for that person). APP_MAIL_TEST_TO still redirects it. Returns (sent, address, reason it was not sent)."""
+    import mail_sender
+    to = os.environ.get("APP_MAIL_TEST_TO") or contact["email"]
+    try:
+        result, _ = mail_sender.deliver(to, subject, body)
+    except Exception as e:  # network or authorization: the administrator passes the details on by hand
+        return False, to, f"שגיאה בשליחה ({type(e).__name__})"
+    if result != "sent":
+        return False, to, "שליחת דוא\"ל עדיין כבויה באתר (APP_MAIL_SEND_ENABLED)"
+    return True, to, ""
+
+
+@app.route("/sites/<int:site_id>/contacts/<int:contact_id>/login", methods=["POST"])
+def contact_login_open(site_id, contact_id):
+    """Administrator only (not in SECTION_OF): gives a contact of this site a login with a temporary password,
+    shown once on screen to pass on; the person must choose their own password at the first sign-in. On a contact who
+    already has a login it sets a new temporary password (the old one stops working)."""
+    me = current_contact()
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    c = db().execute("SELECT c.* FROM contacts c JOIN memberships m ON m.contact_id = c.id WHERE c.id=? AND m.site_id=?",
+                     (contact_id, site_id)).fetchone() or abort(404)
+    if c["id"] == me["id"] or c["is_guest"]:
+        abort(400)
+    if not c["email"] or c["email"].endswith("@contact.invalid"):
+        flash(f"ל{c['first_name'] or ''} {c['last_name'] or ''} אין כתובת דוא\"ל. יש להוסיף אותה בעריכה ואז לפתוח כניסה.")
+        return redirect(url_for("site_contacts", site_id=site_id))
+    had = c["password_hash"] is not None
+    pw = temp_password()
+    db().execute("UPDATE contacts SET password_hash=?, must_change_password=1 WHERE id=?",
+                 (generate_password_hash(pw), contact_id))
+    name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
+    audit(site_id, "סיסמה זמנית חדשה" if had else "פתיחת כניסה למערכת", f"{name} ({c['email']})")
+    db().commit()
+    roles = ", ".join(sorted(roles_on_site(c, site_id)))
+    login_url = url_for("login", _external=True)
+    message = (f"שלום {c['first_name'] or name},\nנפתחה לך כניסה למערכת ניהול הפרוטוקולים של {s['name']}.\n"
+               f"כתובת: {login_url}\nשם משתמש (דוא\"ל): {c['email']}\nסיסמה ראשונה: {pw}\n"
+               "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n\n" + role_guide_text(c, site_id))
+    sent, sent_to, send_error = send_login_mail(c, f"כניסה למערכת ניהול הפרוטוקולים - {s['name']}", message)
+    resp = app.make_response(page("כניסה למערכת: " + name, """
+<div class="panel" style="max-width:620px">
+<p style="margin:0 0 8px"><b>{{ 'נקבעה סיסמה זמנית חדשה ל' if had else 'נפתחה כניסה ל' }}{{ name }}</b>{% if roles %} · {{ roles }}{% endif %}</p>
+{% if sent %}<p class="flash" style="background:#E8F5E9;color:#1B5E20">✓ שם המשתמש והסיסמה הראשונה נשלחו בדוא"ל אל <bdi>{{ sent_to }}</bdi>.</p>
+{% else %}<p class="flash">הדוא"ל לא נשלח: {{ send_error }}. העבר לו את הפרטים שלמטה בעצמך.</p>{% endif %}
+<p class="note" style="margin:0 0 10px">הסיסמה מוצגת כאן פעם אחת בלבד. בכניסה הראשונה הוא יחויב לבחור סיסמה משלו.{% if had %} הסיסמה הקודמת שלו כבר לא עובדת.{% endif %}</p>
+<table><tr><th>כתובת</th><td><bdi>{{ login_url }}</bdi></td></tr><tr><th>דוא"ל</th><td><bdi>{{ email }}</bdi></td></tr>
+<tr><th>סיסמה זמנית</th><td><b style="font-family:monospace;font-size:20px;letter-spacing:1px"><bdi>{{ pw }}</bdi></b></td></tr></table>
+<p style="margin:14px 0 4px"><b>הודעה מוכנה להעתקה</b></p>
+<textarea id="lmsg" rows="16" readonly style="width:100%">{{ message }}</textarea>
+<p style="display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 0"><button type="button" onclick="var t=document.getElementById('lmsg');t.select();navigator.clipboard&&navigator.clipboard.writeText(t.value);this.textContent='הועתק'">העתקת ההודעה</button>
+<a href="{{ url_for('site_contacts', site_id=s['id']) }}" style="align-self:center">חזרה לאנשי הקשר</a></p></div>
+""", s=s, name=name, roles=roles, email=c["email"], pw=pw, had=had, login_url=login_url, message=message,
+        sent=sent, sent_to=sent_to, send_error=send_error))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/change-password", methods=["GET", "POST"])
+def change_password():
+    """Anyone signed in chooses their own password; required right after signing in with a temporary one."""
+    me = current_contact()
+    if me is None or me["is_guest"]:
+        return redirect(url_for("login"))
+    error = ""
+    forced = bool(me["must_change_password"])
+    if request.method == "POST":
+        new, again = request.form.get("new") or "", request.form.get("again") or ""
+        if not forced and not check_password_hash(me["password_hash"] or "", request.form.get("current") or ""):
+            error = "הסיסמה הנוכחית שגויה"
+        elif len(new) < PASSWORD_MIN:
+            error = f"הסיסמה צריכה להיות באורך {PASSWORD_MIN} תווים לפחות"
+        elif new != again:
+            error = "שתי הסיסמאות אינן זהות"
+        elif check_password_hash(me["password_hash"] or "", new):
+            error = "יש לבחור סיסמה שונה מהסיסמה הזמנית"
+        else:
+            db().execute("UPDATE contacts SET password_hash=?, must_change_password=0 WHERE id=?",
+                         (generate_password_hash(new), me["id"]))
+            db().commit()
+            flash("✓ הסיסמה נשמרה")
+            return redirect(url_for("sites"))
+    return page("בחירת סיסמה", """
+{% if forced %}<p class="note">נכנסת עם סיסמה זמנית. לפני שממשיכים, בחר סיסמה משלך.</p>{% endif %}
+{% if error %}<p class="flash">{{ error }}</p>{% endif %}
+<form method="post" class="panel" style="max-width:420px;display:flex;flex-direction:column;gap:10px">
+{% if not forced %}<label>הסיסמה הנוכחית <input name="current" type="password" required autocomplete="current-password"></label>{% endif %}
+<label>סיסמה חדשה ({{ pw_min }} תווים לפחות) <input name="new" type="password" required minlength="{{ pw_min }}" autocomplete="new-password"></label>
+<label>שוב, לאימות <input name="again" type="password" required minlength="{{ pw_min }}" autocomplete="new-password"></label>
+<button>שמירה</button></form>""", forced=forced, error=error, pw_min=PASSWORD_MIN)
 
 
 @app.route("/contacts/bulk-delete", methods=["POST"])
