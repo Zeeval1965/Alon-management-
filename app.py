@@ -7256,21 +7256,26 @@ def site_contacts(site_id):
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import', site_id=s['id']) }}">ייבוא או עדכון רשימת אנשי הקשר של האתר מקובץ</a></p>
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
-{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var l=event.submitter&&event.submitter.dataset.login;if(l){return l==='open'||l==='access'||confirm('לקבוע סיסמה זמנית חדשה? הסיסמה הנוכחית של האדם תפסיק לעבוד.')}var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'להסיר את האנשים שסומנו מהאתר {{ s['name'] }} בלבד? הם יישארו באתרים האחרים.')">{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var l=event.submitter&&event.submitter.dataset.login;if(l){return l==='open'||l==='access'||l==='role'||confirm('לקבוע סיסמה זמנית חדשה? הסיסמה הנוכחית של האדם תפסיק לעבוד.')}var d=event.submitter&&event.submitter.dataset.detach;return confirm(d?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'להסיר את האנשים שסומנו מהאתר {{ s['name'] }} בלבד? הם יישארו באתרים האחרים.')">{% endif %}
 <table><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות"></th>{% endif %}
 <th>שם</th><th>ארגון</th><th>תפקיד באתר</th>{% if show_phone %}<th>טלפון</th><th>נייד</th>{% endif %}{% if show_email %}<th>דוא"ל</th>{% endif %}{% if can_edit %}<th></th>{% endif %}</tr>
 {% for r in rows %}<tr>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}"></td>{% endif %}
 <td><a href="{{ url_for('contact_card', site_id=s['id'], contact_id=r['id']) }}">{{ r['first_name'] }} {{ r['last_name'] or '' }}</a>{% if open_by.get(r['id']) %} <span class="note">· {{ open_by[r['id']] }} פתוחות</span>{% endif %}</td><td>{{ r['org'] or '' }}</td>
 <td>{{ r['site_roles'] }}</td>{% if show_phone %}<td>{{ r['phone'] or '' }}</td><td>{{ r['mobile'] or '' }}</td>{% endif %}{% if show_email %}<td>{{ r['email'] or '' }}</td>{% endif %}
 {% if can_edit %}<td>{% if r['id'] in editable %}<a href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכה</a>{% endif %}
-{% if is_admin and r['id'] != me_id %}<button type="submit" class="secondary" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="{{ 'reset' if r['has_login'] else 'open' }}" title="{{ 'יש לו כניסה' ~ (' (עוד לא בחר סיסמה)' if r['pw_temp'] else '') ~ '. נקבע סיסמה זמנית חדשה' if r['has_login'] else 'נקבע סיסמה זמנית, שתוצג לך פעם אחת' }}">{{ 'סיסמה חדשה' if r['has_login'] else 'פתיחת כניסה' }}</button>{% if r['has_login'] %} <span class="note">{{ 'מנהל מערכת' if r['is_admin'] else ('אין גישה לאתר זה' if r['no_access'] else ('ממתין לבחירת סיסמה' if r['pw_temp'] else 'יש כניסה')) }}</span>{% if not r['is_admin'] %} <button type="submit" class="secondary" formaction="{{ url_for('contact_site_access', site_id=s['id'], contact_id=r['id']) }}" data-login="access">{{ 'תן גישה לאתר' if r['no_access'] else 'בטל גישה לאתר' }}</button>{% endif %}{% endif %} {% endif %}
+{% if is_admin and r['id'] != me_id %}{% set cur = (r['site_roles'] or '').split(', ') %}<select name="sysrole_{{ r['id'] }}" aria-label="תפקיד במערכת" title="תפקיד במערכת: קובע את דף הבית ומה רואים">
+<option value="">{{ 'תפקיד: ' ~ r['site_roles'] if cur|length != 1 or cur[0] not in sys_roles else 'תפקיד במערכת' }}</option>
+{% for v, label in sys_role_labels %}<option value="{{ v }}"{% if cur == [v] %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<button type="submit" class="secondary" formaction="{{ url_for('contact_system_role', site_id=s['id'], contact_id=r['id']) }}" data-login="role">שמירת תפקיד</button>
+<button type="submit" class="secondary" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="{{ 'reset' if r['has_login'] else 'open' }}" title="{{ 'יש לו כניסה' ~ (' (עוד לא בחר סיסמה)' if r['pw_temp'] else '') ~ '. נקבע סיסמה זמנית חדשה' if r['has_login'] else 'נקבע סיסמה זמנית, שתוצג לך פעם אחת' }}">{{ 'סיסמה חדשה' if r['has_login'] else 'פתיחת כניסה' }}</button>{% if r['has_login'] %} <span class="note">{{ 'מנהל מערכת' if r['is_admin'] else ('אין גישה לאתר זה' if r['no_access'] else ('ממתין לבחירת סיסמה' if r['pw_temp'] else 'יש כניסה')) }}</span>{% if not r['is_admin'] %} <button type="submit" class="secondary" formaction="{{ url_for('contact_site_access', site_id=s['id'], contact_id=r['id']) }}" data-login="access">{{ 'תן גישה לאתר' if r['no_access'] else 'בטל גישה לאתר' }}</button>{% endif %}{% endif %} {% endif %}
 {% if is_admin %}<button type="submit" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>{% else %}<form method="post" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" style="display:inline"><button>הסר מהאתר</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}</table>
 {% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button>הסרת הנבחרים מהאתר</button> <span class="note">ההסרה חלה על האתר {{ s['name'] }} בלבד; האנשים נשארים באתרים האחרים שלהם. מנהל המערכת לא מוסר.</span></p>{% endif %}
 {% if is_admin %}</form>{% endif %}
 """, rows=rows, s=s, url_for=url_for, can_edit=can_edit, missing=missing, open_by=open_by,
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
         show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
-        is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"])
+        is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"],
+        sys_role_labels=SYSTEM_ROLE_LABELS, sys_roles=dict(SYSTEM_ROLE_LABELS))
 
 
 # ---------- opening a login for a contact (from the site's contacts table) ----------
@@ -7383,6 +7388,9 @@ def contact_login_open(site_id, contact_id):
         flash(f"ל{c['first_name'] or ''} {c['last_name'] or ''} אין כתובת דוא\"ל. יש להוסיף אותה בעריכה ואז לפתוח כניסה.")
         return redirect(url_for("site_contacts", site_id=site_id))
     had = c["password_hash"] is not None
+    chosen = _chosen_system_role(contact_id)
+    if chosen:
+        set_site_role(site_id, contact_id, chosen)
     pw = temp_password()
     db().execute("UPDATE contacts SET password_hash=?, must_change_password=1 WHERE id=?",
                  (generate_password_hash(pw), contact_id))
@@ -7392,6 +7400,8 @@ def contact_login_open(site_id, contact_id):
     db().execute("UPDATE memberships SET no_access=0 WHERE contact_id=? AND site_id=?", (contact_id, site_id))
     name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
     audit(site_id, "סיסמה זמנית חדשה" if had else "פתיחת כניסה למערכת", f"{name} ({c['email']})")
+    if chosen:
+        audit(site_id, "שינוי תפקיד במערכת", f"{name} ({c['email']}): {chosen}")
     db().commit()
     roles = ", ".join(sorted(roles_on_site(c, site_id)))
     login_url = url_for("login", _external=True)
@@ -7418,6 +7428,46 @@ def contact_login_open(site_id, contact_id):
         sent=sent, sent_to=sent_to, send_error=send_error, seen=seen, unseen=unseen, c_admin=bool(c["is_admin"])))
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# The roles the system knows, as offered when opening a login: each one decides the home screen and what is seen
+SYSTEM_ROLE_LABELS = [("מפקח", "מפקח"), (PM_DEV, PM_DEV), (PM_CON, PM_CON), ("קבלן", "קבלן"), (FOREMAN, FOREMAN),
+                      ("יועצים", "יועץ"), ("יזם", "יזם"), ("נציגות", "נציגות"), ("בעלי דירות", "בעלי דירות")]
+
+
+def set_site_role(site_id, contact_id, role):
+    """The person's role on this site becomes this one system role (free-text roles from a contacts file go;
+    the job title on the contact card stays). Access to the site and mail frequency are kept."""
+    rows = db().execute("SELECT id, site_role FROM memberships WHERE site_id=? AND contact_id=? ORDER BY id",
+                        (site_id, contact_id)).fetchall()
+    if not rows or [r["site_role"] for r in rows] == [role]:
+        return False
+    keep = next((r for r in rows if r["site_role"] == role), rows[0])
+    db().execute(f"DELETE FROM memberships WHERE site_id=? AND contact_id=? AND id!=?", (site_id, contact_id, keep["id"]))
+    db().execute("UPDATE memberships SET site_role=? WHERE id=?", (role, keep["id"]))
+    return True
+
+
+def _chosen_system_role(contact_id):
+    role = (request.form.get(f"sysrole_{contact_id}") or "").strip()
+    return role if role in dict(SYSTEM_ROLE_LABELS) else ""
+
+
+@app.route("/sites/<int:site_id>/contacts/<int:contact_id>/role", methods=["POST"])
+def contact_system_role(site_id, contact_id):
+    """Administrator only (not in SECTION_OF): sets the person's system role on this site, without a new password."""
+    s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    c = db().execute("SELECT c.first_name, c.last_name, c.email FROM contacts c JOIN memberships m ON m.contact_id=c.id "
+                     "WHERE c.id=? AND m.site_id=?", (contact_id, site_id)).fetchone() or abort(404)
+    role = _chosen_system_role(contact_id)
+    name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
+    if not role:
+        flash("יש לבחור תפקיד מהרשימה")
+    elif set_site_role(site_id, contact_id, role):
+        audit(site_id, "שינוי תפקיד במערכת", f"{name} ({c['email']}): {role}")
+        db().commit()
+        flash(f"{name}: התפקיד ב{s['name']} הוא עכשיו {role}")
+    return redirect(url_for("site_contacts", site_id=site_id))
 
 
 def login_sites(contact_id):

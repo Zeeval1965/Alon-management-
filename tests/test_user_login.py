@@ -123,3 +123,43 @@ class LoginSiteAccessTests(AppTestCase):
             c = d.execute("SELECT * FROM contacts WHERE id=?", (self.cid,)).fetchone()
             self.assertEqual(A.roles_on_site(c, self.s2), set())
             self.assertEqual(A.roles_on_site(c, 1), {"יועצים"})
+
+
+class SystemRoleTests(AppTestCase):
+    """The administrator chooses the person's system role when opening a login, or later from the same row."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('ron@test','רון','אשואל')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'מנהל בים')", (cid,))
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'תיאום מערכות')", (cid,))
+            d.commit()
+        self.cid = cid
+
+    def roles(self):
+        with A.app.app_context():
+            return {r[0] for r in A.db().execute("SELECT site_role FROM memberships WHERE contact_id=?", (self.cid,))}
+
+    def test_picker_shows_current_free_text(self):
+        h = self.login("admin@test").get("/sites/1/contacts").get_data(as_text=True)
+        self.assertIn(f'name="sysrole_{self.cid}"', h)
+        self.assertIn(f"/sites/1/contacts/{self.cid}/role", h)
+
+    def test_open_with_chosen_role(self):
+        with mock.patch("mail_sender.deliver", return_value=("sent", "x")) as m:
+            self.login("admin@test").post(f"/sites/1/contacts/{self.cid}/login", data={f"sysrole_{self.cid}": "קבלן"})
+        self.assertEqual(self.roles(), {"קבלן"})
+        self.assertIn("איך מתחילים (קבלן)", m.call_args[0][2])
+
+    def test_change_role_later(self):
+        a = self.login("admin@test")
+        a.post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "יועצים"})
+        self.assertEqual(self.roles(), {"יועצים"})
+        a.post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "not-a-role"})
+        self.assertEqual(self.roles(), {"יועצים"})
+
+    def test_supervisor_cannot_change_role(self):
+        r = self.login("sup@test").post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "מפקח"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.roles(), {"מנהל בים", "תיאום מערכות"})
