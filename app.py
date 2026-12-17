@@ -1902,7 +1902,7 @@ def membership_freq(membership_id):
 
 
 QUEUE_CSS = """<style>
-.qwrap{max-width:780px}
+.qwrap{max-width:none}
 .qgrp{background:#fff;border:1px solid var(--line);border-radius:12px;margin:0 0 14px;overflow:hidden}
 .qgrp>header{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px}
 .qgrp>header b{font-size:26px}
@@ -7460,7 +7460,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 body{font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;margin:0;background:#F5F6F8;color:var(--ink);line-height:1.55;font-size:16px}
 a{color:var(--brand-dark)}a:hover{color:var(--graphite)}
 header.top{background:var(--white);border-bottom:1px solid var(--line);position:relative}
-header.top .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:0 20px;min-height:60px;max-width:1440px;margin:0 auto}
+header.top .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:0 20px;min-height:60px;max-width:none;margin:0 auto}
 header.top .brand{text-decoration:none}
 header.top .mark{display:flex;width:34px;height:34px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700;align-items:center;justify-content:center}
 header.top .site-name{font-size:17px}
@@ -7473,7 +7473,7 @@ header.top .out{margin-inline-start:auto;color:var(--gray);text-decoration:none;
 .side a.on{color:var(--red);border-bottom-color:var(--red);font-weight:700}
 .navcnt{display:inline-block;min-width:22px;text-align:center;background:var(--accent);color:var(--accent-ink);border-radius:11px;font-size:13px;font-weight:700;padding:0 6px;margin-inline-start:6px;line-height:20px}
 .shell{display:block}
-main{padding:20px 24px 40px;max-width:1240px;margin:0 auto;width:100%}
+main{padding:20px 24px 40px;max-width:none;margin:0 auto;width:100%;box-sizing:border-box}
 .crumbs{font-size:14px;color:var(--gray);margin:0 0 4px}.crumbs a{color:var(--gray)}
 h1{font-size:26px;line-height:1.25;margin:4px 0 16px;color:var(--ink)}
 h2{font-size:21px;margin:24px 0 8px;color:var(--ink)}
@@ -13041,7 +13041,7 @@ def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
 
 PROTOCOL_SCREEN_TPL = """
 <style>
-.pw{max-width:780px}.pbox{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:0 0 12px}
+.pw{max-width:none}.pbox{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:0 0 12px}
 .pbox h2{margin:0 0 8px;font-size:19px}.psum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:15px}
 .psum div{background:#F3F4F6;border-radius:10px;padding:8px 10px}.psum b{font-size:22px;display:block}.psum .hot{background:#FDECEA}
 .pprog{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--gray);margin-top:8px}.pprog span.bar{flex:1;height:8px;background:#E3E6EB;border-radius:4px;overflow:hidden}.pprog span.bar i{display:block;height:100%;width:0;background:#2E7D32;transition:width .3s}
@@ -14038,7 +14038,7 @@ def site_payments(site_id):
     check = invoice_check(site_id) if invoices else None
     return page("חשבונות ולוח זמנים", """
 <style>
-.pay{max-width:1240px}
+.pay{max-width:none}
 .pay .grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 @media (min-width:1000px){.pay .grid{grid-template-columns:minmax(0,1fr) 300px}}
 .pay .side{display:flex;flex-direction:column;gap:10px}
@@ -14548,7 +14548,7 @@ def plan_vs_paid_page(site_id):
     curve = _curve_svg(pvp) if pvp else None
     return page("לוח זמנים מול תשלומים", """
 <style>
-.pvp{max-width:1240px}
+.pvp{max-width:none}
 .pvp .kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 12px}
 .pvp .kp div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 12px}.pvp .kp b{font-size:26px;display:block;line-height:1.2}.pvp .kp small{color:var(--gray)}
 .pvp .two{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
@@ -14650,19 +14650,19 @@ def building_map_page(site_id):
                                                   for c in (bm["columns"] if bm else [])]
     return page("מפת בניינים", """
 <style>
-.bm{max-width:1280px}
+.bm{max-width:none}
 .bm .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--gray);margin:0 0 10px;align-items:center}
 .bm .lg{display:inline-block;width:18px;height:12px;border-radius:3px;vertical-align:middle;margin-inline-end:5px;box-sizing:border-box}
 .bm .blds{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
-.bm .bld{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow-x:auto;max-width:100%}
+.bm .bld{flex:1 1 560px;min-width:0;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow-x:auto;max-width:100%}
 .bm .bld h2{margin:0 0 8px;font-size:18px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.bm .bld h2 small{font-weight:400;color:var(--gray);font-size:13px}
-.bm table.grid{border-collapse:separate;border-spacing:4px;margin:0}
-.bm table.grid th{font-size:11px;font-weight:600;color:#4A5568;padding:0;text-align:center;width:50px;max-width:50px;line-height:1.2;overflow-wrap:anywhere;vertical-align:bottom}
-.bm table.grid th.fl{text-align:start;white-space:nowrap;font-size:13px;color:#16202B;font-weight:400;padding-inline-end:6px;width:auto;max-width:none;vertical-align:middle}
+.bm table.grid{border-collapse:separate;border-spacing:4px;margin:0;width:100%}
+.bm table.grid th{font-size:11px;font-weight:600;color:#4A5568;padding:0;text-align:center;min-width:50px;line-height:1.2;overflow-wrap:anywhere;vertical-align:bottom}
+.bm table.grid th.fl{text-align:start;white-space:nowrap;font-size:13px;color:#16202B;font-weight:400;padding-inline-end:6px;width:1%;max-width:none;vertical-align:middle}
 .bm table.grid td{padding:0}
-.bm a.c{position:relative;display:block;width:50px;height:32px;border-radius:5px;box-sizing:border-box;text-decoration:none;font-size:11px;line-height:32px;text-align:center}
+.bm a.c{position:relative;display:block;min-width:50px;height:32px;border-radius:5px;box-sizing:border-box;text-decoration:none;font-size:11px;line-height:32px;text-align:center}
 .bm .c-done{background:#334155;color:#fff}.bm .c-now{background:#8FA3BF;color:#fff}.bm .c-next{background:#fff;border:2px dashed #334155;color:#334155}.bm .c-{background:#ECECEA;color:#6B7280}
-.bm .c-na{display:block;width:50px;height:32px;border-radius:5px;background:repeating-linear-gradient(45deg,#F5F5F3,#F5F5F3 4px,#fff 4px,#fff 8px)}
+.bm .c-na{display:block;min-width:50px;height:32px;border-radius:5px;background:repeating-linear-gradient(45deg,#F5F5F3,#F5F5F3 4px,#fff 4px,#fff 8px)}
 .bm a.c.sel{outline:3px solid #1D4ED8;outline-offset:1px}
 .bm .pin{position:absolute;top:-5px;inset-inline-end:-5px;width:13px;height:13px;transform:rotate(45deg);border:2px solid #fff;box-sizing:border-box}
 .bm .pin.d{background:#1D4ED8}.bm .pin.i{background:#C2410C}
@@ -14858,7 +14858,7 @@ def supervisor_board(site_id):
     chapters_wait = bool(pending_chapters(site_id))
     return page("לוח בקרה מפקח", """
 <style>
-.sb{max-width:760px}
+.sb{max-width:none}
 .sb h2{font-size:18px;margin:18px 0 8px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.sb h2 .note{font-weight:400}
 .sb .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .sb .tile{display:flex;flex-direction:column;gap:2px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;color:var(--ink);text-decoration:none;min-height:44px}
