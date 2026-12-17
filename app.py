@@ -625,6 +625,8 @@ def init_db():
                  "ALTER TABLE contacts ADD COLUMN must_change_password INTEGER DEFAULT 0",
                  # 1 = the person belongs to this site (contacts list, tasks) but cannot open it when signed in
                  "ALTER TABLE memberships ADD COLUMN no_access INTEGER DEFAULT 0",
+                 # set once, when a person whose login was opened from a contacts list signs in for the first time
+                 "ALTER TABLE contacts ADD COLUMN first_login_at TEXT",
                  "ALTER TABLE contacts ADD COLUMN is_guest INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN guest_token_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
@@ -3783,6 +3785,43 @@ def _not_found(_):
     return _error_page(404, "הדף לא נמצא", "ייתכן שהקישור ישן או שהרשומה נמחקה.")
 
 
+def note_first_login(row):
+    """The first sign-in of a person invited from a contacts list: kept on the contact (shown in ניהול כללי) and
+    in the audit log of each site they can open."""
+    if row["first_login_at"]:
+        return
+    now = dt.datetime.now().isoformat(timespec="minutes")
+    db().execute("UPDATE contacts SET first_login_at=? WHERE id=? AND first_login_at IS NULL", (now, row["id"]))
+    name = f"{row['first_name'] or ''} {row['last_name'] or ''}".strip() or row["email"]
+    for (site_id,) in db().execute("SELECT DISTINCT site_id FROM memberships WHERE contact_id=? AND COALESCE(no_access,0)=0",
+                                   (row["id"],)).fetchall():
+        audit(site_id, "כניסה ראשונה למערכת", f"{name} ({row['email']})")
+    db().commit()
+
+
+def first_logins(days=30):
+    """(people invited who signed in for the first time in the last `days` days, newest first;
+    people invited who have not signed in yet). Each with the sites they can open."""
+    since = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(timespec="minutes")
+    fresh = (dt.datetime.now() - dt.timedelta(days=3)).isoformat(timespec="minutes")
+
+    def with_sites(rows):
+        out = []
+        for r in rows:
+            seen, _ = login_sites(r["id"])
+            out.append({**dict(r), "sites": seen})
+        return out
+    came = db().execute("""SELECT id, first_name, last_name, email, first_login_at, COALESCE(must_change_password,0) AS pw_temp,
+                                  first_login_at >= ? AS fresh
+                           FROM contacts WHERE first_login_at >= ? AND COALESCE(is_guest,0)=0
+                           ORDER BY first_login_at DESC""", (fresh, since)).fetchall()
+    waiting = db().execute("""SELECT id, first_name, last_name, email FROM contacts
+                              WHERE password_hash IS NOT NULL AND COALESCE(must_change_password,0)=1
+                                AND first_login_at IS NULL AND COALESCE(is_admin,0)=0 AND COALESCE(is_guest,0)=0
+                              ORDER BY first_name, last_name""").fetchall()
+    return with_sites(came), with_sites(waiting)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     error = ""
@@ -3793,6 +3832,7 @@ def login():
         if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
             start_session(row["id"])
             if row["must_change_password"]:
+                note_first_login(row)
                 return redirect(url_for("change_password"))
             if row["is_admin"]:
                 return redirect(url_for("sites"))
@@ -10025,7 +10065,17 @@ def admin_overview():
     counts = {"queue": db().execute("SELECT COUNT(*) FROM admin_queue WHERE COALESCE(status,'') IN ('', 'פתוח')").fetchone()[0],
               "weekly": db().execute("SELECT COUNT(*) FROM meetings WHERE kind='שבועית'").fetchone()[0]}
     hub = hub_groups(APP_HUB, current_contact(), None, counts)
+    came, waiting = first_logins()
     return page("ניהול כללי", HUB_TPL + """
+<div class="panel" id="first-logins">
+<h3 style="margin:0 0 6px">כניסה ראשונה של משתמשים שהוזמנו{% if came|selectattr('fresh')|list %} <span style="display:inline-block;background:#E3F4EA;color:#1B5E20;border-radius:999px;padding:2px 10px;font-size:14px">{% set nf = came|selectattr('fresh')|list|length %}{{ 'חדש אחד' if nf == 1 else nf ~ ' חדשים' }}</span>{% endif %}</h3>
+{% if came %}<table class="cards"><tr><th>שם</th><th>אתרים</th><th>נכנס לראשונה</th><th>סיסמה</th></tr>
+{% for u in came %}<tr{% if u['fresh'] %} style="background:#F1FAF4"{% endif %}><td data-label="שם"><b>{{ u['first_name'] or '' }} {{ u['last_name'] or '' }}</b>{% if u['fresh'] %} <span style="color:#1B5E20;font-size:13px">● חדש</span>{% endif %}<div class="note"><bdi>{{ u['email'] }}</bdi></div></td>
+<td data-label="אתרים">{{ u['sites']|join(', ') }}</td>{% set t = u['first_login_at'] %}<td data-label="נכנס לראשונה">{{ t[8:10] }}.{{ t[5:7] }}.{{ t[2:4] }} {{ t[11:16] }}</td>
+<td data-label="סיסמה">{{ 'עוד לא בחר סיסמה משלו' if u['pw_temp'] else '✓ בחר סיסמה' }}</td></tr>{% endfor %}</table>
+{% else %}<p class="note" style="margin:0">אף משתמש שהוזמן לא נכנס לראשונה ב-30 הימים האחרונים.</p>{% endif %}
+{% if waiting %}<p class="note" style="margin:10px 0 0"><b>הוזמנו וטרם נכנסו ({{ waiting|length }}):</b> {% for u in waiting %}{{ u['first_name'] or '' }} {{ u['last_name'] or '' }}{% if u['sites'] %} ({{ u['sites']|join(', ') }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+</div>
 {% set bad = store.in_code or store.missing_images or store.missing_attachments or store.missing_reviews %}
 <div style="border:2px solid {{ '#C62828' if bad else '#2E7D32' }};background:{{ '#FFEBEE' if bad else '#E8F5E9' }};color:{{ '#B71C1C' if bad else '#1B5E20' }};border-radius:10px;padding:10px 14px;margin:8px 0;font-size:15px">
 <b style="font-size:17px">{{ '⚠' if bad else '✓' }} שמירת תמונות וקבצים: {{ 'יש בעיה' if bad else 'תקין' }}</b><br>
@@ -10079,7 +10129,7 @@ def admin_overview():
 {% else %}<p class="note">אין פריטים הממתינים לבדיקה.</p>{% endfor %}
 <h4>מיילים אחרונים</h4>
 <table class="cards"><tr><th>התקבל</th><th>שולח</th><th>נושא</th><th>סטטוס</th></tr>{% for m in mail_inbox %}<tr><td data-label="התקבל">{{ m['received'] }}</td><td data-label="שולח">{{ m['sender'] }}</td><td data-label="נושא">{{ m['subject'] }}</td><td data-label="סטטוס">{{ m['status'] }}</td></tr>{% else %}<tr><td colspan="4">אין עדיין</td></tr>{% endfor %}</table>
-""", store=storage_status(), rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
+""", store=storage_status(), came=came, waiting=waiting, rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
         headers=headers, field_labels=field_labels, url_for=url_for, hub=hub)
 
 
