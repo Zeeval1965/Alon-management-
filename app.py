@@ -2088,10 +2088,10 @@ SECTION_NAV = """<p class="subnav"><a href="{{ url_for('decisions_view', site_id
 <a href="{{ url_for('progress_view', site_id=site_id) }}">התקדמות</a></p>"""
 PAGE_CSS = """<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>
-body{font-family:Arial;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#292D32}
+body{font-family:Arial;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#0F2E46}
 table{border-collapse:collapse;width:100%}th{background:#F2F2F2;color:#6B6B6B}
 td,th{border:1px solid #ddd;padding:6px;vertical-align:top}
-button{background:#9C5B24;color:#fff;border:0;padding:6px 12px;border-radius:999px}
+button{background:#0F2E46;color:#fff;border:0;padding:6px 12px;border-radius:999px}
 input,textarea,select{padding:4px;margin:2px}
 </style>"""
 
@@ -7273,10 +7273,10 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }}</title>
 <style>
-:root{--graphite:#292D32;--copper:#B87333;--brand:#9C5B24;--brand-dark:#7E4719;--brand-light:#EDE3D8;--accent:#B87333;--accent-ink:#1F1206;--accent-light:#F6EDE3;--bg:#F5F3F0;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#292D32;--white:#FFFFFF;--gray:#5E6168;--gray-light:#EFECE7;--gray-line:#D9D3CA;--line:#E6E1D9;--btn:#9C5B24;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
+:root{--graphite:#0F2E46;--navy-2:#1A4763;--teal:#5FD3C6;--teal-ink:#06312C;--copper:#2A6F97;--brand:#0F2E46;--brand-dark:#1F5F8B;--brand-light:#DCEBF8;--accent:#5FD3C6;--accent-ink:#06312C;--accent-light:#DDF6F2;--bg:#EEF5FA;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#0F2233;--white:#FFFFFF;--gray:#55667A;--gray-light:#EEF3F8;--gray-line:#CFDBE6;--line:#DCE6EF;--btn:#0F2E46;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
 *{box-sizing:border-box}
 body{font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;margin:0;background:#F5F6F8;color:var(--ink);line-height:1.55;font-size:16px}
-a{color:var(--brand-dark)}a:hover{color:#5E3714}
+a{color:var(--brand-dark)}a:hover{color:var(--graphite)}
 header.top{background:var(--white);border-bottom:1px solid var(--line);position:relative}
 header.top .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:0 20px;min-height:60px;max-width:1440px;margin:0 auto}
 header.top .brand{text-decoration:none}
@@ -7384,25 +7384,25 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 @media (max-width:640px){main{padding:12px 10px 32px}h1{font-size:22px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:15px;padding:6px;white-space:normal}input,select,textarea{max-width:100%}button,input[type=submit],select,input:not([type=checkbox]):not([type=radio]){min-height:44px}td a,li a,.subnav a,.note a,.acts a{display:inline-block;min-height:44px;line-height:44px}.acts button{min-height:44px}main .chips a,main .slinks a{min-height:44px}.crumbs a{display:inline-block;padding:13px 0}input[type=checkbox],input[type=radio]{width:24px;height:24px;margin:10px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}
 header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x:hidden}
 .side{order:5;width:100%;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;border-top:1px solid var(--line)}.side a{min-height:48px;flex:0 0 auto;white-space:nowrap}}
-/* app look: graphite top bar, copper actions, pill buttons, soft cards */
+/* app look: night-blue top bar with teal touches, pill buttons, soft cards */
 body{background:var(--bg)}
-header.top{background:var(--graphite);border-bottom:0;border-radius:0 0 22px 22px;box-shadow:0 4px 16px rgba(41,45,50,.22);margin-bottom:6px}
+header.top{background:linear-gradient(135deg,var(--navy-2),var(--graphite));border-bottom:0;border-radius:0 0 22px 22px;box-shadow:0 4px 16px rgba(15,46,70,.25);margin-bottom:6px}
 header.top .site-name,header.top form.switch select{color:#fff}
 header.top form.switch select option{color:var(--ink)}
-header.top form.switch label{color:rgba(255,255,255,.8)}
+header.top form.switch label{color:var(--teal)}
 header.top .out{color:rgba(255,255,255,.85)}header.top .out:hover{color:#fff}
 .side{gap:6px;align-items:center;padding:8px 0}
 .side a{min-height:38px;border:0;border-radius:999px;padding:0 14px;color:#fff;background:rgba(255,255,255,.10);font-weight:600}
 .side a:hover{background:rgba(255,255,255,.26);color:#fff}
-.side a.on{background:var(--brand);color:#fff;border:0}
+.side a.on{background:#fff;color:var(--graphite);border:0}
 button,input[type=submit]{border-radius:999px;padding:8px 18px;font-weight:600}
-button:hover{background:var(--brand-dark)}
-button.secondary{background:var(--brand-light);color:#5E3714;border-color:var(--brand-light)}button.secondary:hover{background:#E3D4C3}
+button:hover{background:#1A4763}
+button.secondary{background:var(--brand-light);color:var(--graphite);border-color:var(--brand-light)}button.secondary:hover{background:#C9DEF2}
 button.danger{border-radius:999px}
 input,select,textarea{border-radius:10px}
 .panel,.kpi,.hub section,.waiting a,.topics a,.wcard,.bcard,.party,.lastprot a,.topicon{border-color:transparent;border-radius:var(--radius);box-shadow:var(--shadow)}
-.kpi:hover,.waiting a:hover,.topics a:hover,.wcard:hover,.bcard:hover,a.kpi:hover{border-color:var(--brand-light);box-shadow:0 4px 18px rgba(156,91,36,.16)}
-.kpi b{color:var(--ink)}.kpi.warn{background:var(--red-light)}.kpi.warn b,.kpi.warn span{color:var(--red)}
+.kpi:hover,.waiting a:hover,.topics a:hover,.wcard:hover,.bcard:hover,a.kpi:hover{border-color:var(--brand-light);box-shadow:0 4px 18px rgba(15,46,70,.14)}
+.kpi{border-top:4px solid var(--copper)!important}.kpi b{color:var(--ink)}.kpi.warn{background:#fff;border-top-color:var(--red)!important}.kpi.warn b,.kpi.warn span{color:var(--red)}
 .waiting b.hot{color:var(--red)}.waiting b.warm{color:#B8460B}
 .chips a{border-color:transparent;box-shadow:var(--shadow)}.chips a.on{background:var(--brand);border-color:var(--brand)}
 .topics a.on,.wcard.on{border:2px solid var(--brand)}.bcard.on,.party.on{outline-color:var(--brand)}
