@@ -2088,10 +2088,10 @@ SECTION_NAV = """<p class="subnav"><a href="{{ url_for('decisions_view', site_id
 <a href="{{ url_for('progress_view', site_id=site_id) }}">התקדמות</a></p>"""
 PAGE_CSS = """<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>
-body{font-family:Arial;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#2563EB}
+body{font-family:Arial;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#292D32}
 table{border-collapse:collapse;width:100%}th{background:#F2F2F2;color:#6B6B6B}
 td,th{border:1px solid #ddd;padding:6px;vertical-align:top}
-button{background:#2563EB;color:#fff;border:0;padding:6px 12px;border-radius:999px}
+button{background:#9C5B24;color:#fff;border:0;padding:6px 12px;border-radius:999px}
 input,textarea,select{padding:4px;margin:2px}
 </style>"""
 
@@ -7273,10 +7273,10 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }}</title>
 <style>
-:root{--brand:#2563EB;--brand-dark:#1D4ED8;--brand-light:#E7EFFF;--accent:#F97316;--accent-ink:#1F0D02;--accent-light:#FFF1E6;--bg:#F2F5FB;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#0F172A;--white:#FFFFFF;--gray:#55607A;--gray-light:#EEF2F8;--gray-line:#D3DAE6;--line:#E2E8F2;--btn:#2563EB;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
+:root{--graphite:#292D32;--copper:#B87333;--brand:#9C5B24;--brand-dark:#7E4719;--brand-light:#EDE3D8;--accent:#B87333;--accent-ink:#1F1206;--accent-light:#F6EDE3;--bg:#F5F3F0;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#292D32;--white:#FFFFFF;--gray:#5E6168;--gray-light:#EFECE7;--gray-line:#D9D3CA;--line:#E6E1D9;--btn:#9C5B24;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
 *{box-sizing:border-box}
 body{font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;margin:0;background:#F5F6F8;color:var(--ink);line-height:1.55;font-size:16px}
-a{color:var(--brand-dark)}a:hover{color:#1E3A8A}
+a{color:var(--brand-dark)}a:hover{color:#5E3714}
 header.top{background:var(--white);border-bottom:1px solid var(--line);position:relative}
 header.top .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:0 20px;min-height:60px;max-width:1440px;margin:0 auto}
 header.top .brand{text-decoration:none}
@@ -7322,8 +7322,8 @@ textarea{width:100%;max-width:900px}
 .filepick .chosen{color:var(--gray);margin:0 8px}.filepick:focus-within label.pick{outline:2px solid #1A56B8}
 @media (max-width:640px){table.cards,table.cards tbody,table.cards tr,table.cards td{display:block;width:100%}table.cards tr:first-child{display:none}table.cards tr{border:1px solid #ddd;border-radius:8px;margin:0 0 10px;padding:6px 10px;background:#fff}table.cards td{border:0;padding:3px 0;min-width:0!important;white-space:normal!important}table.cards td:empty{display:none}table.cards td::before{content:attr(data-label);display:block;color:#5B6470;font-size:12px}}
 .pill{display:inline-block;padding:2px 10px;border-radius:12px;font-size:14px;font-weight:700;background:#E9ECEF;color:#333;white-space:nowrap}
-.s-open{background:#E3F0FF;color:#1B4F8C}.s-prog{background:#E0F5F1;color:#0E6B5B}.s-appr{background:#FFF4D6;color:#7A4F00}
-.s-spec{background:#EFE7FB;color:#5B2C91}.s-recheck{background:#FDE7D2;color:#8A3F00}.s-review{background:#DDF3F7;color:#11657A}
+.s-open{background:#ECEEF2;color:#475467}.s-prog{background:#E3EDFF;color:#1D4FB8}.s-appr{background:#FFEFD9;color:#9A4A00}
+.s-spec{background:#FFEFD9;color:#9A4A00}.s-recheck{background:#FFEFD9;color:#9A4A00}.s-review{background:#FFEFD9;color:#9A4A00}.s-decision{background:#EFE7FD;color:#5B2BB5}.s-late{background:#FDE8E7;color:#B42318}
 .s-hold{background:#E4E4E4;color:#444}.s-info{background:#F4F4F4;color:#555}.s-done{background:#DFF5E3;color:#1D6B33}
 .s-cancel{background:#F0F0F0;color:#666;text-decoration:line-through}
 .hero{margin:0 0 12px;border-radius:8px;overflow:hidden}.hero img{width:100%;height:260px;object-fit:cover;display:block}
@@ -7384,25 +7384,25 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 @media (max-width:640px){main{padding:12px 10px 32px}h1{font-size:22px}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:15px;padding:6px;white-space:normal}input,select,textarea{max-width:100%}button,input[type=submit],select,input:not([type=checkbox]):not([type=radio]){min-height:44px}td a,li a,.subnav a,.note a,.acts a{display:inline-block;min-height:44px;line-height:44px}.acts button{min-height:44px}main .chips a,main .slinks a{min-height:44px}.crumbs a{display:inline-block;padding:13px 0}input[type=checkbox],input[type=radio]{width:24px;height:24px;margin:10px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}
 header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x:hidden}
 .side{order:5;width:100%;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;border-top:1px solid var(--line)}.side a{min-height:48px;flex:0 0 auto;white-space:nowrap}}
-/* app look: blue top bar, pill buttons, soft cards */
+/* app look: graphite top bar, copper actions, pill buttons, soft cards */
 body{background:var(--bg)}
-header.top{background:var(--brand);border-bottom:0;border-radius:0 0 22px 22px;box-shadow:0 4px 16px rgba(37,99,235,.18);margin-bottom:6px}
+header.top{background:var(--graphite);border-bottom:0;border-radius:0 0 22px 22px;box-shadow:0 4px 16px rgba(41,45,50,.22);margin-bottom:6px}
 header.top .site-name,header.top form.switch select{color:#fff}
 header.top form.switch select option{color:var(--ink)}
 header.top form.switch label{color:rgba(255,255,255,.8)}
 header.top .out{color:rgba(255,255,255,.85)}header.top .out:hover{color:#fff}
 .side{gap:6px;align-items:center;padding:8px 0}
-.side a{min-height:38px;border:0;border-radius:999px;padding:0 14px;color:#fff;background:rgba(255,255,255,.14);font-weight:600}
+.side a{min-height:38px;border:0;border-radius:999px;padding:0 14px;color:#fff;background:rgba(255,255,255,.10);font-weight:600}
 .side a:hover{background:rgba(255,255,255,.26);color:#fff}
-.side a.on{background:#fff;color:var(--brand);border:0}
+.side a.on{background:var(--brand);color:#fff;border:0}
 button,input[type=submit]{border-radius:999px;padding:8px 18px;font-weight:600}
 button:hover{background:var(--brand-dark)}
-button.secondary{background:var(--brand-light);color:var(--brand-dark);border-color:var(--brand-light)}button.secondary:hover{background:#D6E4FF}
+button.secondary{background:var(--brand-light);color:#5E3714;border-color:var(--brand-light)}button.secondary:hover{background:#E3D4C3}
 button.danger{border-radius:999px}
 input,select,textarea{border-radius:10px}
 .panel,.kpi,.hub section,.waiting a,.topics a,.wcard,.bcard,.party,.lastprot a,.topicon{border-color:transparent;border-radius:var(--radius);box-shadow:var(--shadow)}
-.kpi:hover,.waiting a:hover,.topics a:hover,.wcard:hover,.bcard:hover,a.kpi:hover{border-color:var(--brand-light);box-shadow:0 4px 18px rgba(37,99,235,.14)}
-.kpi b{color:var(--brand)}.kpi.warn{background:var(--red-light)}.kpi.warn b,.kpi.warn span{color:var(--red)}
+.kpi:hover,.waiting a:hover,.topics a:hover,.wcard:hover,.bcard:hover,a.kpi:hover{border-color:var(--brand-light);box-shadow:0 4px 18px rgba(156,91,36,.16)}
+.kpi b{color:var(--ink)}.kpi.warn{background:var(--red-light)}.kpi.warn b,.kpi.warn span{color:var(--red)}
 .waiting b.hot{color:var(--red)}.waiting b.warm{color:#B8460B}
 .chips a{border-color:transparent;box-shadow:var(--shadow)}.chips a.on{background:var(--brand);border-color:var(--brand)}
 .topics a.on,.wcard.on{border:2px solid var(--brand)}.bcard.on,.party.on{outline-color:var(--brand)}
@@ -8342,7 +8342,7 @@ def _linked_people(site_id):
 STATUS_CLASS = {
     "פתוחה": "s-open", "בטיפול": "s-prog", "ממתינה לאישור": "s-appr", "ממתין למפרט": "s-spec",
     "לבדיקה חוזרת": "s-recheck", "ממתינה לבדיקה": "s-review", "מעוכבת": "s-hold",
-    "לידיעה": "s-info", "בוצע": "s-done", "בוטלה": "s-cancel", DEFERRED_STATUS: "s-hold",
+    "לידיעה": "s-info", "החלטה": "s-decision", "בוצע": "s-done", "בוטלה": "s-cancel", DEFERRED_STATUS: "s-hold",
 }
 SITE_IMAGES = {"הלל הזקן 14": "site-hilel14.jpg"}  # rendering shown in the site header
 
