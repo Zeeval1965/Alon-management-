@@ -987,7 +987,7 @@ class EmailVisibilityTests(AppTestCase):
     def test_supervisor_sees_participant_emails(self):
         html = self.login("sup@test").get("/sites/1/contacts").get_data(as_text=True)
         self.assertIn('<th>דוא"ל</th>', html)
-        self.assertIn("<td>owner@test</td>", html)
+        self.assertIn("<bdi>owner@test</bdi>", html)
 
 
 class BacklogDataTests(AppTestCase):
