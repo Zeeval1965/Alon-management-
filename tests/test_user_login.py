@@ -197,3 +197,34 @@ class InviteTableTests(AppTestCase):
     def test_bulk_invite_admin_only(self):
         r = self.login("sup@test").post("/sites/1/contacts/invite", data={"ids": [str(self.a)]})
         self.assertEqual(r.status_code, 403)
+
+
+class FirstLoginTests(AppTestCase):
+    """The first sign-in of an invited person shows in ניהול כללי; people who signed in before are not listed."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('ron@test','רון','אשואל')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'יועצים')", (self.cid,))
+            d.commit()
+
+    def test_first_login_listed(self):
+        with mock.patch("mail_sender.deliver", return_value=("sent", "x")) as m:
+            self.login("admin@test").post(f"/sites/1/contacts/{self.cid}/login")
+        pw = m.call_args[0][2].split("סיסמה ראשונה: ")[1].split("\n")[0]
+        h = self.login("admin@test").get("/admin").get_data(as_text=True)
+        self.assertIn("הוזמנו וטרם נכנסו (1)", h)
+        A.app.test_client().post("/login", data={"email": "ron@test", "password": pw})
+        h = self.login("admin@test").get("/admin").get_data(as_text=True)
+        self.assertIn("חדש אחד", h)
+        self.assertIn("רון אשואל", h)
+        self.assertIn("עוד לא בחר סיסמה משלו", h)
+        self.assertNotIn("הוזמנו וטרם נכנסו", h)
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT COUNT(*) FROM audit_log WHERE action='כניסה ראשונה למערכת'").fetchone()[0], 1)
+
+    def test_regular_sign_in_not_listed(self):
+        h = self.login("sup@test").get("/")  # an existing user, no invitation
+        h = self.login("admin@test").get("/admin").get_data(as_text=True)
+        self.assertIn("אף משתמש שהוזמן לא נכנס לראשונה", h)
