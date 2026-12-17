@@ -27,7 +27,8 @@ class UserLoginTests(AppTestCase):
     def test_button_in_contacts_table(self):
         h = self.login("admin@test").get("/sites/1/contacts").get_data(as_text=True)
         self.assertIn(f"/sites/1/contacts/{self.cid}/login", h)
-        self.assertIn("פתיחת כניסה", h)
+        self.assertIn("הזמנה למערכת", h)
+        self.assertIn("לא הוזמן", h)
 
     def test_open_sends_mail_and_forces_change(self):
         r, m = self.open_login()
@@ -163,3 +164,36 @@ class SystemRoleTests(AppTestCase):
         r = self.login("sup@test").post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "מפקח"})
         self.assertEqual(r.status_code, 403)
         self.assertEqual(self.roles(), {"מנהל בים", "תיאום מערכות"})
+
+
+class InviteTableTests(AppTestCase):
+    """Option A of the contacts table: invite status per person, one action, and inviting the marked people."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.a = d.execute("INSERT INTO contacts(email, first_name) VALUES ('a@test','אבי')").lastrowid
+            self.b = d.execute("INSERT INTO contacts(email, first_name) VALUES ('b@test','בני')").lastrowid
+            self.n = d.execute("INSERT INTO contacts(email, first_name) VALUES ('no-email-2@contact.invalid','נועה')").lastrowid
+            for cid in (self.a, self.b, self.n):
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'קבלן')", (cid,))
+            d.commit()
+
+    def test_bulk_invite(self):
+        with mock.patch("mail_sender.deliver", return_value=("sent", "x")) as m:
+            h = self.login("admin@test").post("/sites/1/contacts/invite", data={
+                "ids": [str(self.a), str(self.b), str(self.n), "2"], f"sysrole_{self.b}": "יועצים"}).get_data(as_text=True)
+        self.assertEqual(sorted(c[0][0] for c in m.call_args_list), ["a@test", "b@test"])
+        self.assertIn("2 הוזמנו", h)
+        self.assertIn("אין כתובת דוא", h)      # נועה
+        self.assertIn("כבר משתמש במערכת", h)   # sup@test signed in already
+        with A.app.app_context():
+            roles = {r[0] for r in A.db().execute("SELECT site_role FROM memberships WHERE contact_id=?", (self.b,))}
+        self.assertEqual(roles, {"יועצים"})
+        t = self.login("admin@test").get("/sites/1/contacts").get_data(as_text=True)
+        self.assertIn("הוזמן · טרם נכנס", t)
+        self.assertIn("שליחת ההזמנה שוב", t)
+
+    def test_bulk_invite_admin_only(self):
+        r = self.login("sup@test").post("/sites/1/contacts/invite", data={"ids": [str(self.a)]})
+        self.assertEqual(r.status_code, 403)
