@@ -66,3 +66,100 @@ class UserLoginTests(AppTestCase):
 
     def test_supervisor_cannot(self):
         self.assertEqual(self.login("sup@test").post(f"/sites/1/contacts/{self.cid}/login").status_code, 403)
+
+
+class LoginSiteAccessTests(AppTestCase):
+    """A login opened from one site's contacts list opens that site only, even when the person is listed
+    on other sites too (a contacts file imported into every site)."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            self.s2 = d.execute("INSERT INTO sites(name) VALUES ('אתר שני')").lastrowid
+            cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('ron@test','רון','אשואל')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'יועצים')", (cid,))
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?,'יועצים')", (self.s2, cid))
+            d.commit()
+        self.cid = cid
+
+    def sign_in_as_ron(self, pw):
+        c = A.app.test_client()
+        c.post("/login", data={"email": "ron@test", "password": pw})
+        c.post("/change-password", data={"new": "my-own-pass", "again": "my-own-pass"})
+        return c
+
+    def test_opened_site_only(self):
+        with mock.patch("mail_sender.deliver", return_value=("sent", "x")) as m:
+            h = self.login("admin@test").post(f"/sites/1/contacts/{self.cid}/login").get_data(as_text=True)
+        self.assertIn("אתר שני", h)  # the page says he is listed there without access
+        pw = m.call_args[0][2].split("סיסמה ראשונה: ")[1].split("\n")[0]
+        c = self.sign_in_as_ron(pw)
+        self.assertEqual(c.get("/sites/1").status_code, 200)
+        self.assertEqual(c.get(f"/sites/{self.s2}").status_code, 403)
+        self.assertNotIn("אתר שני", c.get("/desk").get_data(as_text=True))
+        # still listed on the second site, with a button to open it
+        admin = self.login("admin@test")
+        t = admin.get(f"/sites/{self.s2}/contacts").get_data(as_text=True)
+        self.assertIn("רון", t)
+        self.assertIn("תן גישה לאתר", t)
+        admin.post(f"/sites/{self.s2}/contacts/{self.cid}/access")
+        self.assertEqual(c.get(f"/sites/{self.s2}").status_code, 200)
+        admin.post(f"/sites/{self.s2}/contacts/{self.cid}/access")
+        self.assertEqual(c.get(f"/sites/{self.s2}").status_code, 403)
+
+    def test_access_toggle_admin_only(self):
+        self.assertEqual(self.login("sup@test").post(f"/sites/1/contacts/{self.cid}/access").status_code, 403)
+
+    def test_logins_opened_before_the_fix_are_limited(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("UPDATE contacts SET password_hash='x' WHERE id=?", (self.cid,))
+            d.execute("INSERT INTO audit_log(at, site_id, actor, action, detail) VALUES "
+                      "('2026-12-17T07:00',1,'a','פתיחת כניסה למערכת','רון אשואל (ron@test)')")
+            d.execute("DELETE FROM app_settings WHERE key='login_site_access_fix'")
+            d.commit()
+            A.limit_opened_logins(d)
+            d.commit()
+            c = d.execute("SELECT * FROM contacts WHERE id=?", (self.cid,)).fetchone()
+            self.assertEqual(A.roles_on_site(c, self.s2), set())
+            self.assertEqual(A.roles_on_site(c, 1), {"יועצים"})
+
+
+class SystemRoleTests(AppTestCase):
+    """The administrator chooses the person's system role when opening a login, or later from the same row."""
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            cid = d.execute("INSERT INTO contacts(email, first_name, last_name) VALUES ('ron@test','רון','אשואל')").lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'מנהל בים')", (cid,))
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'תיאום מערכות')", (cid,))
+            d.commit()
+        self.cid = cid
+
+    def roles(self):
+        with A.app.app_context():
+            return {r[0] for r in A.db().execute("SELECT site_role FROM memberships WHERE contact_id=?", (self.cid,))}
+
+    def test_picker_shows_current_free_text(self):
+        h = self.login("admin@test").get("/sites/1/contacts").get_data(as_text=True)
+        self.assertIn(f'name="sysrole_{self.cid}"', h)
+        self.assertIn(f"/sites/1/contacts/{self.cid}/role", h)
+
+    def test_open_with_chosen_role(self):
+        with mock.patch("mail_sender.deliver", return_value=("sent", "x")) as m:
+            self.login("admin@test").post(f"/sites/1/contacts/{self.cid}/login", data={f"sysrole_{self.cid}": "קבלן"})
+        self.assertEqual(self.roles(), {"קבלן"})
+        self.assertIn("איך מתחילים (קבלן)", m.call_args[0][2])
+
+    def test_change_role_later(self):
+        a = self.login("admin@test")
+        a.post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "יועצים"})
+        self.assertEqual(self.roles(), {"יועצים"})
+        a.post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "not-a-role"})
+        self.assertEqual(self.roles(), {"יועצים"})
+
+    def test_supervisor_cannot_change_role(self):
+        r = self.login("sup@test").post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "מפקח"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.roles(), {"מנהל בים", "תיאום מערכות"})
