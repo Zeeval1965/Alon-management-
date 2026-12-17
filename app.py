@@ -3139,7 +3139,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3486,7 +3486,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "building_map_page"}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "building_map_page", "next_meeting_view"}
 
 
 def _site_of_args(view_args):
@@ -7532,6 +7532,7 @@ SITE_HUB = [
         ("בדיקת Gmail של האתר", "site_gmail_check", "מה הגיע במייל לאתר, בלי לקלוט", None),
     ]),
     ("מעקב ורצף לאורך פרוטוקולים", [
+        ("הכנה לישיבה הבאה", "next_meeting_view", "סדר יום לפי נושא, מהדחוף ביותר, להדפסה", None),
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
         ("זיהוי נושאים", "topic_model_view", "הצעות: פירוק נושאים גדולים, נושא למשימות בלי נושא, משימות חדשות", None),
         ("סיכומי נושא", "topic_summaries_view", "סעיפים שנשמרו כמסמך עם כותרת, להורדה כ-PDF", None),
@@ -9217,6 +9218,11 @@ def site_view(site_id):
 {% else %}<p class="note">אין נושאים עם משימות פתוחות.</p>{% endif %}
 {% if quiet_cards %}<details class="more"><summary>נושאים בלי פתוחות ({{ quiet_cards|length }})</summary><div class="topics">{% for c in quiet_cards %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
 </section>{% endif %}
+{% if can_manage %}<section aria-labelledby="week-h"><h2 id="week-h">יעדים השבוע <span class="note">משימות פתוחות שהיעד שלהן ב-7 הימים הקרובים · <a href="{{ url_for('next_meeting_view', site_id=s['id']) }}"><b>הכנה לישיבה הבאה ←</b></a></span></h2>
+{% if week %}<div class="panel" style="padding:4px 14px">{% for r in week[:8] %}<div class="crow"><span class="ctext">{{ r.t['text'] }}{% if r.topic %} <small class="note">· {{ r.topic }}</small>{% endif %}{% if r.who %} <small class="note">· {{ r.who }}</small>{% endif %}</span><span class="wchips"><span class="wchip cool">{{ r.state }} · {{ r.when }}</span></span></div>{% endfor %}
+{% if week|length > 8 %}<p class="note" style="margin:6px 0"><a href="{{ url_for('next_meeting_view', site_id=s['id']) }}">עוד {{ week|length - 8 }} בסדר היום לישיבה הבאה</a></p>{% endif %}</div>
+{% else %}<p class="note">אין משימות פתוחות עם יעד ב-7 הימים הקרובים.</p>{% endif %}
+</section>{% endif %}
 {% if can_manage %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">המשימות הקריטיות, הישנה ביותר קודם: פתוחות שהופיעו ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליהן {{ crit_merges }} משימות או יותר</span></h2>
 {% macro party(c) %}<div class="party{% if c.on %} on{% endif %}"><h3><a href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.key }}</a>{% if c.role %} <small>{{ c.role }}</small>{% endif %} <small>· {{ c.rows|length }} קריטיות</small></h3>
 {% for r in c.rows %}<div class="crow"><span class="ctext">{{ r.t['text'] }}{% if r.t['topic'] %} <small class="note">· {{ r.t['topic']|ctopic }}</small>{% endif %}</span><span class="wchips">{% if r.since_txt %}<span class="wchip">פתוחה מ-{{ r.since_txt }}</span>{% endif %}{% if r.seen %}<span class="wchip hot">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.merged %}<span class="wchip warm">{{ r.merged }} איחודים</span>{% endif %}</span></div>{% endfor %}</div>{% endmacro %}
@@ -9553,7 +9559,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         attachable={t["id"] for t in latest_tasks if _can_edit_task_files(current_contact(), t)},
         open_attachments=task_attachments_map([t["id"] for t in open_t]),
         open_attachable={t["id"] for t in open_t if _can_edit_task_files(current_contact(), t)},
-        can_manage=can_manage, worker_first=worker_first, awaiting=awaiting, invoice_wanted=invoice_wanted, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
+        can_manage=can_manage, week=week_targets(site_id) if can_manage else [], worker_first=worker_first, awaiting=awaiting, invoice_wanted=invoice_wanted, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, topic_open_n=len(in_topic),
         topic_rest=sorted((t for t in tasks if topic and topic_of.get(t["id"]) == topic and t["id"] not in {o["id"] for o in open_t}),
                           key=lambda t: (t["closed_at"] or t["created_at"] or "", t["id"]), reverse=True),
@@ -14505,6 +14511,105 @@ def building_map_page(site_id):
 <p class="note">כל משבצת לפי סעיפי החשבון שנוקבים בקומה (קומה 2, ק"ב, מרתף -1, ק"ק). מקצוע שהחשבון מפרט רק לפי אזור (מרתפים, דירות, קרקע, גגות) מקבל אותו אחוז בכל קומות האזור, ורק בקומה שהשלד שלה הושלם; הכנות ביציקה שלא נוקבות בקומה הולכות עם השלד שלה. באתר עם בניין אחד, השלד הוא כל פרקי השלד והבטון יחד. הנושאים מקושרים לפרקים לפי השם, כמו בלוח הבקרה.</p>
 {% endif %}
 </div>""", s=s, bm=bm, cols=cols, sel=sel, state_label=MAP_STATE_LABEL)
+
+
+# ---------- the supervisor's week and the next meeting (option א of the site structure by role) ----------
+
+AGENDA_GROUPS = ((0, "באיחור או מיידי", "hot"), (1, "חזרו לטיפול", "warm"), (2, "לא טופלו", "warm"),
+                 (3, "יעד בשבועיים הקרובים", "cool"), (4, "שאר הפתוחות", ""))
+
+
+def meeting_agenda(site_id, today=None):
+    """Every open task of the site that the next meeting should raise, by topic: first what is late or immediate,
+    then what came back from 'לטיפול בהמשך', what no protocol mentioned lately, what is due within two weeks, and
+    the rest. Topics with the most pressing items come first. Tasks set aside for later and not yet due stay out."""
+    today = today or dt.date.today().isoformat()
+    stages = reached_stages(site_id)
+    rows = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+            if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
+    rows = [t for t in rows if t["status"] != DEFERRED_STATUS or deferred_due(t, today, stages)]
+    sched = task_schedules(site_id, today)
+    untreated = untreated_since(site_id, rows)
+    who = ball_holders(site_id, rows)
+    topics = {}
+    for t in rows:
+        z = sched.get(t["id"], {})
+        days = z.get("days")
+        chips = []
+        if t["status"] == DEFERRED_STATUS:
+            rank = 1
+            chips.append(("חזרה לטיפול", "warm"))
+        elif priority_of(t, today) <= 1:
+            rank = 0
+            chips.append((z.get("state") or "באיחור", "hot"))
+        elif t["id"] in untreated:
+            rank = 2
+        elif days is not None and days <= 14:
+            rank = 3
+            chips.append((z.get("state") if days <= 7 else f"יעד {z.get('current')}", "cool"))
+        else:
+            rank = 4
+        if t["id"] in untreated:
+            chips.append((f"לא הוזכרה ב-{untreated[t['id']]} פרוטוקולים", "warm"))
+        if z.get("moves", 0) >= 2:
+            chips.append((f"נדחתה {z['moves']} פעמים", "warm"))
+        h = who.get(t["id"], {})
+        topic = clean_topic(t["topic"]) or "בלי נושא"
+        topics.setdefault(topic, []).append({
+            "t": t, "rank": rank, "days": days if days is not None else 9999, "chips": chips,
+            "who": h.get("key") if h.get("key") != BALL_NOONE else "", "name": h.get("name") or "",
+            "target": z.get("current") or (t["target_text"] or "")})
+    out = []
+    for name, items in topics.items():
+        items.sort(key=lambda r: (r["rank"], r["days"], r["t"]["public_no"] or ""))
+        out.append({"name": name, "items": items, "best": items[0]["rank"],
+                    "hot": sum(1 for r in items if r["rank"] == 0)})
+    out.sort(key=lambda x: (x["best"], -x["hot"], -len(x["items"]), x["name"]))
+    counts = {k: sum(1 for x in out for r in x["items"] if r["rank"] == k) for k, _, _ in AGENDA_GROUPS}
+    return out, counts
+
+
+def week_targets(site_id, today=None):
+    """Open tasks whose target falls in the next 7 days (today included), soonest first, with who must act."""
+    today = today or dt.date.today().isoformat()
+    sched = task_schedules(site_id, today)
+    rows = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+            if t["status"] not in CLOSED_STATUSES + INFO_STATUSES and t["status"] != DEFERRED_STATUS
+            and sched.get(t["id"], {}).get("days") is not None and 0 <= sched[t["id"]]["days"] <= 7]
+    who = ball_holders(site_id, rows)
+    rows.sort(key=lambda t: (sched[t["id"]]["days"], t["public_no"] or ""))
+    return [{"t": t, "when": sched[t["id"]]["current"], "state": sched[t["id"]]["state"],
+             "who": who.get(t["id"], {}).get("key") if who.get(t["id"], {}).get("key") != BALL_NOONE else "",
+             "topic": clean_topic(t["topic"]) or ""} for t in rows]
+
+
+@app.route("/sites/<int:site_id>/next-meeting")
+def next_meeting_view(site_id):
+    """הכנה לישיבה הבאה: an agenda by topic of what to raise, ready to print."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    agenda, counts = meeting_agenda(site_id)
+    last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchone()[0]
+    groups = [{"label": lbl, "tone": tone, "n": counts[k]} for k, lbl, tone in AGENDA_GROUPS if k < 4]
+    return page("הכנה לישיבה הבאה", """
+<p class="note noprint">סדר יום לפי נושא, מהדחוף ביותר: באיחור או מיידי, חזרו לטיפול, לא טופלו, יעד בשבועיים הקרובים, ושאר הפתוחות.{% if last %} הפרוטוקול האחרון שפורסם: {{ last|ddmmyy }}.{% endif %}
+<button type="button" class="secondary" onclick="window.print()" style="margin-inline-start:8px">הדפסה</button></p>
+<p class="printonly"><b>{{ s['name'] }}</b> · סדר יום לישיבה הבאה · הופק {{ today|ddmmyy }}</p>
+<div class="wchips" style="margin:0 0 14px">{% for g in groups %}<span class="wchip {{ g.tone }}">{{ g.label }}: {{ g.n }}</span>{% endfor %}</div>
+{% for x in agenda %}<section class="agt"><h2>{{ loop.index }}. {{ x.name }} <small class="note">{{ x['items']|length }} פתוחות{% if x.hot %} · {{ x.hot }} באיחור או מיידי{% endif %}</small></h2>
+{% for r in x['items'] %}<div class="agrow{% if r.rank == 0 %} hot{% endif %}"><span class="agno">{{ r.t['public_no']|pubno }}</span><span class="agtext">{{ r.t['text'] }}
+{% if r.chips %}<span class="wchips">{% for c in r.chips %}<span class="wchip {{ c[1] }}">{{ c[0] }}</span>{% endfor %}</span>{% endif %}</span>
+<span class="agwho">{{ r.who or r.t['assignee_text'] or '—' }}{% if r.name and r.name != r.who %}<small>{{ r.name }}</small>{% endif %}</span><span class="agtgt">{{ r.target or '—' }}</span></div>{% endfor %}
+</section>{% else %}<p class="note">אין משימות פתוחות להעלות בישיבה.</p>{% endfor %}
+<style>.agt{background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px 14px 10px;margin:0 0 12px;break-inside:avoid-page}
+.agt h2{font-size:18px;margin:8px 0 6px}.agrow{display:grid;grid-template-columns:56px minmax(0,1fr) 170px 90px;gap:4px 12px;padding:7px 0;border-top:1px solid #F0F1F3;align-items:start}
+.agrow.hot .agtext{font-weight:600}.agno{color:var(--gray);font-size:14px}.agtext{display:flex;flex-direction:column;gap:4px}
+.agwho small{display:block;color:var(--gray);font-size:13px}.agtgt{font-size:14px;color:#36404D}
+.printonly{display:none}
+@media (max-width:640px){.agrow{grid-template-columns:44px minmax(0,1fr)}.agwho,.agtgt{grid-column:2}}
+@media print{header.top,.crumbs,.noprint,nav{display:none!important}.printonly{display:block}main{padding:0;max-width:none}.agt{border:0;padding:0}}
+</style>""", s=s, agenda=agenda, groups=groups, last=last, today=dt.date.today().isoformat())
 
 
 @app.route("/sites/<int:site_id>/supervisor-board")
