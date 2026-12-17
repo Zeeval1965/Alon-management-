@@ -5,11 +5,14 @@ credentials with the gmail.send scope only.
 
 Environment variables (set in Render, never in code):
   GMAIL_SEND_CLIENT_ID, GMAIL_SEND_CLIENT_SECRET, GMAIL_SEND_REFRESH_TOKEN
+  or, when those are not set: GMAIL_USER + GMAIL_APP_PASSWORD (the protocol mailbox's app password),
+  sent over SMTP (smtp.gmail.com:465). Render's free plan blocks SMTP; paid plans allow it.
   APP_MAIL_SEND_ENABLED   "1" enables real sending. Anything else is a dry run: nothing is sent.
   APP_MAIL_TEST_TO        when set, every message goes to this address instead of the contact (development).
 """
 import base64
 import os
+import smtplib
 from email.message import EmailMessage
 
 import requests
@@ -45,7 +48,26 @@ def deliver(to, subject, body):
     target = os.environ.get("APP_MAIL_TEST_TO") or to
     if os.environ.get("APP_MAIL_SEND_ENABLED") != "1":
         return "dry_run", None
+    if not os.environ.get("GMAIL_SEND_REFRESH_TOKEN") and os.environ.get("GMAIL_USER") \
+            and os.environ.get("GMAIL_APP_PASSWORD"):
+        return "sent", send_smtp(target, subject, body)
     resp = requests.post(SEND_URL, json={"raw": build_raw(target, subject, body)},
                          headers={"Authorization": f"Bearer {access_token()}"}, timeout=30)
     resp.raise_for_status()
     return "sent", resp.json().get("id")
+
+
+def send_smtp(to, subject, body):
+    """Send through Gmail SMTP with the mailbox's app password. Returns the Message-ID."""
+    from email.utils import make_msgid
+    user = os.environ["GMAIL_USER"]
+    msg = EmailMessage()
+    msg["From"] = user
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg["Message-ID"] = make_msgid()
+    msg.set_content(body)
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
+        s.login(user, os.environ["GMAIL_APP_PASSWORD"])
+        s.send_message(msg)
+    return msg["Message-ID"]
