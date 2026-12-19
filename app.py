@@ -14873,6 +14873,7 @@ def plan_vs_paid_page(site_id):
 
 
 MAP_STATE_LABEL = {"done": "שולם במלואו", "now": "בביצוע לפי החשבון", "next": "הבא בתור", "": "טרם"}
+TOWER_LABEL = {"done": "הושלם", "now": "בעבודה", "next": "הבא בתור", "stall": "עומד", "": "טרם"}
 
 
 def _short_trade(label):
@@ -14922,6 +14923,23 @@ def building_map_page(site_id):
         return redirect(url_for("building_map_page", site_id=site_id, b=sel["b"], f=sel["key"], ch=sel["ch"]) + "#cell-h")
     cols = [{"key": "__skel", "label": "שלד"}] + [{"key": c["chapter"], "label": _short_trade(c["label"])}
                                                   for c in (bm["columns"] if bm else [])]
+    view = "table" if request.values.get("view") == "table" else "led"
+    towers = {}  # per building: one small tower per trade, its floors top down, ground line before the basements
+    for b in (bm["buildings"] if bm else []):
+        row = []
+        for c in cols:
+            cells = [(f, f["cells"].get(c["key"])) for f in b["floors"]]
+            have = [x for _f, x in cells if x]
+            if not have:
+                continue
+            states = {x["state"] for x in have}
+            state = ("done" if states == {"done"} else "now" if "now" in states else "next" if "next" in states
+                     else "stall" if any(x["pct"] for x in have) else "")
+            row.append({"key": c["key"], "label": c["label"], "state": state,
+                        "pct": round(sum(x["pct"] for x in have) / len(have)),
+                        "cells": [(f, x, f["key"] == next((g["key"] for g in b["floors"] if _floor_zone(g["key"]) == "basement"), None))
+                                  for f, x in cells]})
+        towers[b["name"]] = row
     return page("מפת בניינים", """
 <style>
 .bm{max-width:none}
@@ -14943,18 +14961,48 @@ def building_map_page(site_id):
 .bm .panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:14px}
 .bm .k{display:inline-block;font-size:0.8125rem;font-weight:700;color:#fff;border-radius:6px;padding:2px 8px;margin-inline-end:6px}.bm .k.d{background:#1D4ED8}.bm .k.i{background:#C2410C}
 .bm .rem{padding:8px 0;border-top:1px solid #EEF0F3}.bm .rem:first-child{border-top:0}
+.bm .led{display:flex;flex-direction:column;gap:14px}
+.bm .ledb{background:#0B1424;border-radius:14px;padding:14px 16px;color:#E2E8F0;overflow-x:auto}
+.bm .ledb h2{margin:0 0 10px;font-size:1.25rem;color:#F8FAFC}
+.bm .twrow{display:flex;gap:8px;align-items:stretch;min-width:max-content}
+.bm .fln{display:flex;flex-direction:column;gap:4px;padding:8px 0;flex:none}
+.bm .fn{height:1.5rem;line-height:1.5rem;font-size:0.8125rem;color:#A5B4C8;white-space:nowrap}
+.bm .tw{flex:1 1 0;min-width:4.75rem;max-width:7.5rem;display:flex;flex-direction:column;gap:4px;padding:8px;border-radius:10px;background:#111B2C}
+.bm .tw.t-now{background:#0F2A30;box-shadow:inset 0 0 0 2px #2DD4BF}
+.bm .th{height:2.5rem;display:flex;flex-direction:column;line-height:1.15}.bm .th b{font-size:1.125rem;color:#F8FAFC}.bm .th small{font-size:0.75rem;color:#A5B4C8}
+.bm .tw.t-now .th b{color:#5EEAD4}
+.bm .tn{min-height:2.25rem;font-size:0.8125rem;font-weight:700;text-align:center;color:#E2E8F0;line-height:1.15;padding-top:4px}
+.bm .gl{height:3px;background:#8A6A43;margin:3px -8px}
+.bm a.w,.bm .w{position:relative;display:block;height:1.5rem;border-radius:4px;box-sizing:border-box;text-decoration:none;font-size:0.75rem;font-weight:700;line-height:1.5rem;text-align:center;color:#FFF8E1;text-shadow:0 0 3px #000}
+.bm .w-done{background:#2DD4BF;box-shadow:0 0 10px 1px rgba(45,212,191,.5)}
+.bm .w-now{background:linear-gradient(to left,#FBBF24 var(--p),#3A2F12 var(--p));border:1px solid #FBBF24;box-shadow:0 0 10px 1px rgba(251,191,36,.4)}
+.bm .w-next{background:#0E1A33;border:2px solid #60A5FA;animation:ledpulse 1.6s ease-in-out infinite}
+.bm .w-{background:#1E293B;border:1px solid #2A3A55}
+.bm .w-na{border:1px dashed #2A3446}
+.bm a.w.sel{outline:2px solid #fff;outline-offset:2px}
+.bm .led-pin{position:absolute;top:50%;inset-inline-start:4px;width:8px;height:8px;margin-top:-4px;border-radius:50%}
+.bm .led-pin.d{background:#60A5FA;box-shadow:0 0 6px #60A5FA}.bm .led-pin.i{background:#FB923C;box-shadow:0 0 6px #FB923C}
+@keyframes ledpulse{0%,100%{box-shadow:0 0 2px rgba(96,165,250,.3)}50%{box-shadow:0 0 12px 3px rgba(96,165,250,.8)}}
+@media (prefers-reduced-motion:reduce){.bm .w-next{animation:none;box-shadow:0 0 8px 1px rgba(96,165,250,.6)}}
 </style>
 <div class="bm">
 <p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a> · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a></p>
 {% if not bm %}<p class="note">צריך חשבון מאושר שמפרט את השלד לפי בניין וקומה. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
 {% else %}
 <p class="note" style="margin:0 0 8px">לפי חשבון {{ bm.month[5:] }}/{{ bm.month[:4] }}, בלי מקדמות. לחיצה על משבצת מציגה את הסעיפים שלה ואת ההחלטות והנושאים לידיעה שיחזרו כשהעבודה תגיע אליה.</p>
-<div class="legend"><span><i class="lg c-done"></i>שולם במלואו</span><span><i class="lg c-now"></i>בביצוע לפי החשבון</span><span><i class="lg c-next" style="border:2px dashed #334155"></i>הבא בתור</span><span><i class="lg c-"></i>טרם</span><span><i class="lg" style="background:repeating-linear-gradient(45deg,#ECECEA,#ECECEA 3px,#fff 3px,#fff 6px);border:1px solid #E3E3E0"></i>אין סעיף לקומה</span>
-<span><i class="lg" style="background:#1D4ED8;width:11px;height:11px;transform:rotate(45deg)"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#C2410C;width:11px;height:11px;transform:rotate(45deg)"></i>יש נושא לידיעה</span></div>
-<div class="blds">{% for b in bm.buildings %}<section class="bld" aria-label="בניין {{ b.name }}"><h2>{% if b.name %}{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') }}{% else %}הבניין{% endif %}</h2>
+<p class="note" style="margin:0 0 8px">{% if view == 'led' %}<a href="{{ url_for('building_map_page', site_id=s['id'], view='table') }}">לתצוגת טבלה</a>{% else %}<a href="{{ url_for('building_map_page', site_id=s['id']) }}">לתצוגת מגדלים מוארים</a>{% endif %}</p>
+{% if view == 'led' %}<div class="legend"><span><i class="lg" style="background:#2DD4BF;box-shadow:0 0 6px rgba(45,212,191,.7)"></i>שולם במלואו</span><span><i class="lg" style="background:linear-gradient(to left,#FBBF24 50%,#3A2F12 50%);border:1px solid #FBBF24"></i>בביצוע (מתמלא לפי האחוז)</span><span><i class="lg" style="background:#0E1A33;border:2px solid #60A5FA"></i>הבא בתור</span><span><i class="lg" style="background:#1E293B"></i>טרם</span><span><i class="lg" style="border:1px dashed #94A3B8"></i>אין סעיף לקומה</span><span><i class="lg" style="background:#60A5FA;width:10px;height:10px;border-radius:50%"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#FB923C;width:10px;height:10px;border-radius:50%"></i>יש נושא לידיעה</span><span><i class="lg" style="border:2px solid #2DD4BF"></i>מקצוע שעובד עכשיו</span></div>
+{% else %}<div class="legend"><span><i class="lg c-done"></i>שולם במלואו</span><span><i class="lg c-now"></i>בביצוע לפי החשבון</span><span><i class="lg c-next" style="border:2px dashed #334155"></i>הבא בתור</span><span><i class="lg c-"></i>טרם</span><span><i class="lg" style="background:repeating-linear-gradient(45deg,#ECECEA,#ECECEA 3px,#fff 3px,#fff 6px);border:1px solid #E3E3E0"></i>אין סעיף לקומה</span>
+<span><i class="lg" style="background:#1D4ED8;width:11px;height:11px;transform:rotate(45deg)"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#C2410C;width:11px;height:11px;transform:rotate(45deg)"></i>יש נושא לידיעה</span></div>{% endif %}
+{% if view == 'led' %}<div class="led">{% for b in bm.buildings %}<section class="ledb" aria-label="בניין {{ b.name }}"><h2>{% if b.name %}{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') }}{% else %}הבניין{% endif %}</h2>
+<div class="twrow"><div class="fln" aria-hidden="true"><div class="th"></div>{% for f in b.floors %}{% if _floor_zone(f.key) == 'basement' and (loop.first or _floor_zone(loop.previtem.key) != 'basement') %}<div class="gl"></div>{% endif %}<div class="fn">{{ f.label }}</div>{% endfor %}<div class="tn"></div></div>
+{% for t in towers[b.name] %}<div class="tw t-{{ t.state }}"><div class="th"><b>{{ t.pct }}%</b><small>{{ tower_label[t.state] }}</small></div>
+{% for f, x, gl in t.cells %}{% if gl %}<div class="gl"></div>{% endif %}{% if x %}<a class="w w-{{ x.state }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == t.key else '' }}"{% if x.state == 'now' %} style="--p:{{ x.pct }}%"{% endif %} href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=t.key) }}#cell-h" title="{{ t.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%" aria-label="{{ t.label }}, {{ f.label }}: {{ state_label[x.state] }}">{{ x.pct ~ '%' if x.state == 'now' else '' }}{% if x.pin %}<span class="led-pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="w w-na" aria-hidden="true"></span>{% endif %}{% endfor %}
+<div class="tn">{{ t.label }}</div></div>{% endfor %}</div></section>{% endfor %}</div>
+{% else %}<div class="blds">{% for b in bm.buildings %}<section class="bld" aria-label="בניין {{ b.name }}"><h2>{% if b.name %}{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') }}{% else %}הבניין{% endif %}</h2>
 <table class="grid"><tr><th class="fl"></th>{% for c in cols %}<th scope="col">{{ c.label }}</th>{% endfor %}</tr>
-{% for f in b.floors %}<tr><th class="fl" scope="row">{{ f.label }}</th>{% for c in cols %}{% set x = f.cells.get(c.key) %}<td>{% if x %}<a class="c c-{{ x.state }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == c.key else '' }}" href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=c.key) }}#cell-h" title="{{ c.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%" aria-label="{{ c.label }}, {{ f.label }}: {{ state_label[x.state] }}">{{ x.pct ~ '%' if x.state in ('now',) else '' }}{% if x.pin %}<span class="pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="c-na" aria-hidden="true"></span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
-</table></section>{% endfor %}</div>
+{% for f in b.floors %}<tr><th class="fl" scope="row">{{ f.label }}</th>{% for c in cols %}{% set x = f.cells.get(c.key) %}<td>{% if x %}<a class="c c-{{ x.state }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == c.key else '' }}" href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=c.key, view='table') }}#cell-h" title="{{ c.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%" aria-label="{{ c.label }}, {{ f.label }}: {{ state_label[x.state] }}">{{ x.pct ~ '%' if x.state in ('now',) else '' }}{% if x.pin %}<span class="pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="c-na" aria-hidden="true"></span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</table></section>{% endfor %}</div>{% endif %}
 <section class="panel" aria-labelledby="cell-h"><h2 id="cell-h" style="margin:0 0 6px;font-size:1.125rem">{% if sel %}{{ sel.b }} · {{ sel.floor }} · {{ sel.trade }} <span class="note" style="font-weight:400">{{ state_label[sel.cell.state] }}{% if sel.cell.pct %} · {{ sel.cell.pct }}%{% endif %}</span>{% else %}בחרו משבצת{% endif %}</h2>
 {% if sel %}
 {% if sel['items'] %}<p class="note" style="margin:0 0 8px">סעיפי החשבון: {% for d, p in sel['items'] %}{{ d }} {{ p }}%{{ ' · ' if not loop.last }}{% endfor %}{% if sel.area %} (לכל האזור, לא רק לקומה הזאת){% endif %}</p>{% endif %}
@@ -14966,7 +15014,8 @@ def building_map_page(site_id):
 </section>
 <p class="note">כל משבצת לפי סעיפי החשבון שנוקבים בקומה (קומה 2, ק"ב, מרתף -1, ק"ק). מקצוע שהחשבון מפרט רק לפי אזור (מרתפים, דירות, קרקע, גגות) מקבל אותו אחוז בכל קומות האזור, ורק בקומה שהשלד שלה הושלם; הכנות ביציקה שלא נוקבות בקומה הולכות עם השלד שלה. באתר עם בניין אחד, השלד הוא כל פרקי השלד והבטון יחד. הנושאים מקושרים לפרקים לפי השם, כמו בלוח הבקרה.</p>
 {% endif %}
-</div>""", s=s, bm=bm, cols=cols, sel=sel, state_label=MAP_STATE_LABEL)
+</div>""", s=s, bm=bm, cols=cols, sel=sel, state_label=MAP_STATE_LABEL,
+                view=view, towers=towers, tower_label=TOWER_LABEL, _floor_zone=_floor_zone)
 
 
 # ---------- the supervisor's week and the next meeting (option א of the site structure by role) ----------
