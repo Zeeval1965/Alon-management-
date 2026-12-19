@@ -250,7 +250,7 @@ class StepByStepTests(AppTestCase):
         self.assertIn("<ins>והקבלן</ins>", html)
         self.assertIn("בפרוטוקול הזה", html)
         self.assertIn("המשימה הקיימת", html)
-        self.assertIn("הופיעה ב-1 פרוטוקולים", html)
+        self.assertIn("הופיעה בפרוטוקול אחד", html)
         self.assertIn("disabled", html)  # approval waits for the decision
 
     def test_keep_old_leaves_the_task_as_it_was(self):
