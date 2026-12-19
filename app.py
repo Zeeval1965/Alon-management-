@@ -1906,14 +1906,14 @@ def site_manage(site_id):
     counts = site_waiting_counts(site_id)
     hub = hub_groups(SITE_HUB, me, site_id, counts)
     body = HUB_TPL + """
-{% if can_settings %}<h3>הגדרות אתר</h3>{% endif %}
+{% if can_settings %}<h2>הגדרות אתר</h2>{% endif %}
 {% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
 יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
 <br>משימה פתוחה נחשבת "לא טופלה" אחרי <input type="number" name="untreated_after" min="1" max="12" value="{{ untreated_n }}" style="width:4em" aria-label="מספר פרוטוקולים"> פרוטוקולים מאותו סוג שלא הזכירו אותה
 <button>שמירה</button></form>
-<h3>לוח זמנים לבנייה</h3>
+<h2>לוח זמנים לבנייה</h2>
 <p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
 """
@@ -5230,7 +5230,7 @@ def task_desk(site_id):
 <p class="note">{{ rows|length }} משימות פתוחות. {% if not manage %}צפייה בלבד: אין לך הרשאת עריכה באתר.{% endif %}</p>
 <table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th><th>פעולות</th></tr>
 {% for t in rows %}
-<tr style="{{ 'opacity:.6' if t['status'] in ('לידיעה',) else '' }}">
+<tr style="{{ 'color:var(--gray)' if t['status'] in ('לידיעה',) else '' }}">
 <td data-label="פתיחה"><b>{{ t['public_no']|pubno }}</b></td>
 <td data-label="משימה">{{ t['topic'] or '' }}<br>{{ t['text'] or '' }}{% if t['parent_task_id'] %} <span class="pill">תת-משימה</span>{% endif %}</td>
 <td data-label="לטיפול">{{ t['assignee_text'] or '' }}</td>
@@ -5579,7 +5579,7 @@ def site_print(site_id):
 <p class="noprint"><button onclick="window.print()">הדפסה</button>
 <form method="post" action="{{ url_for('site_print_clear', site_id=s['id']) }}" style="display:inline">
 <button onclick="return confirm('לבטל את כל הסימונים להדפסה?')">ביטול כל הסימונים</button></form></p>
-<h3>משימות להדפסה ({{ rows|length }})</h3>
+<h2>משימות להדפסה ({{ rows|length }})</h2>
 <table><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th>לטיפול (כפי שכתוב)</th><th>יעד</th><th>סטטוס</th></tr>
 {% for t in rows %}<tr><td>{{ t['public_no']|pubno }}</td><td>{{ t['topic'] or '' }}</td><td>{{ t['text'] }}</td>
 <td>{{ t['assignee_text'] or '' }}</td><td>{{ t['target_text'] or '' }}</td><td>{{ t['status'] }}</td></tr>
@@ -6685,7 +6685,7 @@ def site_search(site_id, embed=False):
 <div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 14px">{% for st in status_summary %}<span style="display:inline-flex;align-items:center;gap:6px;border:1px solid #E0E0E0;border-radius:20px;padding:6px 12px;font-size:0.9375rem;background:#fff"><span style="width:12px;height:12px;border-radius:50%;background:{{ st.dot }}"></span>{{ st.name }} <b>{{ st.n }}</b></span>{% endfor %}</div>
 {% endif %}
 {% if most_repeated %}
-<h3>משימות שחוזרות הכי הרבה על המילה</h3>
+<h2>משימות שחוזרות הכי הרבה על המילה</h2>
 <table class="cards"><tr><th>משימה</th><th>איזכורים</th><th>פרוטוקולים</th><th>סטטוס</th><th>חיפוש</th></tr>
 {% for g in most_repeated %}<tr style="background:{{ g.tint }}"><td data-label="משימה"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · {{ hl(g.text, terms) }}</td>
 <td data-label="איזכורים"><b>{{ g.mentions }}</b></td><td data-label="פרוטוקולים">{{ g.count }}</td><td data-label="סטטוס">{{ g.current }}</td>
@@ -6714,17 +6714,17 @@ def site_search(site_id, embed=False):
 {% endfor %}
 {{ pager(task_page) }}
 {% if dec_rows %}
-<h3>החלטות</h3>
+<h2>החלטות</h2>
 <table><tr><th>תאריך</th><th>נושא</th><th>החלטה</th></tr>
 {% for e in dec_rows %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
 {% endif %}
 {% if draft_rows %}
-<h3>שורות בטיוטות (לא פורסמו)</h3>
+<h2>שורות בטיוטות (לא פורסמו)</h2>
 <table><tr><th>תאריך</th><th>מספר</th><th>נושא</th><th>רישום</th></tr>
 {% for e in draft_rows %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ e.no }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
 {% endif %}
 {% if loose_rows %}
-<h3>שורות פרוטוקול שלא הפכו למשימה</h3>
+<h2>שורות פרוטוקול שלא הפכו למשימה</h2>
 <table><tr><th>תאריך</th><th>מספר</th><th>נושא</th><th>רישום</th></tr>
 {% for e in loose_rows %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '' }}</td><td>{{ e.no }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
 {% endif %}
@@ -7921,7 +7921,7 @@ textarea{width:100%;max-width:900px}
 dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-shadow:0 4px 16px rgba(0,0,0,.2)}
 .hub{display:grid;grid-template-columns:repeat(auto-fit,minmax(16.25rem,1fr));gap:14px;margin:10px 0 22px}
 .hub section{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fff}
-.hub h4{margin:0 0 6px;font-size:1.0625rem}
+.hub h2{margin:0 0 6px;font-size:1.0625rem}
 .hub a{display:block;padding:9px 4px;border-bottom:1px solid var(--gray-light);color:var(--ink);text-decoration:none}
 .hub a:last-child{border-bottom:0}.hub a:hover{background:var(--gray-light)}
 .hub small{display:block;color:var(--gray);font-size:0.8125rem}
@@ -8080,6 +8080,20 @@ button.danger:hover{background:var(--red-light)}
   });
 })();
 </script>
+<script>
+// A table that scrolls sideways (phones) must be reachable from the keyboard: it gets focus and a name.
+(function(){function mark(){document.querySelectorAll("main table").forEach(function(t){
+var scroll=t.scrollWidth>t.clientWidth+1&&getComputedStyle(t).overflowX!="visible";
+if(scroll&&!t.hasAttribute("tabindex")){t.setAttribute("tabindex","0");t.setAttribute("role","region");
+var h=t.previousElementSibling;while(h&&!/^H[1-6]$/.test(h.tagName))h=h.previousElementSibling;
+t.setAttribute("aria-label",(h?h.textContent.trim()+" - ":"")+"טבלה, אפשר לגלול לצדדים");t.dataset.scrollMark="1";}
+else if(!scroll&&t.dataset.scrollMark){t.removeAttribute("tabindex");t.removeAttribute("role");t.removeAttribute("aria-label");delete t.dataset.scrollMark;}});}
+document.addEventListener("DOMContentLoaded",mark);addEventListener("resize",mark);})();
+// The tasks PDF takes a few seconds to build: say so on the link meanwhile.
+document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest('a[href$="/tasks.pdf"]');
+if(!a||a.dataset.busy)return;a.dataset.busy="1";var was=a.textContent;a.textContent="מכין את הקובץ, כמה שניות...";a.setAttribute("aria-busy","true");
+setTimeout(function(){a.textContent=was;a.removeAttribute("aria-busy");delete a.dataset.busy;},6000);});
+</script>
 </body></html>"""
 
 
@@ -8187,7 +8201,7 @@ def hub_groups(hub, me, site_id=None, counts=None):
     return out
 
 
-HUB_TPL = """<div class="hub">{% for g in hub %}<section><h4>{{ g.name }}</h4>
+HUB_TPL = """<div class="hub">{% for g in hub %}<section><h2>{{ g.name }}</h2>
 {% for l in g.links %}<a href="{{ l.url }}"><b>{{ l.label }}</b>{% if l.count %} <span class="cnt">{{ l.count }}</span>{% endif %}{% if l.note %}<small>{{ l.note }}</small>{% endif %}</a>{% endfor %}
 </section>{% endfor %}</div>"""
 
