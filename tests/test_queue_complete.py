@@ -97,3 +97,21 @@ class QueueCompleteTests(AppTestCase):
         self.assertIn(f"/admin/queue/{qid}/complete", r.headers["Location"])
         self.assertEqual(self._task_count(), before)
         self.assertEqual(self._queue_status(qid), "פתוח")
+
+
+class QueueTaskKeepsItsProtocolTests(QueueCompleteTests):
+    def test_completed_row_is_recorded_in_its_protocol(self):
+        qid, cid = self._queue_row()
+        with A.app.app_context():
+            d = A.db()
+            mid = d.execute("INSERT INTO meetings(site_id, kind, staged_rows, status, meeting_date) "
+                            "VALUES (1,'ביצוע','[]','published','2026-11-01')").lastrowid
+            d.execute("UPDATE admin_queue SET meeting_id=? WHERE id=?", (mid, qid))
+            d.commit()
+        self.login("admin@test").post(f"/admin/queue/{qid}/complete", data={
+            "topic": "חשמל", "text": "להשלים לוח חשמל בקומה 2", "contact_id": str(cid), "status": "פתוחה",
+            "target_date": "", "parent_id": ""})
+        with A.app.app_context():
+            row = A.db().execute("SELECT o.meeting_id FROM task_occurrences o JOIN tasks t ON t.id = o.task_id "
+                                 "WHERE t.text='להשלים לוח חשמל בקומה 2'").fetchone()
+        self.assertEqual(row[0], mid)

@@ -718,6 +718,11 @@ def init_db():
             pass  # column already exists
     backfill_dates(c)
     backfill_task_seq(c)
+    # Tasks completed from the admin queue were saved without the protocol they came from (0 protocols, "-").
+    c.execute("""INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at)
+                 SELECT t.id, t.last_meeting_id, t.topic_no, t.topic, t.text, t.target_text, t.created_at FROM tasks t
+                 JOIN meetings m ON m.id = t.last_meeting_id
+                 WHERE NOT EXISTS (SELECT 1 FROM task_occurrences o WHERE o.task_id = t.id)""")
     # A site name saved with a space at its end showed as "פורסם באתר X ." and as a double space in file names.
     c.execute("""UPDATE sites SET name = TRIM(name) WHERE name != TRIM(name)
                  AND NOT EXISTS (SELECT 1 FROM sites o WHERE o.id != sites.id AND o.name = TRIM(sites.name))""")
@@ -4914,6 +4919,11 @@ def _queue_complete(qid, site_id=None):
                          (new_id, contact_id, name))
             db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
                          (new_id, target_text, q["meeting_id"]))
+            # the protocol it came from, so the task shows "הופיעה בפרוטוקול אחד" and its protocol, like any other
+            if q["meeting_id"]:
+                db().execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at) "
+                             "VALUES (?,?,?,?,?,?,?)", (new_id, q["meeting_id"], row.get("number"), topic, text, target_text,
+                                                        dt.datetime.now().isoformat(timespec="minutes")))
             db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נוצרה משימה", qid))
             db().commit()
             return redirect(_safe_next(request.values.get("next"), back))
@@ -6421,10 +6431,13 @@ def site_search(site_id, embed=False):
 
         # Grouped by task: the overall status, the status history, and every protocol entry that matches.
         occ_all = {}
-        for tid, day, otopic, otext in db().execute(
-                "SELECT o.task_id, m.meeting_date, o.topic, o.text FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
+        for tid, day, otopic, otext, mid in db().execute(
+                "SELECT o.task_id, COALESCE(m.meeting_date, substr(m.published_at, 1, 10)), o.topic, o.text, m.id "
+                "FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id "
                 "WHERE m.site_id=? AND m.status='published'", (site_id,)).fetchall():
-            occ_all.setdefault(tid, []).append({"date": thread_engine.parse_date(day), "topic": otopic or "", "text": otext or ""})
+            # a protocol without a meeting date counts by the day it was published
+            occ_all.setdefault(tid, []).append({"date": thread_engine.parse_date(day), "topic": otopic or "",
+                                                "text": otext or "", "mid": mid})
         status_log = {}
         for tid, st, at in db().execute(
                 "SELECT l.task_id, l.status, l.changed_at FROM task_status_log l JOIN tasks t ON t.id = l.task_id "
@@ -6444,13 +6457,16 @@ def site_search(site_id, embed=False):
             matched = unique_rows
             mentions = len(matched)
             if not matched:
-                matched = [{"date": None, "topic": t["topic"] or "", "text": t["text"] or ""}]
+                # found by its number or a name, not by a protocol line: show the protocols it appeared in
+                matched = sorted(occ_all.get(t["id"], []), key=lambda e: (e["date"] or dt.date.min), reverse=True)[:1] \
+                    or [{"date": None, "topic": t["topic"] or "", "text": t["text"] or ""}]
             days = [e["date"] for e in matched if e["date"]]
             task_groups.append({
                 "no": t["public_no"] or "",
                 "text": t["text"] or "",
                 "current": t["status"],
-                "count": len({e["date"] for e in occ_all.get(t["id"], []) if e["date"]}),
+                "count": len({e["date"] or e["mid"] for e in occ_all.get(t["id"], [])}),
+                "opened": _ddmmyy(t["created_at"]),
                 "first": min(days) if days else None,
                 "last": max(days) if days else None,
                 "status_txt": " → ".join(status_log.get(t["id"], [])),
@@ -6588,8 +6604,8 @@ def site_search(site_id, embed=False):
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
 <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · <span style="font-size:1.0625rem;font-weight:700;line-height:1.5">{{ hl(g.text, terms) }}</span>
 <div style="margin-top:6px"><span style="display:inline-block;padding:3px 12px;border-radius:14px;background:{{ g.tint }};border:1px solid {{ g.dot }};color:{{ g.ink }};font-weight:700;font-size:0.875rem">סטטוס אחרון: {{ g.current }}</span></div></div>
-<div class="note">סטטוס כללי: <b>{{ g.current }}</b> · נמצאה ב-{{ g.count }} פרוטוקולים{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
-<div class="note">היסטוריית סטטוס: {{ g.status_txt or '-' }}</div>
+<div class="note">סטטוס כללי: <b>{{ g.current }}</b>{% if g.opened %} · נפתחה {{ g.opened }}{% endif %} · {{ 'נמצאה בפרוטוקול אחד' if g.count == 1 else 'נמצאה ב-' ~ g.count ~ ' פרוטוקולים' }}{% if g.first %} · מ-{{ g.first.strftime('%d.%m.%y') }}{% endif %}{% if g.last %} עד {{ g.last.strftime('%d.%m.%y') }}{% endif %}</div>
+<div class="note">היסטוריית סטטוס: {{ g.status_txt or ('נפתחה ' ~ g.current ~ ' ב-' ~ g.opened ~ ', בלי שינוי מאז' if g.opened else '-') }}</div>
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
 {% for e in g.history[:1] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table>
 {% if g.history|length > 1 %}<details style="margin-top:6px"><summary style="cursor:pointer;color:#5B2C91">{{ 'עוד פרוטוקול אחד' if g.history|length == 2 else 'עוד ' ~ (g.history|length - 1) ~ ' פרוטוקולים' }}</summary>

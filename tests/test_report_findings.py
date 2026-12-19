@@ -83,3 +83,26 @@ class ReportFindingsTests(AppTestCase):
             d.commit()
             people = A._linked_people(1)[tid]
         self.assertEqual([p["name"] for p in people], ["סאלח"])
+
+
+class QueueTaskHistoryTests(AppTestCase):
+    """Task #493 on live: completed from the admin queue, it had no protocol entry, so the search card said
+    'נמצאה ב-0 פרוטוקולים', protocol '-' and an empty status history."""
+
+    def test_old_queue_task_gets_its_protocol_and_shows_it(self):
+        with A.app.app_context():
+            d = A.db()
+            mid = d.execute("INSERT INTO meetings(site_id, kind, staged_rows, status, published_at) "
+                            "VALUES (1,'ביצוע','[]','published','2026-12-06T10:00')").lastrowid
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, last_meeting_id) "
+                      "VALUES (1,?,'אדריכל','הוצגו גווני חזיתות','פתוחה','2026-12-06',?)", (f"{mid}#1", mid))
+            d.commit()
+            seq = d.execute("SELECT seq FROM tasks WHERE text='הוצגו גווני חזיתות'").fetchone()[0]
+        A.init_db()
+        A.init_db()  # twice: one entry only
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_occurrences"), 1)
+        html = self.login("admin@test").get(f"/sites/1/search?kind=הכל&q=%23{seq}").get_data(as_text=True)
+        self.assertIn("נמצאה בפרוטוקול אחד", html)
+        self.assertIn("נפתחה 06.12.26", html)
+        self.assertIn("<td>06.12.26</td>", html)
+        self.assertNotIn("נמצאה ב-0 פרוטוקולים", html)
