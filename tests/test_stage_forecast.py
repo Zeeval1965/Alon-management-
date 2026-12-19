@@ -554,6 +554,17 @@ class BuildingMapTests(AppTestCase):
             self.assertTrue(A.db().execute("SELECT 1 FROM outbox WHERE body LIKE '%טיח גבס במכונה%'").fetchone())
 
 
+    def test_led_towers_and_table_view(self):
+        c = self.login("sup@test")
+        h = c.get("/sites/1/building-map").get_data(as_text=True)
+        self.assertIn('class="tw t-now"', h)  # a tower per trade, the busy ones lit
+        self.assertIn("w-next", h)
+        self.assertIn("לתצוגת טבלה", h)
+        t = c.get("/sites/1/building-map?view=table").get_data(as_text=True)
+        self.assertIn('class="grid"', t)
+        self.assertNotIn('class="tw ', t)
+
+
 class OneBuildingMapTests(AppTestCase):
     def test_skeleton_with_no_building_number(self):
         with A.app.app_context():
