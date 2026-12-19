@@ -4207,6 +4207,51 @@ def task_recipients(site_id):
     return out
 
 
+# Main topics of a building site (the trades): each task of the decision index falls under one, by its topic first and
+# its wording second. A task none of them fits stays under its own (cleaned) topic name.
+MAIN_TOPICS = [
+    ("אלומיניום", ("אלומיניום", "חלון", "חלונות", "ויטרינ", "קיר מסך", "תריס", "זיגוג", "זכוכית", "פרופיל")),
+    ("חשמל ותקשורת", ("חשמל", "תאורה", "לוח חשמל", "תקשורת", "אינטרקום", "מתח נמוך", "גופי תאורה", "שקעים")),
+    ("אינסטלציה", ("אינסטלציה", "אינסטלצ", "אנסטלצ", "ביוב", "צנרת", "ניקוז", "מרזב", "סניטרי", "מים חמים")),
+    ("מיזוג ואוורור", ("מיזוג", "מזגן", "מזגנים", "vrf", "אוורור", "יניקה", "נידוף")),
+    ("כיבוי אש ובטיחות", ("ספרינקלר", "גילוי אש", "כיבוי", "בטיחות", "מטפים", "עשן")),
+    ("איטום", ("איטום", "רטיבות", "יריעות", "ביטומן", "הצפה")),
+    ("נגרות ודלתות", ("נגרות", "דלת", "דלתות", "ארון", "ארונות", "מטבח", "משקופ")),
+    ("מסגרות ומעקות", ("מסגרות", "מעקה", "מעקות", "פרגולה", "סורג")),
+    ("מעליות", ("מעלית", "מעליות")),
+    ("שלד ובטון", ("שלד", "בטון", "יציקה", "יציקות", "ברזל", "תקרה", "תקרות", "קורה", "קורות", "רפסודה", "כלונס", "ממ\"ד", "ממד", "קירות")),
+    ("ריצוף וחיפוי", ("ריצוף", "אריח", "אריחים", "חיפוי", "אבן", "שיש", "קרמיקה")),
+    ("טיח, צבע וגבס", ("טיח", "צבע", "צביעה", "שפכטל", "גבס")),
+    ("פיתוח וחניה", ("פיתוח", "גינון", "חניה", "חניון", "כביש", "גדר", "מדרכה", "השקיה")),
+    ("שינויי דיירים", ("שינויי דיירים", "שינוי דיירים", "שינויים לדייר", "דייר", "דיירים")),
+    ("היתרים ורשויות", ("היתר", "עירייה", "עיריה", "טופס 4", "רשות", "תב\"ע", "מכון בקרה", "אכלוס")),
+]
+
+
+MAIN_TOPIC_NAMES = {name for name, _ in MAIN_TOPICS}
+
+
+def _topic_hits(text, words):
+    """How many of the words start a word of the text (after up to two prefix letters: 'והחלונות' has 'חלון')."""
+    t = " " + re.sub(r"[^\w\"\s]", " ", (text or "").lower().replace("״", '"')) + " "
+    return sum(1 for w in words if re.search(r"\s[והבלמשכ]{0,2}" + re.escape(w), t))
+
+
+def main_topic(topic, text, fallback=None):
+    """The main topic (trade) a task belongs to: the one whose words its topic names (counted three times) and its
+    wording names most; a tie goes to the earlier in MAIN_TOPICS. None fits: the task's own topic, as the search
+    groups its spellings (fallback), else 'כללי'."""
+    best, score = None, 0
+    for name, words in MAIN_TOPICS:
+        n = 3 * _topic_hits(topic, words) + _topic_hits(text, words)
+        if n > score:
+            best, score = name, n
+    if best:
+        return best
+    own = clean_topic(topic)
+    return (fallback or {}).get(topic or "", own) or own or "כללי"
+
+
 def _written_recipient(text):
     text = clean_topic(text or "")
     return {"side": party_side_of_text(text) or "אחר", "role": text, "contact_id": None, "org": text} if text else None
@@ -4218,6 +4263,7 @@ def recipient_files(site_id):
     says 'החלטה' or 'לידיעה' counts too. A document (topic summary) goes to the sides responsible for its items."""
     recips = task_recipients(site_id)
     files = {}
+    groups = search_topic_groups(site_id)
 
     def box(side):
         return files.setdefault(side, {"decisions": [], "info": [], "docs": [], "roles": {}})
@@ -4239,6 +4285,7 @@ def recipient_files(site_id):
         for side, people in sides.items():
             roles = sorted({x["role"] for x in people if x["role"]})
             item = {"id": t["id"], "no": t["public_no"], "topic": clean_topic(t["topic"]) or "", "text": t["text"] or "",
+                    "main": main_topic(t["topic"], t["text"], groups),
                     "date": t["meeting_date"] or (t["closed_at"] or "")[:10], "meeting": t["meeting_kind"] or "",
                     "roles": roles, "contacts": {x["contact_id"] for x in people if x["contact_id"]},
                     "orgs": {x["org"] for x in people if x["org"]}}
@@ -4249,13 +4296,19 @@ def recipient_files(site_id):
     for x in db().execute("SELECT * FROM topic_summaries WHERE site_id=? ORDER BY created_at DESC, id DESC",
                           (site_id,)).fetchall():
         rows = json.loads(x["rows"] or "[]")
+        # the summary's title names its subject best ('איטום גגות'); else the main topic most of its items fall under
+        doc_main = main_topic(x["title"], " ".join(r.get("text") or "" for r in rows), None)
+        if doc_main not in MAIN_TOPIC_NAMES:
+            mains = Counter(main_topic(r.get("topic"), r.get("text"), groups) for r in rows)
+            doc_main = mains.most_common(1)[0][0] if mains else doc_main
         sides = []
         for r in rows:
             for y in recips.get(r.get("task_id"), []) or [z for z in [_written_recipient(r.get("people"))] if z]:
                 if y["side"] not in sides:
                     sides.append(y["side"])
         for side in sides:
-            box(side)["docs"].append({"id": x["id"], "title": x["title"], "date": x["created_at"][:10], "count": len(rows)})
+            box(side)["docs"].append({"id": x["id"], "title": x["title"], "date": x["created_at"][:10], "count": len(rows),
+                                      "main": doc_main})
     for f in files.values():
         for kind in ("decisions", "info"):
             f[kind].sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
@@ -4314,10 +4367,19 @@ def recipient_file(site_id):
     rows = ([dict(i, kind="החלטה") for i in dec] if tab in ("all", "decisions") else []) + \
            ([dict(i, kind="לידיעה") for i in info] if tab in ("all", "info") else [])
     rows.sort(key=lambda i: (i["date"] or "", i["no"] or ""), reverse=True)
+    docs = f["docs"] if tab in ("all", "docs") else []
+    # option ג of 20.12.26: one side (קבלן is every contractor role together), its items grouped by main topic,
+    # the busiest topic first; a topic's summaries open its group
+    by_main = {}
+    for i in rows:
+        by_main.setdefault(i["main"], {"name": i["main"], "rows": [], "docs": []})["rows"].append(i)
+    for d in docs:
+        by_main.setdefault(d["main"], {"name": d["main"], "rows": [], "docs": []})["docs"].append(d)
+    topic_groups = sorted(by_main.values(), key=lambda g: (-(len(g["rows"]) + len(g["docs"])), g["name"]))
     sides = [{"key": k, "n": len(files[k]["decisions"]) + len(files[k]["info"])} for k in keys]
     roles = sorted(f["roles"].items(), key=lambda kv: (-kv[1], kv[0]))
     kinds = [("all", "הכל", len(dec) + len(info)), ("decisions", "החלטות", len(dec)), ("info", "לידיעה", len(info)),
-             ("docs", "מסמכים", len(f["docs"]))]
+             ("docs", "סיכומים", len(f["docs"]))]
     manager = is_task_manager(me, site_id)
     people = []
     if manager and who:
@@ -4327,19 +4389,15 @@ def recipient_file(site_id):
     return page("אינדקס החלטות", """
 {% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו {% if manager %}למקבל כלשהו{% else %}אליך{% endif %} באתר הזה.</p>{% else %}
 {% if sides|length > 1 %}<nav class="chips dxwho" aria-label="צד">{% for x in sides %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=x.key, tab=tab) }}"{% if x.key == who %} class="on" aria-current="true"{% endif %}>{{ x.key }} {{ x.n }}</a>{% endfor %}</nav>{% endif %}
-{% if roles|length > 1 %}<nav class="chips dxrole" aria-label="תפקיד">
-<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=tab) }}"{% if not role %} class="on" aria-current="true"{% endif %}>כל {{ who }}</a>
-{% for r, n in roles %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=tab, role=r) }}"{% if r == role %} class="on" aria-current="true"{% endif %}>{{ r }} {{ n }}</a>{% endfor %}</nav>{% endif %}
+{% if who == 'קבלן' and roles|length > 1 %}<p class="note dxroles">קבלן כולל את כל בעלי התפקידים של הקבלן: {{ roles|map('first')|join(', ') }}.</p>{% endif %}
 <p class="dxhead"><b>{{ who }}{% if role %} · {{ role }}{% endif %}</b>
 <a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who, role=role or None) }}" download>PDF</a></p>
 <nav class="chips" aria-label="סוג">{% for k, lbl, n in kinds %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k, role=role or None) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ n }}</a>{% endfor %}</nav>
-{% if tab == 'docs' %}<table class="dxt"><tr><th>נשמר</th><th>מסמך</th><th>סעיפים</th></tr>
-{% for d in f.docs %}<tr><td>{{ d.date|ddmmyy }}</td><td><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}">{{ d.title }}</a> · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></td><td>{{ d.count }}</td></tr>
-{% else %}<tr><td colspan="3" class="note">אין מסמכים.</td></tr>{% endfor %}</table>
-{% else %}<table class="dxt dxcards"><tr class="dxth"><th>תאריך</th><th>סוג</th><th>סעיף</th><th>נושא</th></tr>
-{% for i in rows %}<tr><td class="dxdt">{{ i.date|ddmmyy if i.date else '' }}</td><td class="dxkd"><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span></td>
-<td class="dxtx"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.roles %} · אל: {{ i.roles|join(', ') }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details></td><td class="dxtp">{{ i.topic }}</td></tr>
-{% else %}<tr><td colspan="4" class="note">אין כאן פריטים.</td></tr>{% endfor %}</table>{% endif %}
+{% for g in topic_groups %}<details class="dxg"{% if loop.index <= 3 %} open{% endif %}><summary><h2>{{ g.name }}</h2><span>{{ g.rows|length + g.docs|length }}</span></summary>
+{% for d in g.docs %}<div class="dxdoc"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}"><b>סיכום: {{ d.title }}</b></a><div class="note">{{ d.date|ddmmyy }} · {{ he_count(d.count, 'סעיף אחד', 'סעיפים') }} · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></div></div>{% endfor %}
+{% for i in g.rows %}<div class="dxi"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.topic and i.topic != g.name %} · נושא בפרוטוקול: {{ i.topic }}{% endif %}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details>
+<div class="dxm"><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span>{% if i.date %} · {{ i.date|ddmmyy }}{% endif %}{% if i.roles %} · {{ i.roles|join(', ') }}{% endif %}</div></div>{% endfor %}
+</details>{% else %}<p class="note">אין כאן פריטים.</p>{% endfor %}
 {% if people %}<details class="dxpeople"><summary>מי נמצא תחת {{ who }} ({{ people|length }}) · שינוי צד</summary>
 <p class="note">הצד נקבע בכרטיס איש הקשר (שדה "צד") או בקובץ אנשי הקשר (עמודה "צד"). בלי צד הוא נקבע לפי התפקיד.</p>
 <ul>{% for p in people %}<li>{{ p['first_name'] or '' }} {{ p['last_name'] or '' }}{% if p['role'] %} · {{ p['role'] }}{% endif %} · <a href="{{ url_for('contact_edit', contact_id=p['id']) }}">שינוי צד</a></li>{% endfor %}</ul></details>{% endif %}
@@ -4352,6 +4410,14 @@ def recipient_file(site_id):
 .dxtx summary::-webkit-details-marker{display:none}.dxtx details[open] summary{display:block}
 .dxchip{display:inline-block;border-radius:999px;padding:0 7px;font-size:0.8125rem;white-space:nowrap}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}
 .dxpeople{margin-top:14px}.dxpeople summary{cursor:pointer;color:#1A56B8}
+.dxg{background:#fff;border-radius:14px;box-shadow:var(--shadow);margin:10px 0;overflow:hidden}
+.dxg>summary{list-style:none;cursor:pointer;min-height:44px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}
+.dxg>summary::-webkit-details-marker{display:none}.dxg>summary h2{margin:0;font-size:1.0625rem}.dxg>summary span{color:var(--gray);font-size:0.875rem}
+.dxg>summary span::after{content:" ▾"}.dxg[open]>summary span::after{content:" ▴"}
+.dxi,.dxdoc{padding:10px 14px;border-top:1px solid var(--line)}.dxdoc{background:#F5F9FC}
+.dxi summary{list-style:none;cursor:pointer;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;line-height:1.45}
+.dxi summary::-webkit-details-marker{display:none}.dxi details[open] summary{display:block}
+.dxm{margin-top:4px;font-size:0.8125rem;color:var(--gray)}
 @media (max-width:600px){
 .dxcards,.dxcards tbody{display:block;background:none}.dxcards .dxth{display:none}
 .dxcards tr{display:grid;grid-template-columns:auto auto minmax(0,1fr);grid-template-areas:"kd dt tp" "tx tx tx";
@@ -4362,7 +4428,8 @@ column-gap:8px;row-gap:6px;align-items:center;background:#fff;border:1px solid #
 .dxcards .dxtx{grid-area:tx;font-size:0.9375rem;line-height:1.45}.dxcards .dxtx summary{-webkit-line-clamp:3}
 .dxcards .dxtx .note{margin-top:6px;font-size:0.8125rem;line-height:1.5}
 .dxcards td[colspan]{grid-column:1/-1}}</style>
-""", s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people)
+""", s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people,
+                topic_groups=topic_groups)
 
 
 @app.route("/sites/<int:site_id>/recipients.pdf")
@@ -4384,13 +4451,14 @@ def recipient_file_pdf(site_id):
     title = f"{who} · {role}" if role else who
 
     def row(i, status):
-        return {"no": f"{_ddmmyy_dot(i['date'])} · {i['no']}" if i["date"] else (i["no"] or ""), "topic": i["topic"],
+        return {"no": f"{_ddmmyy_dot(i['date'])} · {i['no']}" if i["date"] else (i["no"] or ""), "topic": i["main"],
                 "text": i["text"], "people": ", ".join(i["roles"]) or who, "target": "", "status": status}
 
-    dec = [row(i, "החלטה") for i in f["decisions"] if pick(i)]
-    info = [row(i, "לידיעה") for i in f["info"] if pick(i)]
-    sections = [("החלטות", "החלטה מחייבת את מקבלה.", dec), ("לידיעה", "", info),
-                ("מסמכים", "סיכומי נושא שנשמרו, שצד זה אחראי על אחד מסעיפיהם.",
+    by_topic = lambda i: (i["main"], -int((i["date"] or "0").replace("-", "") or 0))
+    dec = [row(i, "החלטה") for i in sorted(f["decisions"], key=by_topic) if pick(i)]
+    info = [row(i, "לידיעה") for i in sorted(f["info"], key=by_topic) if pick(i)]
+    sections = [("החלטות", "החלטה מחייבת את מקבלה. לפי נושא ראשי.", dec), ("לידיעה", "לפי נושא ראשי.", info),
+                ("סיכומים", "סיכומי נושא שנשמרו, שצד זה אחראי על אחד מסעיפיהם.",
                  [{"no": _ddmmyy_dot(d["date"]), "topic": "", "text": d["title"], "people": who, "target": "",
                    "status": f"{d['count']} סעיפים"} for d in f["docs"]])]
     made = dt.datetime.now().strftime("%d.%m.%Y %H:%M")

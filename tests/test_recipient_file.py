@@ -55,8 +55,17 @@ class DecisionIndexTests(AppTestCase):
             self.assertIn(text, html)
         self.assertNotIn("להזמין בדיקת מעבדה", html)  # an open task is not a decision
         self.assertNotIn("חיפוי אבן", html)
-        for chip in ("כל קבלן", "מהנדס ביצוע 1", "מנהל פרויקט (קבלן) 1", 'הנדסה 1'):
-            self.assertIn(chip, html)
+        # 20.12.26: every contractor role is one group "קבלן"; the role shows beside each item, not as a chip
+        self.assertNotIn("כל קבלן", html)
+        self.assertIn("קבלן כולל את כל בעלי התפקידים של הקבלן", html)
+        for role in ("מהנדס ביצוע", "מנהל פרויקט (קבלן)", "הנדסה"):
+            self.assertIn(role, html)
+        # items are grouped by main topic, and a topic's summary sits in its group
+        self.assertIn("<h2>אלומיניום</h2>", html)
+        self.assertIn("<h2>ריצוף וחיפוי</h2>", html)
+        self.assertIn("<h2>איטום</h2>", html)
+        self.assertIn("סיכום: איטום גגות", html)
+        self.assertIn("סיכומים 1", html)
         self.assertIn("קבלן 3</a>", html)
         self.assertIn("אדריכל 1</a>", html)
         self.assertIn("יזם 1</a>", html)  # a for-information mark goes to its side
@@ -97,3 +106,14 @@ class DecisionIndexTests(AppTestCase):
     def test_the_index_is_in_the_menu_after_the_dashboard(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
         self.assertLess(html.index("לוח בקרה"), html.index("אינדקס החלטות"))
+
+
+class MainTopicTests(unittest.TestCase):
+    def test_main_topic_by_topic_then_wording(self):
+        self.assertEqual(A.main_topic("אדריכל", 'חלונות ממ"ד: פרט חיבור'), "אלומיניום")
+        self.assertEqual(A.main_topic("", "והחלונות יוחלפו"), "אלומיניום")
+        self.assertEqual(A.main_topic("אנסטלציה", ""), "אינסטלציה")
+        self.assertEqual(A.main_topic("תיק דייר", "דירה 11"), "שינויי דיירים")
+        self.assertEqual(A.main_topic("לובי", "המפקח בחופשה"), "לובי")
+        self.assertEqual(A.main_topic("", "ביצוע עבודות בבית העמודים"), "כללי")
+
