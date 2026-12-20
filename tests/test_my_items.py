@@ -60,8 +60,10 @@ class MyItemsTests(AppTestCase):
         one = self.login("sup@test").get("/sites/1").get_data(as_text=True)
         self.assertNotIn("הפריטים שלי מכל האתרים", one)
 
-    def test_row_opens_its_site_on_my_items(self):
-        self.assertIn("/switch-site?to=2&amp;next=/sites/2?f%3Dmine", self.box("week"))
+    def test_row_opens_its_task_card(self):
+        # a row opens the task's own card, after switching to the task's site
+        tid = self.db_val("SELECT id FROM tasks WHERE public_no='b1'")
+        self.assertIn(f"/switch-site?to=2&amp;next=/tasks/{tid}", self.box("week"))
 
 
 class ManagedScopeTests(MyItemsTests):
