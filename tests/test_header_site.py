@@ -67,7 +67,7 @@ class AdminScreensFollowTheSiteTests(AppTestCase):
         self.assertIn("/admin/queue?site=all", r.headers["Location"])
         with A.app.app_context():
             st = dict(A.db().execute("SELECT id, status FROM admin_queue").fetchall())
-        self.assertEqual(st[ids[0]], "נסגר בלי יצירה")
+        self.assertEqual(st[ids[0]], "נסגר: קיימת כמשימה")  # bulk is for rows already found as a task
         self.assertEqual(st[ids[1]], "פתוח")
         html = self.c.get("/admin/queue?site=all").get_data(as_text=True)
         self.assertIn("סקירה אחת-אחת", html)

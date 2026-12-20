@@ -705,6 +705,8 @@ def init_db():
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
                  "CREATE INDEX IF NOT EXISTS ix_task_occ_task ON task_occurrences(task_id)",
                  "CREATE INDEX IF NOT EXISTS ix_admin_queue_site_status ON admin_queue(site_id, status)",
+                 # the task a queued row was attached to or created as, so a handled row says where it went
+                 "ALTER TABLE admin_queue ADD COLUMN task_id INTEGER",
                  "CREATE INDEX IF NOT EXISTS ix_meetings_site_status ON meetings(site_id, status)",
                  # A running number per site (#1, #2, ...) that never changes, shown beside the protocol date.
                  "ALTER TABLE tasks ADD COLUMN seq INTEGER",
@@ -1225,6 +1227,47 @@ def to_queue(site_id, meeting_id, row, reason):
         "INSERT INTO admin_queue(site_id, meeting_id, item_json, reason, created) VALUES (?,?,?,?,?)",
         (site_id, meeting_id, json.dumps(row, ensure_ascii=False), reason,
          dt.datetime.now().isoformat(timespec="minutes")))
+
+
+QUEUE_SAME = "נסגר: קיימת כמשימה"
+
+
+def _queue_twins(q):
+    """Other open queued rows of the same site with the very same wording (the same line in another protocol)."""
+    text = task_hygiene.exact_text(json.loads(q["item_json"] or "{}").get("task"))
+    if not text:
+        return []
+    return [r for r in db().execute("SELECT * FROM admin_queue WHERE site_id IS ? AND status='פתוח' AND id != ?",
+                                    (q["site_id"], q["id"])).fetchall()
+            if task_hygiene.exact_text(json.loads(r["item_json"] or "{}").get("task")) == text]
+
+
+def queue_attach(q, task_id):
+    """A queued row that is an existing task: the row becomes one of the task's protocol appearances (the task's
+    history shows that protocol) and the row remembers the task."""
+    row = json.loads(q["item_json"] or "{}")
+    if q["meeting_id"] and not db().execute("SELECT 1 FROM task_occurrences WHERE task_id=? AND meeting_id=?",
+                                            (task_id, q["meeting_id"])).fetchone():
+        db().execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at) "
+                     "VALUES (?,?,?,?,?,?,?)", (task_id, q["meeting_id"], row.get("number"), row.get("topic"),
+                                                row.get("task"), row.get("target"),
+                                                dt.datetime.now().isoformat(timespec="minutes")))
+    db().execute("UPDATE admin_queue SET status=?, task_id=? WHERE id=?", (QUEUE_SAME, task_id, q["id"]))
+
+
+def queue_close(q, action, drop_status="נסגר בלי יצירה"):
+    """same: attached to the task found for its wording (in its own site); drop: closed with drop_status.
+    The same line queued from other protocols of the site gets the same outcome. Returns how many rows closed."""
+    rows = [q] + _queue_twins(q)
+    found = None
+    if action == "same":
+        found = _existing_finder(q["site_id"])(json.loads(q["item_json"] or "{}").get("task", ""))
+    for r in rows:
+        if found:
+            queue_attach(r, found["task_id"])
+        else:
+            db().execute("UPDATE admin_queue SET status=? WHERE id=?", (QUEUE_SAME if action == "same" else drop_status, r["id"]))
+    return len(rows)
 
 
 def log_dropped_row(site_id, meeting_id, row, reason, status):
@@ -2023,6 +2066,8 @@ details.qrow[open] .qline{display:none}
 .qbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.qbtns button{flex:1 1 160px;min-height:46px}
 .qnow{padding:0 14px 12px;margin-top:0}.qnow button{flex:1 1 120px;min-height:44px}
 .qitem{border-top:1px solid #EEF0F3}.qitem details.qrow{border-top:0}
+.qhint{padding:0 14px 8px;font-size:0.875rem;color:var(--gray)}.qhint .qpill{font-size:0.8125rem;padding:1px 8px}
+.qdone{width:100%;border-collapse:collapse;font-size:0.9375rem}.qdone td{padding:8px 14px;border-top:1px solid #EEF0F3;vertical-align:top}
 .qprog{height:8px;background:#E3E6EB;border-radius:4px;overflow:hidden;margin:6px 0}.qprog span{display:block;height:100%;background:#2F3B4C}
 </style>"""
 
@@ -2031,27 +2076,35 @@ QUEUE_ROW = """{% macro qmatch(q) %}{% set f = q['found'] %}{% if f %}<div class
 <a href="{{ url_for('site_search', site_id=q['site_id'], kind='משימות', q=f['public_no']) }}"><b>{{ f['public_no']|pubno }}</b></a> ({{ f['status'] }}){% if f['day'] %} · בפרוטוקול {{ f['day'] }}{% endif %}<br>
 "{{ f['text']|truncate(220) }}"</div>{% endif %}
 {% if q['words'] and q['site_id'] %}<p class="note" style="margin:4px 0"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></p>{% endif %}{% endmacro %}
-{% macro qmeta(q) %}<div class="qmeta">#{{ q['id'] }} · <span class="qsite">{{ q['site'] or 'ללא אתר' }}</span> · {{ q['reason'] }}{% if q['num'] %} · סעיף {{ q['num'] }}{% endif %}{% if q['topic'] %} · נושא: {{ q['topic'] }}{% endif %}{% if q['target'] %} · יעד: {{ q['target'] }}{% endif %}</div>{% endmacro %}
+{% macro qmeta(q) %}<div class="qmeta">#{{ q['id'] }} · <span class="qsite">{{ q['site'] or 'ללא אתר' }}</span>{% if q['days'] %} · מפרוטוקול {{ q['days']|join(', ') }}{% endif %}{% if q['copies'] > 1 %} · <b>אותה שורה ב-{{ q['copies'] }} פרוטוקולים</b>{% endif %} · {{ q['reason'] }}{% if q['num'] %} · סעיף {{ q['num'] }}{% endif %}{% if q['topic'] %} · נושא: {{ q['topic'] }}{% endif %}{% if q['target'] %} · יעד: {{ q['target'] }}{% endif %}</div>{% endmacro %}
+{% macro qhint(q) %}{% set f = q['found'] %}<div class="qhint">{% if q['days'] %}מפרוטוקול {{ q['days']|join(', ') }}{% else %}ללא תאריך פרוטוקול{% endif %}{% if q['copies'] > 1 %} · {{ q['copies'] }} פעמים{% endif %}
+{% if f %} · <span class="qpill {{ 'qg' if f['sure'] else 'qo' }}">{{ 'כבר קיימת' if f['sure'] else 'דומה' }} {{ f['share'] }}%</span> למשימה <b>{{ f['public_no']|pubno }}</b> ({{ f['status'] }}){% else %} · לא נמצאה משימה דומה{% endif %}</div>{% endmacro %}
 {% macro qrow(q) %}<div class="qitem"><details class="qrow"><summary><span class="qline">{{ q['task'] }}</span><span class="qmore" aria-hidden="true">‹</span></summary>
-<div class="qbody">{{ qmeta(q) }}<div class="qfull">{{ q['task'] }}</div>{{ qmatch(q) }}</div></details>
+<div class="qbody">{{ qmeta(q) }}<div class="qfull">{{ q['task'] }}</div>{{ qmatch(q) }}</div></details>{{ qhint(q) }}
 <form method="post" action="{{ url_for('admin_queue_resolve', qid=q['id']) }}" class="qbtns qnow"><input type="hidden" name="next" value="{{ request.full_path }}">
-{% if q['found'] %}<button name="action" value="same" class="green">קיימת – סגור</button>{% endif %}<button name="action" value="new">משימה חדשה</button><button name="action" value="drop" class="secondary">סגור בלי יצירה</button></form></div>{% endmacro %}"""
+{% if q['found'] %}<button name="action" value="same" class="green">צרף למשימה {{ q['found']['public_no']|pubno }}</button>{% endif %}<button name="action" value="new">משימה חדשה</button><button name="action" value="drop" class="secondary">סגור בלי יצירה</button></form></div>{% endmacro %}"""
 
 ADMIN_QUEUE_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
-<p class="note">שורות שהמערכת לא זיהתה בוודאות. כל שורה הושוותה למשימות ולפרוטוקולים של האתר שלה בלבד. שום דבר לא נסגר בלי אישור.</p>
+<div class="flash" style="background:#FFF9EE;color:#5A3A00">
+<p style="margin:0 0 6px"><b>מה זה התור?</b> שורות מפרוטוקולים ישנים (לפני 3.12.26) שהתאימו ליותר ממשימה אחת, ולכן לא נקלטו. <b>שורה בתור אינה משויכת לשום משימה</b> עד שתחליט. מאז 3.12.26 שורות חדשות לא נכנסות לכאן: הן מוכרעות במסך הפרוטוקול לפני הפרסום.</p>
+<p style="margin:0"><b>צרף למשימה</b> = זו המשימה שכבר קיימת: השורה נרשמת בהיסטוריה שלה (הופעה בפרוטוקול). <b>משימה חדשה</b> = נפתחת משימה. <b>סגור בלי יצירה</b> = לא משימה. שורה שמופיעה בכמה פרוטוקולים מוצגת פעם אחת, וההחלטה חלה על כולן. כל החלטה נשמרת ברשימת "טופלו" בתחתית.</p></div>
+<p class="note">כל שורה הושוותה למשימות ולפרוטוקולים של האתר שלה בלבד.</p>
 <p class="flash" style="background:#E3F0FF;color:#123E85">השורות של כל אתר נמצאות גם ב<b>תיבת החלטות</b> של האתר, יחד עם שאר ההחלטות.{% if site_id %} <a href="{{ url_for('site_inbox', site_id=site_id) }}">לתיבת ההחלטות של האתר</a>{% endif %}</p>
 {% if not items %}<p>{% if site_id %}אין פריטים פתוחים לאתר הזה. <a href="?site=all">כל האתרים</a>{% else %}אין פריטים פתוחים.{% endif %}</p>{% endif %}
 {% if sure %}<section class="qgrp" aria-labelledby="g-sure"><header><span class="qpill qg" id="g-sure">כבר קיימות כמשימה</span><b>{{ sure|length }}</b></header>
-<p class="note" style="padding:0 14px;margin:0 0 8px">לפחות 85% מהמילים נמצאו במשימה או בשורת פרוטוקול של האתר. אפשר לפתוח כמה שורות ולבדוק לפני הסגירה.</p>
-<div class="qacts"><form method="post" action="{{ url_for('admin_queue_bulk') }}" onsubmit="return confirm('לסגור {{ sure|length }} שורות שכבר קיימות כמשימה, בלי ליצור משימות?')">
+<p class="note" style="padding:0 14px;margin:0 0 8px">לפחות 85% מהמילים נמצאו במשימה או בשורת פרוטוקול של האתר. אפשר לפתוח כמה שורות ולבדוק לפני הצירוף.</p>
+<div class="qacts"><form method="post" action="{{ url_for('admin_queue_bulk') }}" onsubmit="return confirm('לצרף {{ sure|length }} שורות למשימות שנמצאו להן?')">
 <input type="hidden" name="site" value="{{ site_id or 'all' }}">{% for q in sure %}<input type="hidden" name="qid" value="{{ q['id'] }}">{% endfor %}
-<button class="green">סגירת כל {{ sure|length }} בלי יצירה</button></form>
+<button class="green">צירוף כל {{ sure|length }} למשימות שנמצאו</button></form>
 <a class="qbtn light" href="{{ url_for('admin_queue_review', site=site_id or 'all', group='sure') }}">סקירה אחת-אחת</a></div>
 <details class="qrows" open><summary>{{ sure|length }} השורות</summary>{% for q in sure %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}
 {% for key, label, css, rows in [('similar', 'דומות – לבדיקה', 'qo', similar), ('none', 'לא נמצאו', 'qn', notfound)] %}{% if rows %}
 <section class="qgrp" aria-labelledby="g-{{ key }}"><header><span class="qpill {{ css }}" id="g-{{ key }}">{{ label }}</span><b>{{ rows|length }}</b></header>
 <div class="qacts"><a class="qbtn dark" href="{{ url_for('admin_queue_review', site=site_id or 'all', group=key) }}">סקירה אחת-אחת</a></div>
 <details class="qrows" open><summary>{{ rows|length }} השורות</summary>{% for q in rows %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}{% endfor %}
+{% if handled %}<section class="qgrp" aria-labelledby="g-done"><header><span class="qpill qn" id="g-done">טופלו</span><b>{{ handled|length }}</b></header>
+<details class="qrows"><summary>מה הוחלט על כל שורה (האחרונות למעלה)</summary><table class="qdone">{% for h in handled %}<tr><td>{{ h['task']|truncate(120) }}</td>
+<td style="white-space:nowrap">{% if h['public_no'] %}{{ 'נוצרה משימה' if h['status'] == 'נוצרה משימה' else 'צורפה למשימה' }} <a href="{{ url_for('site_search', site_id=h['site_id'], kind='משימות', q=h['public_no']) }}">{{ h['public_no']|pubno }}</a> ({{ h['tstatus'] }}){% else %}{{ h['status'] }}{% endif %}</td></tr>{% endfor %}</table></details></section>{% endif %}
 </div>
 <script>
 // A row's buttons act on the spot: the row leaves the list and the group's count goes down. "New task" opens its form.
@@ -2077,8 +2130,8 @@ document.addEventListener('submit', function(e){
           if (bulk) {
             var gone = bulk.querySelector('input[name=qid][value="' + f.getAttribute('action').split('/')[3] + '"]');
             if (gone) { gone.remove(); }
-            var bb = bulk.querySelector('button'); if (bb) { bb.textContent = 'סגירת כל ' + n + ' בלי יצירה'; }
-            bulk.onsubmit = function(){ return confirm('לסגור ' + n + ' שורות שכבר קיימות כמשימה, בלי ליצור משימות?'); };
+            var bb = bulk.querySelector('button'); if (bb) { bb.textContent = 'צירוף כל ' + n + ' למשימות שנמצאו'; }
+            bulk.onsubmit = function(){ return confirm('לצרף ' + n + ' שורות למשימות שנמצאו להן?'); };
           }
           if (!n) { grp.remove(); }
         }
@@ -2098,7 +2151,7 @@ QUEUE_REVIEW_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 {% if q %}<div class="qgrp" style="padding:14px">{{ qmeta(q) }}<div class="qfull" style="font-size:1.125rem">{{ q['task'] }}</div>{{ qmatch(q) }}
 <form method="post" action="{{ url_for('admin_queue_review_decide', qid=q['id']) }}">
 <input type="hidden" name="site" value="{{ site_id or 'all' }}"><input type="hidden" name="group" value="{{ group }}"><input type="hidden" name="of" value="{{ of }}">
-{% if q['found'] %}<p style="margin:8px 0 0"><button name="action" value="same" class="green" style="width:100%;min-height:50px;font-size:1.0625rem">זו אותה משימה – סגור</button></p>{% endif %}
+{% if q['found'] %}<p style="margin:8px 0 0"><button name="action" value="same" class="green" style="width:100%;min-height:50px;font-size:1.0625rem">זו אותה משימה – צרף ל-{{ q['found']['public_no']|pubno }}</button></p>{% endif %}
 <div class="qbtns"><button name="action" value="new">משימה חדשה</button>{% if not q['found'] %}<button name="action" value="drop" class="secondary">סגור בלי יצירה</button>{% endif %}<button name="action" value="later" class="secondary">אחר כך</button></div>
 </form></div>
 {% else %}<div class="qgrp" style="padding:16px"><p style="font-size:1.125rem;margin:0 0 8px">סיימת את הקבוצה הזו.</p>
@@ -4570,19 +4623,45 @@ def _queue_items(site_id):
     """Open queued rows (one site, or all with None), each with the task of its own site that holds its words."""
     where, args = (" AND q.site_id=?", (site_id,)) if site_id else ("", ())
     rows = db().execute(
-        """SELECT q.*, s.name AS site_name FROM admin_queue q LEFT JOIN sites s ON s.id = q.site_id
+        """SELECT q.*, s.name AS site_name, m.meeting_date FROM admin_queue q LEFT JOIN sites s ON s.id = q.site_id
+           LEFT JOIN meetings m ON m.id = q.meeting_id
            WHERE q.status='פתוח'""" + where + " ORDER BY q.id", args).fetchall()
     items = []
     finders = {}
+    seen = {}  # (site, wording) -> the item shown: the same line from several protocols is one item
     for r in rows:
         d = json.loads(r["item_json"])
+        key = (r["site_id"], task_hygiene.exact_text(d.get("task")))
+        if key[1] and key in seen:
+            seen[key]["copies"] += 1
+            if r["meeting_date"]:
+                seen[key]["days"].append(_dmy(r["meeting_date"]))
+            continue
         if r["site_id"] not in finders:
             finders[r["site_id"]] = _existing_finder(r["site_id"])
         items.append({"id": r["id"], "site": r["site_name"] or "", "site_id": r["site_id"], "reason": r["reason"],
                       "num": d.get("number", ""), "topic": d.get("topic", ""), "task": d.get("task", ""),
                       "target": d.get("target", ""), "found": finders[r["site_id"]](d.get("task", "")),
-                      "words": " ".join(_search_words(d.get("task", "")))})
+                      "words": " ".join(_search_words(d.get("task", ""))), "copies": 1,
+                      "days": [_dmy(r["meeting_date"])] if r["meeting_date"] else []})
+        if key[1]:
+            seen[key] = items[-1]
     return items
+
+
+def _queue_handled(site_id, limit=60):
+    """The latest queued rows that were decided, with the outcome and the task they went to."""
+    where, args = (" AND q.site_id=?", (site_id,)) if site_id else ("", ())
+    out = []
+    for r in db().execute(
+            """SELECT q.id, q.item_json, q.status, q.task_id, q.site_id, t.public_no, t.status AS tstatus
+               FROM admin_queue q LEFT JOIN tasks t ON t.id = q.task_id
+               WHERE q.status NOT IN ('פתוח', 'נמחק בפרסום', 'נמחק ידנית') AND COALESCE(q.status,'') != ''"""
+            + where + " ORDER BY q.id DESC LIMIT ?", args + (limit,)).fetchall():
+        d = json.loads(r["item_json"] or "{}")
+        out.append({"id": r["id"], "task": d.get("task", ""), "status": r["status"], "site_id": r["site_id"],
+                    "public_no": r["public_no"], "tstatus": r["tstatus"]})
+    return out
 
 
 def _queue_group(item):
@@ -4600,7 +4679,7 @@ def admin_queue():
     items = _queue_items(site_id)
     by = {k: [i for i in items if _queue_group(i) == k] for k in QUEUE_GROUPS}
     return page("תור מנהל מערכת", SITE_PICK_FORM + ADMIN_QUEUE_PAGE, items=items, sites=sites, site_id=site_id,
-                sure=by["sure"], similar=by["similar"], notfound=by["none"])
+                sure=by["sure"], similar=by["similar"], notfound=by["none"], handled=_queue_handled(site_id))
 
 
 @app.route("/admin/queue/review")
@@ -4636,8 +4715,7 @@ def admin_queue_review_decide(qid):
     if action == "later":
         session["q_later"] = list(dict.fromkeys(session.get("q_later", []) + [qid]))[-500:]
     elif action in ("same", "drop"):
-        db().execute("UPDATE admin_queue SET status=? WHERE id=?",
-                     ("נסגר: קיימת כמשימה" if action == "same" else "נסגר בלי יצירה", qid))
+        queue_close(q, action)
         db().commit()
     else:
         abort(400)
@@ -4703,10 +4781,11 @@ def admin_queue_bulk():
     ids = [int(x) for x in request.form.getlist("qid") if x.isdigit()]
     done = 0
     for qid in ids:
-        done += db().execute("UPDATE admin_queue SET status=? WHERE id=? AND status='פתוח'",
-                             ("נסגר בלי יצירה", qid)).rowcount
+        q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (qid,)).fetchone()
+        if q is not None:
+            done += queue_close(q, "same")
     db().commit()
-    flash(f"{done} שורות נסגרו בלי יצירת משימות.")
+    flash(f"{done} שורות צורפו למשימות שנמצאו ונרשמו בהיסטוריה שלהן.")
     site = request.form.get("site") or "all"
     return redirect(url_for("admin_queue", site=site if site == "all" or site.isdigit() else "all"))
 
@@ -4722,11 +4801,14 @@ def admin_queue_resolve(qid):
     action = request.form.get("action")
     if action == "new":
         return redirect(url_for("admin_queue_complete", qid=qid, next=back))
-    same = action == "same"
-    db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נסגר: קיימת כמשימה" if same else "נסגר בלי יצירה", qid))
+    if action not in ("same", "drop"):
+        abort(400)
+    n = queue_close(q, action)
     db().commit()
+    message = ("צורף למשימה הקיימת ונרשם בהיסטוריה שלה" if action == "same" else "נסגר בלי יצירה") + (
+        f" ({n} שורות זהות)" if n > 1 else "")
     if _wants_json():
-        return jsonify(ok=True, message="נסגר: קיימת כמשימה" if same else "נסגר בלי יצירה")
+        return jsonify(ok=True, message=message)
     return redirect(back)
 
 
@@ -4757,12 +4839,12 @@ def _inbox_queue_row(site_id, qid):
 @app.route("/sites/<int:site_id>/inbox/queue/<int:qid>/<action>", methods=["POST"])
 def inbox_queue_action(site_id, qid, action):
     """From the decision inbox: same = the row is an existing task, drop = not a task, new = the completion form."""
-    _inbox_queue_row(site_id, qid)
+    q = _inbox_queue_row(site_id, qid)
     if action == "new":
         return redirect(url_for("inbox_queue_complete", site_id=site_id, qid=qid))
     if action not in INBOX_QUEUE_STATUS:
         abort(400)
-    db().execute("UPDATE admin_queue SET status=? WHERE id=?", (INBOX_QUEUE_STATUS[action], qid))
+    queue_close(q, action, INBOX_QUEUE_STATUS["drop"])
     db().commit()
     message = "השורה קושרה למשימה הקיימת." if action == "same" else "השורה סומנה: לא משימה."
     if _wants_json():
@@ -4934,7 +5016,9 @@ def inbox_accept(site_id):
         if f"{r['kind']}:{r['id']}" not in shown or not s:
             continue
         if s["action"] in INBOX_QUEUE_STATUS and r["kind"] == "queue":
-            db().execute("UPDATE admin_queue SET status=? WHERE id=?", (INBOX_QUEUE_STATUS[s["action"]], r["id"]))
+            q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (r["id"],)).fetchone()
+            if q is not None:
+                queue_close(q, s["action"], INBOX_QUEUE_STATUS["drop"])
         elif s["action"] == "heading":
             db().execute("UPDATE tasks SET status='בוטלה' WHERE id=?", (r["task_id"],))
             db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
@@ -5026,7 +5110,9 @@ def _queue_complete(qid, site_id=None):
                 db().execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at) "
                              "VALUES (?,?,?,?,?,?,?)", (new_id, q["meeting_id"], row.get("number"), topic, text, target_text,
                                                         dt.datetime.now().isoformat(timespec="minutes")))
-            db().execute("UPDATE admin_queue SET status=? WHERE id=?", ("נוצרה משימה", qid))
+            db().execute("UPDATE admin_queue SET status=?, task_id=? WHERE id=?", ("נוצרה משימה", new_id, qid))
+            for twin in _queue_twins(q):  # the same line from another protocol is this new task too
+                queue_attach(twin, new_id)
             db().commit()
             return redirect(_safe_next(request.values.get("next"), back))
     values = {
