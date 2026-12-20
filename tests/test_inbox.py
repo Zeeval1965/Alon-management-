@@ -210,3 +210,65 @@ class InboxPageTests(InboxSeed):
         c = self.login("admin@test")
         self.assertIn('href="/sites/1/inbox"', c.get("/sites/1/warnings").get_data(as_text=True))
         self.assertIn("תיבת החלטות", c.get("/admin/queue?site=1").get_data(as_text=True))
+
+
+class GoneKeptTests(InboxSeed):
+    """A task kept open after it dropped out of a protocol is not asked about again for a month."""
+
+    def login_sup(self):
+        return self.login("sup@test")
+
+    def publish_full(self, day):
+        """A new full protocol that does not list self.gone, published by the closure rule of publish."""
+        with A.app.app_context():
+            d = A.db()
+            mid = d.execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published',?)", (day,)).lastrowid
+            gone = d.execute(
+                "SELECT t.id FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id WHERE t.site_id=1 "
+                "AND t.status NOT IN ('בוצע','בוטלה','החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?" + A.GONE_QUIET_SQL,
+                (*A.EXECUTION_KINDS, mid, A.keep_quiet_since())).fetchall()
+            return {r[0] for r in gone}
+
+    def test_keep_is_remembered_and_quiet_for_a_month(self):
+        self.login_sup().post(f"/tasks/{self.gone}/closure/keep")
+        with A.app.app_context():
+            row = A.db().execute("SELECT kept_at FROM closure_kept WHERE task_id=?", (self.gone,)).fetchone()
+            self.assertIsNotNone(row)
+        self.assertNotIn(self.gone, self.publish_full("2026-06-01"))
+        with A.app.app_context():
+            A.db().execute("UPDATE closure_kept SET kept_at='2000-01-01T00:00' WHERE task_id=?", (self.gone,))
+            A.db().commit()
+        self.assertIn(self.gone, self.publish_full("2026-06-08"))
+
+    def test_follow_up_is_suggested_to_stay_open(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE tasks SET status='מעקב' WHERE id=?", (self.gone,))
+            A.db().commit()
+        box = self.build(None)
+        self.assertEqual([(r["task_id"], r["suggest"]["action"]) for r in box["gone"]], [(self.gone, "keep")])
+
+    def test_accept_all_keeps_follow_up_open_and_remembers(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE tasks SET status='מעקב' WHERE id=?", (self.gone,))
+            A.db().commit()
+        self.login_sup().post("/sites/1/inbox/accept", data={"group": "gone", "meeting": "all", "row": f"gone:{self.gone}"})
+        with A.app.app_context():
+            d = A.db()
+            self.assertEqual(d.execute("SELECT status FROM tasks WHERE id=?", (self.gone,)).fetchone()[0], "מעקב")
+            self.assertIsNone(d.execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (self.gone,)).fetchone())
+            self.assertIsNotNone(d.execute("SELECT 1 FROM closure_kept WHERE task_id=?", (self.gone,)).fetchone())
+
+    def test_accept_all_does_not_close_follow_up_of_someone_else(self):
+        """Even when 'done' is the suggestion, a follow-up task is closed only by its approver or the admin."""
+        with A.app.app_context():
+            A.db().execute("UPDATE tasks SET status='מעקב' WHERE id=?", (self.gone,))
+            A.db().commit()
+        c = self.login_sup()
+        orig = A.inbox.GONE_KEEP_STATUSES
+        A.inbox.GONE_KEEP_STATUSES = ()  # force the 'done' suggestion
+        try:
+            c.post("/sites/1/inbox/accept", data={"group": "gone", "meeting": "all", "row": f"gone:{self.gone}"})
+        finally:
+            A.inbox.GONE_KEEP_STATUSES = orig
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (self.gone,)).fetchone()[0], "מעקב")
