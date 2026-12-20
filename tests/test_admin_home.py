@@ -32,7 +32,7 @@ class AdminHomeTests(AppTestCase):
     def test_home_first_in_admin_menu(self):
         h = self.login("admin@test").get("/sites/1").get_data(as_text=True)
         nav = h[h.index('<nav class="side"'):]
-        self.assertTrue(nav.index('>בית</a>') < nav.index('לוח בקרה'))
+        self.assertTrue(nav.index('>בית</a>') < nav.index('>היום<'))
 
     def test_others_never_reach_it(self):
         r = self.login("sup@test").get("/")
@@ -48,9 +48,9 @@ class SupervisorMenuTests(AppTestCase):
 
     def test_supervisor_menu_order(self):
         nav = self.nav("sup@test")
-        labels = ["לוח בקרה", "לוח בקרה מפקח", "פרוטוקולים לאישור", "משימות וחיפוש", "אינדקס החלטות", "ביצוע וכסף",
-                  "פיקוח", "ניהול אתר"]
-        pos = [nav.index(f">{x}") for x in labels]
+        # the short menu of those who run the site (2026-12-20); the old dashboards moved under "כלים"
+        labels = ["היום", "משימות", "פרוטוקולים", "אינדקס החלטות", "ביצוע וכסף", "כלים"]
+        pos = [nav.index(f">{x}<") for x in labels]
         self.assertEqual(pos, sorted(pos))
 
     def test_money_is_on_for_its_pages(self):

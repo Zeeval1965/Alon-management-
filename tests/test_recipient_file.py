@@ -105,7 +105,7 @@ class DecisionIndexTests(AppTestCase):
 
     def test_the_index_is_in_the_menu_after_the_dashboard(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertLess(html.index("לוח בקרה"), html.index("אינדקס החלטות"))
+        self.assertLess(html.index(">היום<"), html.index("אינדקס החלטות"))
 
 
 class MainTopicTests(unittest.TestCase):

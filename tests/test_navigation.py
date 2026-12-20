@@ -87,7 +87,7 @@ class AdminMenuTests(AppTestCase):
             d.commit()
         c = self.login("admin@test")
         html = c.get(f"/meetings/{mid}/view").get_data(as_text=True)
-        self.assertIn(f'href="/sites/{other}">לוח בקרה', html)
+        self.assertIn(f'href="/sites/{other}/today">היום', html)
         self.assertIn(f'/sites/{other}/manage', html)
         self.assertIn(f'href="/sites/{other}">לוח בקרה', c.get("/admin").get_data(as_text=True))
 
