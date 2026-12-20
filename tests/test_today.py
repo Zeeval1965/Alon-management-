@@ -69,3 +69,17 @@ class TodayTests(AppTestCase):
         self.assertIn("איטום גג באתר השני", h)
         self.assertIn("אתר שני", h)
         self.assertIn("אתרים במבט אחד", h)
+
+
+class ToolsTests(AppTestCase):
+    """"כלים": what waits now, the weekly screens, and the maintenance screens folded below."""
+    def test_tools_layout(self):
+        h = self.login("sup@test").get("/sites/1/manage").get_data(as_text=True)
+        self.assertIn("מחכה עכשיו", h)
+        self.assertIn("בשימוש כל שבוע", h)
+        weekly = h[h.index("בשימוש כל שבוע"):h.index('<details class="maint">')]
+        self.assertIn("הכנה לישיבה הבאה", weekly)
+        self.assertIn("לוח בקרה מפקח", weekly)
+        maint = h[h.index('<details class="maint">'):]
+        self.assertIn("יומן פעולות", maint)
+        self.assertEqual(h.count(">פיקוח<"), 1)  # listed under two jobs, shown once
