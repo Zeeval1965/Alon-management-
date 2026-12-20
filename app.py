@@ -3311,7 +3311,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
-    "task_edit": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -4070,7 +4070,7 @@ def my_items_of(me, today=None, managed=False):
                              "id": t["id"], "kind": kinds.get(t["id"], "ביצוע"),
                              "who": holders[t["id"]]["key"] if t["id"] in holders else "",
                              "no": t["public_no"], "when": sched, "target": t["target_date"] or "9999",
-                             "url": url_for("switch_site", to=x["id"], next=url_for("site_view", site_id=x["id"], f="all" if managed else "mine"))})
+                             "url": url_for("switch_site", to=x["id"], next=url_for("task_view", task_id=t["id"]))})
     for k in out:
         out[k].sort(key=lambda r: (r["target"], r["site"], r["no"] or ""))
     return [{"key": k, "label": lbl, "color": col, "rows": out[k]} for k, lbl, col in MY_BUCKETS], sites
@@ -5417,7 +5417,7 @@ def task_desk(site_id):
 <table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th><th>פעולות</th></tr>
 {% for t in rows %}
 <tr style="{{ 'color:var(--gray)' if t['status'] in ('לידיעה',) else '' }}">
-<td data-label="פתיחה"><b>{{ t['public_no']|pubno }}</b></td>
+<td data-label="פתיחה"><b><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></b></td>
 <td data-label="משימה">{{ t['topic'] or '' }}<br>{{ t['text'] or '' }}{% if t['parent_task_id'] %} <span class="pill">תת-משימה</span>{% endif %}</td>
 <td data-label="לטיפול">{{ t['assignee_text'] or '' }}</td>
 <td data-label="יעד">{{ t['target_text'] or '' }}</td>
@@ -5507,6 +5507,179 @@ def task_edit(task_id):
 <label>לטיפול <input name="assignee_text" value="{{ t['assignee_text'] or '' }}"></label>
 <div class="acts"><button class="primary">שמירה</button><a href="{{ back }}">ביטול</a></div></form>
 """, t=t, back=back, options=task_status_names())
+
+
+# ---------- כרטיס משימה: one page per task, opened from every list (option א of the new interface, 20.12.2026) ----------
+
+def task_card_data(t, me):
+    """Everything the task card shows: schedule, people, the ball, and one timeline of protocols, status
+    changes, comments and files, newest first."""
+    d = db()
+    tid, site_id = t["id"], t["site_id"]
+    sched = task_schedules(site_id).get(tid, {})
+    people = []
+    for r in d.execute(
+            """SELECT a.contact_id, a.raw_name, a.confirmed, a.is_responsible, a.is_cc, c.first_name, c.last_name, c.org
+               FROM task_assignments a LEFT JOIN contacts c ON c.id = a.contact_id WHERE a.task_id=?
+               ORDER BY a.is_responsible DESC, a.confirmed DESC, a.id""", (tid,)).fetchall():
+        name = f"{r['first_name'] or ''} {r['last_name'] or ''}".strip() or (r["raw_name"] or "")
+        people.append({"id": r["contact_id"], "name": name, "org": r["org"] or "", "main": bool(r["is_responsible"]),
+                       "confirmed": bool(r["confirmed"]), "cc": bool(r["is_cc"])})
+    live = t["status"] not in CLOSED_STATUSES + INFO_STATUSES
+    ball = ball_holders(site_id, [t]).get(tid) if live else None
+    ball_n = ball_days([t]).get(tid) if live else None
+    events = []
+    occ = d.execute(
+        """SELECT o.text, o.target, o.number, m.id AS mid, m.meeting_date, m.kind FROM task_occurrences o
+           LEFT JOIN meetings m ON m.id = o.meeting_id WHERE o.task_id=? ORDER BY o.id""", (tid,)).fetchall()
+    for i, o in enumerate(occ):
+        md = (o["meeting_date"] or "").strip()
+        day = md[:10] if re.match(r"\d{4}-\d{2}-\d{2}", md) else parse_date(md)
+        events.append({"at": day or "", "kind": "protocol", "first": i == 0,
+                       "title": f"פרוטוקול {o['kind'] or ''} {_ddmmyy(day) if day else (o['meeting_date'] or '')}".strip(),
+                       "text": o["text"] or "", "note": f"יעד: {o['target']}" if o["target"] else "",
+                       "url": url_for("meeting_view", meeting_id=o["mid"]) if o["mid"] else ""})
+    for r in d.execute("SELECT status, handled_by, changed_by, changed_at FROM task_status_log WHERE task_id=? ORDER BY id",
+                       (tid,)).fetchall():
+        who = r["changed_by"] or ""
+        note = r["handled_by"] if r["handled_by"] and r["handled_by"] != who else ""
+        events.append({"at": r["changed_at"] or "", "kind": "status", "title": f"סטטוס: {r['status'] or ''}",
+                       "text": "", "note": " · ".join(x for x in (who, note) if x), "url": ""})
+    for r in d.execute(
+            """SELECT tc.text, tc.created_at, c.first_name, c.last_name, c.email FROM task_comments tc
+               LEFT JOIN contacts c ON c.id = tc.contact_id WHERE tc.task_id=? ORDER BY tc.id""", (tid,)).fetchall():
+        who = f"{r['first_name'] or ''} {r['last_name'] or ''}".strip() or (r["email"] or "")
+        events.append({"at": r["created_at"] or "", "kind": "comment", "title": f"הערה של {who}" if who else "הערה",
+                       "text": r["text"], "note": "", "url": ""})
+    files = []
+    if _can_use_task_files(me, t):
+        caps = {}
+        for a in d.execute("SELECT * FROM task_attachments WHERE task_id=? ORDER BY id", (tid,)).fetchall():
+            files.append(a)
+        if files:
+            ids = [a["id"] for a in files]
+            caps = dict(d.execute(f"SELECT attachment_id, caption FROM task_attachment_captions WHERE attachment_id IN "
+                                  f"({','.join('?' * len(ids))})", ids).fetchall())
+        for a in files:
+            events.append({"at": a["created_at"] or "", "kind": "file", "title": f"קובץ: {a['original_name']}",
+                           "text": caps.get(a["id"], ""), "note": a["uploaded_by"] or "",
+                           "url": url_for("task_attachment_file", task_id=tid, att_id=a["id"])})
+    events.sort(key=lambda e: (e["at"] or "")[:16], reverse=True)
+    for e in events:
+        at = e["at"] or ""
+        e["when"] = (_ddmmyy(at[:10]) + (" " + at[11:16] if len(at) > 11 else "")) if at else ""
+    merged = d.execute("SELECT COUNT(*) FROM tasks WHERE merged_into=?", (tid,)).fetchone()[0]
+    subs = d.execute("SELECT id, public_no, text, status FROM tasks WHERE parent_task_id=? AND merged_into IS NULL "
+                     "ORDER BY public_no", (tid,)).fetchall()
+    parent = d.execute("SELECT id, public_no, text FROM tasks WHERE id=?", (t["parent_task_id"],)).fetchone() \
+        if t["parent_task_id"] else None
+    same_topic = []
+    if t["topic"]:
+        key = clean_topic(t["topic"])
+        for r in d.execute("SELECT id, public_no, text, status, topic FROM tasks WHERE site_id=? AND id<>? AND merged_into IS NULL "
+                           "AND status NOT IN ('בוצע','בוטלה','החלטה','לידיעה') ORDER BY public_no", (site_id, tid)).fetchall():
+            if clean_topic(r["topic"] or "") == key:
+                same_topic.append(r)
+    pending = d.execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (tid,)).fetchone() is not None
+    tg = target_shown(t)
+    return {"sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
+            "seen": len(occ), "merged": merged, "subs": subs, "parent": parent, "same_topic": same_topic[:8],
+            "same_topic_n": len(same_topic), "pending": pending, "target_words": tg[1], "kind": task_work_kinds(site_id).get(tid, "ביצוע")}
+
+
+TASK_CARD_TPL = """
+<div class="tk">
+<p class="tk-back"><a href="{{ back }}">→ חזרה</a></p>
+<header class="tk-hd">
+<div class="tk-meta">{{ t['topic'] or 'בלי נושא' }} · {{ c.kind }}</div>
+<h1 class="tk-title">{{ t['text'] }}</h1>
+<div class="tk-pills"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
+{% if c.pending %}<span class="pill s-appr">ממתינה לאישור סגירה</span>{% endif %}
+{% if c.sched.state and c.sched.state != t['status'] %}<span class="pill {{ c.sched.css }}">{{ c.sched.state }}</span>{% endif %}
+{% if c.target_words and not c.target_words[:1].isdigit() and c.target_words not in (t['status'], c.sched.state) %}<span class="pill s-recheck">{{ c.target_words }}</span>{% endif %}</div>
+</header>
+<div class="tk-grid">
+<section class="tk-main">
+<dl class="tk-facts">
+<div><dt>אחראי</dt><dd>{% for p in c.people if not p.cc %}{% if p.id %}<a href="{{ url_for('contact_card', site_id=t['site_id'], contact_id=p.id) }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}{% if p.org %} <small>{{ p.org }}</small>{% endif %}{% if p.main %} <span class="tk-main-tag">ראשי</span>{% elif not p.confirmed %} <small>(לא אושר)</small>{% endif %}<br>{% else %}{{ t['assignee_text'] or 'לא צוין' }}{% endfor %}</dd></div>
+<div><dt>יעד</dt><dd>{{ c.sched.current or (t['target_text'] or 'בלי יעד') }}{% if c.sched.moves %}<br><small>מקורי {{ c.sched.first }} · זז {{ 'פעם אחת' if c.sched.moves == 1 else c.sched.moves ~ ' פעמים' }}</small>{% endif %}</dd></div>
+{% if c.ball %}<div><dt>הכדור אצל</dt><dd>{{ c.ball.key }}{% if c.ball_days is not none %}<br><small>{{ 'היום' if c.ball_days == 0 else 'יום אחד' if c.ball_days == 1 else c.ball_days ~ ' ימים' }}</small>{% endif %}</dd></div>{% endif %}
+<div><dt>נפתחה</dt><dd>{{ c.sched.opened or '' }}<br><small>{{ 'בפרוטוקול אחד' if c.seen == 1 else ('ב-' ~ c.seen ~ ' פרוטוקולים') if c.seen else 'לא מפרוטוקול' }}{% if c.merged %} · אוחדו אליה {{ c.merged }}{% endif %}</small></dd></div>
+{% if t['status'] == defer_status %}<div><dt>חוזרת לטיפול</dt><dd>{{ defer_label(t['defer_until'], t['defer_stage']) }}</dd></div>{% endif %}
+{% if t['info_for'] %}<div><dt>לידיעת</dt><dd>{{ t['info_for'] }}</dd></div>{% endif %}
+{% for p in c.people if p.cc %}{% if loop.first %}<div><dt>מכותבים</dt><dd>{% endif %}{{ p.name }}{% if not loop.last %}, {% endif %}{% if loop.last %}</dd></div>{% endif %}{% endfor %}
+</dl>
+{% if c.parent %}<p class="note">תת-משימה של <a href="{{ url_for('task_view', task_id=c.parent['id']) }}">{{ c.parent['public_no']|pubno }} · {{ c.parent['text'] }}</a></p>{% endif %}
+{% if c.subs %}<h2 class="tk-h">תת-משימות ({{ c.subs|length }})</h2><ul class="tk-list">{% for x in c.subs %}<li><a href="{{ url_for('task_view', task_id=x['id']) }}">{{ x['text'] }}</a> <span class="pill {{ sclass.get(x['status'], '') }}">{{ x['status'] }}</span></li>{% endfor %}</ul>{% endif %}
+<h2 class="tk-h">מה קרה</h2>
+<ol class="tk-tl">{% for e in c.events %}<li class="ev-{{ e.kind }}"><div class="tk-ev-h">{% if e.url %}<a href="{{ e.url }}">{{ e.title }}</a>{% else %}{{ e.title }}{% endif %}{% if e.first %} <span class="tk-main-tag">נפתחה</span>{% endif %}<small>{{ e.when }}</small></div>{% if e.text %}<div class="tk-ev-t">{{ e.text }}</div>{% endif %}{% if e.note %}<div class="tk-ev-n">{{ e.note }}</div>{% endif %}</li>
+{% else %}<li>אין עדיין היסטוריה למשימה הזו.</li>{% endfor %}</ol>
+</section>
+<aside class="tk-side">
+{% if manage %}
+<section class="tk-box tk-act"><h2 class="tk-h">פעולות</h2>
+{% if c.pending %}<div class="tk-row">
+<form method="post" action="{{ url_for('task_closure', task_id=t['id'], action='approve') }}"><input type="hidden" name="next" value="{{ here }}"><button class="primary">אשר סגירה</button></form>
+<form method="post" action="{{ url_for('task_closure', task_id=t['id'], action='keep') }}"><input type="hidden" name="next" value="{{ here }}"><button>השאר פתוחה</button></form></div>{% endif %}
+<form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
+{% if live %}<button class="primary" name="status" value="בוצע">סמן בוצע</button>{% else %}<button name="status" value="פתוחה">פתח מחדש</button>{% endif %}</form>
+<form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
+<label class="sr" for="tk-st">סטטוס</label><select id="tk-st" name="status">{% for o in statuses %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select><button>שנה סטטוס</button></form>
+<p class="tk-row"><a class="btn" href="{{ url_for('task_edit', task_id=t['id'], next=here) }}">עריכת נוסח, יעד ואחראי</a></p>
+</section>{% endif %}
+{% if manage or assigned %}
+<section class="tk-box"><h2 class="tk-h">הוספת הערה</h2>
+<form method="post" action="{{ url_for('task_comment_add', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ here }}">
+<label class="sr" for="tk-cm">הערה</label><textarea id="tk-cm" name="text" rows="3" maxlength="1000" placeholder="{{ 'מה השתנה, מה חסר' if manage else 'עדכון למפקח: מה בוצע, מה מעכב' }}"></textarea><button>שמירה</button></form></section>{% endif %}
+{% if manage %}
+<section class="tk-box"><h2 class="tk-h">צירוף קובץ או תמונה</h2>
+<form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ here }}">
+<label class="sr" for="tk-f">קובץ</label><input id="tk-f" type="file" name="file" required><label class="sr" for="tk-cap">כיתוב</label><input id="tk-cap" name="caption" maxlength="200" placeholder="כיתוב קצר (לא חובה)"><button>צירוף</button></form></section>{% endif %}
+{% if c.same_topic %}<section class="tk-box"><h2 class="tk-h">עוד פתוחות בנושא ({{ c.same_topic_n }})</h2><ul class="tk-list">{% for x in c.same_topic %}<li><a href="{{ url_for('task_view', task_id=x['id']) }}">{{ x['text'] }}</a></li>{% endfor %}</ul></section>{% endif %}
+</aside>
+</div></div>
+<style>
+.tk{max-width:72rem;margin:0 auto}.tk-back{margin:0 0 .5rem}
+.tk-hd{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1rem 1.25rem}
+.tk-meta{color:#4A5260;font-size:.875rem}.tk-title{font-size:1.375rem;line-height:1.35;margin:.35rem 0 .6rem}
+.tk-pills{display:flex;flex-wrap:wrap;gap:.4rem}
+.tk-grid{display:grid;grid-template-columns:minmax(0,1fr) 21rem;gap:1rem;margin-top:1rem;align-items:start}
+.tk-main,.tk-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1rem 1.25rem}
+.tk-side{display:flex;flex-direction:column;gap:1rem}
+.tk-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.75rem 1.25rem;margin:0}
+.tk-facts dt{color:#4A5260;font-size:.8125rem}.tk-facts dd{margin:0;font-weight:500}.tk-facts small{color:#4A5260;font-weight:400}
+.tk-main-tag{background:#E0F2F1;color:#0B5F5A;border-radius:999px;padding:0 .5rem;font-size:.8125rem;font-weight:700}
+.tk-h{font-size:1.0625rem;margin:1.1rem 0 .5rem}.tk-box .tk-h{margin-top:0}
+.tk-tl{list-style:none;margin:0;padding:0;border-inline-start:2px solid var(--line)}
+.tk-tl li{position:relative;padding:.4rem .9rem .7rem 0;margin-inline-start:-.1rem}
+.tk-tl li::before{content:"";position:absolute;inset-inline-start:-.4rem;top:.75rem;width:.7rem;height:.7rem;border-radius:50%;background:#9FB0C3}
+.tk-tl li.ev-status::before{background:#0E8A83}.tk-tl li.ev-comment::before{background:#1E6FD9}.tk-tl li.ev-file::before{background:#D9730D}
+.tk-tl li{padding-inline-start:1rem}
+.tk-ev-h{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap;font-weight:600}.tk-ev-h small{color:#4A5260;font-weight:400;margin-inline-start:auto}
+.tk-ev-t{white-space:pre-wrap}.tk-ev-n{color:#4A5260;font-size:.875rem}
+.tk-row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:0 0 .6rem}.tk-row form{margin:0}
+.tk-box textarea,.tk-box input[name=caption]{width:100%;margin-bottom:.5rem}.tk-box .filepick{margin-bottom:.5rem}
+.tk-list{margin:0;padding-inline-start:1.1rem}.tk-list li{margin-bottom:.35rem}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(max-width:900px){.tk-grid{display:flex;flex-direction:column}.tk-side{display:contents}.tk-act{order:-1}}
+</style>
+"""
+
+
+@app.route("/tasks/<int:task_id>")
+def task_view(task_id):
+    """כרטיס משימה: everything about one task on one page, and the supervisor's actions on it."""
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if t["merged_into"]:
+        return redirect(url_for("task_view", task_id=t["merged_into"]))  # merged: the task it lives on in
+    me = current_contact()
+    s = db().execute("SELECT * FROM sites WHERE id=?", (t["site_id"],)).fetchone()
+    here = url_for("task_view", task_id=task_id)
+    back = _safe_next(request.args.get("next"), url_for("site_view", site_id=t["site_id"]))
+    return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, s=s, c=task_card_data(t, me),
+                manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
+                live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(),
+                sclass=STATUS_CLASS, here=here, back=back, defer_status=DEFERRED_STATUS, defer_label=defer_label)
 
 
 @app.route("/task-statuses", methods=["GET", "POST"])
@@ -6204,7 +6377,8 @@ def task_status(task_id):
                      (task_id, t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
         log_task_status(task_id, new_status, "בקשת סגירה של משימת מעקב, ממתינה לאישור")
         db().commit()
-        return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message=FOLLOW_UP_HELD)
+        return _task_reply(task_id, _safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])),
+                           message=FOLLOW_UP_HELD)
     # who handled it: what was typed, else the person signed in
     by_name = (request.form.get("by") or "").strip() or (
         f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() if me else "") or "לא צוין"
@@ -6219,7 +6393,8 @@ def task_status(task_id):
     db().commit()
     if new_status != "פתוחה":
         notify_supervisors_task_handled(t, by_name, new_status)
-    return _task_reply(task_id, url_for("site_view", site_id=t["site_id"]), message="הסטטוס עודכן.")
+    return _task_reply(task_id, _safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])),
+                       message="הסטטוס עודכן.")
 
 
 # ---------- assignee linking: text in 'לטיפול' -> contacts (supervisor confirms) ----------
@@ -6917,7 +7092,7 @@ def site_search(site_id, embed=False):
 {% endif %}
 {% if kind == 'משימות' and (active or not q) %}
 <table id="rows-h"><tr>{% for h in task_heads if can_manage or h['key'] != 'print' %}<th><a href="{{ h['url'] }}">{{ h['label'] }} {{ h['arrow'] }}</a></th>{% endfor %}</tr>
-{% for t in task_rows.rows %}<tr><td>{{ hl(t['public_no']|pubno, terms) }}</td><td>{{ hl(t['topic'], terms) }}</td>
+{% for t in task_rows.rows %}<tr><td><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ hl(t['public_no']|pubno, terms) }}</a></td><td>{{ hl(t['topic'], terms) }}</td>
 <td>{{ hl(t['text'], terms) }}{{ merged_tree(t['id']) }}</td><td>{{ hl(t['assignee_text'], terms) }}</td>
 {% set tg = target_shown(t) %}<td>{{ tg[0] }}</td><td><span class="pill {{ sclass.get(t['status'], '') }}" role="button" tabindex="0" title="שינוי סטטוס" onclick="this.nextElementSibling.showModal()">{{ hl(t['status'], terms) }}</span><dialog style="text-align:right;min-width:260px">
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
@@ -7088,7 +7263,8 @@ def task_closure(task_id, action):
     if not is_task_manager(current_contact(), t["site_id"]):
         abort(403)
     if action == "approve" and not may_close_follow_up(current_contact(), t):
-        return _task_reply(task_id, url_for("site_inbox", site_id=t["site_id"]), message=FOLLOW_UP_HELD)
+        return _task_reply(task_id, _safe_next(request.form.get("next"), url_for("site_inbox", site_id=t["site_id"])),
+                           message=FOLLOW_UP_HELD)
     if db().execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (task_id,)).fetchone():
         db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         if action == "approve":
@@ -7097,8 +7273,8 @@ def task_closure(task_id, action):
         else:
             remember_kept(task_id, t["last_meeting_id"])
         db().commit()
-    return _task_reply(task_id, url_for("site_warnings", site_id=t["site_id"]), hide=True,
-                       message="הסגירה נשמרה." if action == "approve" else "המשימה נשארה פתוחה.")
+    return _task_reply(task_id, _safe_next(request.form.get("next"), url_for("site_warnings", site_id=t["site_id"])),
+                       hide=True, message="הסגירה נשמרה." if action == "approve" else "המשימה נשארה פתוחה.")
 
 
 @app.route("/sites/<int:site_id>/closure-bulk", methods=["POST"])
@@ -10045,7 +10221,7 @@ def site_view(site_id):
 <p class="note live-strip"><span class="live-dot"></span> עודכן <span id="live-time">{{ now_txt }}</span></p>
 </aside></div>
 <p class="subnav"><a href="{{ url_for('task_desk', site_id=s['id']) }}">לוח טיפול במשימות הפתוחות</a><a href="{{ url_for('site_search', site_id=s['id']) }}">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a></p>
-{% if followups %}<h3>למעקב: הגיע תאריך המעקב</h3><table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th>מעקב עד</th><th>סטטוס</th></tr>{% for t in followups %}<tr><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] or '' }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="מעקב עד">{{ t['follow_up_date'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>{% endif %}
+{% if followups %}<h3>למעקב: הגיע תאריך המעקב</h3><table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th>מעקב עד</th><th>סטטוס</th></tr>{% for t in followups %}<tr><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] or '' }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="מעקב עד">{{ t['follow_up_date'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>{% endif %}
 <style>
 .urgent-list{display:grid;gap:10px;margin:10px 0}
 .ucard{background:#fff;border:1px solid #F0C2C2;border-inline-start:5px solid #C62828;border-radius:10px;padding:10px 14px;max-width:100%;overflow-wrap:anywhere}
@@ -10096,7 +10272,7 @@ def site_view(site_id):
 <b>איחוד תחת משימה ראשית:</b> בחרו מבין המסומנות את המשימה הראשית, והשאר יהפכו לתת-משימות שלה. <select name="main" aria-label="המשימה הראשית">{% for h in page_t %}<option value="{{ h['id'] }}">{{ h['public_no']|pubno }} · {{ (h['text'] or '')[:40] }}</option>{% endfor %}</select>
 <button>הפוך לתת-משימות</button></form>{% endif %}
 {% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th style="min-width:230px">לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
-{% for t in page_t %}{% if loop.changed(t['topic']|ctopic) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ t['topic']|ctopic or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td>
+{% for t in page_t %}{% if loop.changed(t['topic']|ctopic) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ t['topic']|ctopic or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}<a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td>
 <td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for b in bundles.get(t['id'], []) %}<div class="note">📁 במקבץ: <a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=b.id) }}">{{ b.title }}</a></div>{% endfor %}{% for m in comments.get(t['id'], []) %}<div class="note tcomment">💬 {{ m.who }} · {{ m.at }}: {{ m.text }}</div>{% endfor %}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה {{ 'בפרוטוקול אחד' if a.count == 1 else 'ב-' ~ a.count ~ ' פרוטוקולים' }}{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:0.8125rem">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}{% if held.get(t['id']) %}<span class="note held">{{ held[t['id']] }} ימים אצלו</span>{% endif %}</td>{% set tg = target_shown(t) %}<td data-label="יעד" class="tgt">{{ tg[0] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if tg[1] and tg[1] != t['status'] %} <span class="note">· {{ tg[1] }}</span>{% endif %}{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י <bdi>{{ last[t['id']]['changed_by'] }}</bdi>, {{ last[t['id']]['changed_at']|ddmmyy_hm }}</span>{% endif %}
 {% if can_manage %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in mine_ids %}<details class="upd"><summary>הוספת הערה</summary><form method="post" action="{{ url_for('task_comment_add', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><textarea name="text" rows="3" maxlength="1000" required style="width:100%" placeholder="מה נעשה, מה חסר, מתי יסתיים"></textarea><button>שליחה למפקח</button></form></details>{% endif %}</td>
 <td data-label="הדפסה"><form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}">
@@ -10109,7 +10285,7 @@ def site_view(site_id):
 </section>
 {% if topic and topic_rest %}<section aria-labelledby="topic-rest"><h2 id="topic-rest">כל השאר בנושא {{ topic }} <span class="note">{{ topic_rest|length }} שנסגרו, החלטות ולידיעה</span></h2>
 <table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>סטטוס</th></tr>
-{% for t in topic_rest %}<tr><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה {{ 'בפרוטוקול אחד' if a.count == 1 else 'ב-' ~ a.count ~ ' פרוטוקולים' }}{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}</td>
+{% for t in topic_rest %}<tr><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="משימה" style="width:100%">{{ t['text'] }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה {{ 'בפרוטוקול אחד' if a.count == 1 else 'ב-' ~ a.count ~ ' פרוטוקולים' }}{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}</td>
 <td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}{{ a['name'] }}<br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td>
 <td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['closed_at'] %}<br><span class="note">{{ t['closed_at']|ddmmyy }}</span>{% endif %}{% if t['info_for'] %}<br><span class="note">לידיעת {{ t['info_for'] }}</span>{% endif %}</td></tr>{% endfor %}</table></section>{% endif %}
 {% if worker_first %}<details class="more site-about"><summary>על האתר: נושאים, נתונים כלליים ותמונה</summary>{{ site_top }}</details>{% endif %}
@@ -10264,7 +10440,7 @@ def site_view(site_id):
 <div class="dash">
 <details class="more"><summary>משימות מהפרוטוקול האחרון{% if latest_date %} · {{ latest_date }}{% endif %} ({{ latest_tasks|length }})</summary><div class="dash-latest">
 {% if latest_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס</th></tr>
-{% for t in latest_tasks %}<tr><td data-label="תאריך פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
+{% for t in latest_tasks %}<tr><td data-label="תאריך פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-ajax>
 <select name="status" style="width:100%;min-width:150px;box-sizing:border-box">{% for o in status_options %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
 <input name="by" placeholder="מי טיפל" style="width:100%;min-width:150px;box-sizing:border-box;margin-top:4px"><button style="margin-top:4px">עדכון</button></form>
@@ -10276,7 +10452,7 @@ def site_view(site_id):
 </div></details>
 <details class="more"><summary>נסגרו או לידיעה בשני הפרוטוקולים האחרונים ({{ closing_tasks|length }})</summary><div class="dash-rest">
 {% if closing_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>סטטוס</th></tr>
-{% for t in closing_tasks %}<tr><td data-label="תאריך פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>
+{% for t in closing_tasks %}<tr><td data-label="תאריך פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>
 {% else %}<p class="note">אין משימות סגורות או לידיעה בשני הפרוטוקולים האחרונים.</p>{% endif %}
 </div></details>
 <details class="more"><summary>התפלגות סטטוסים</summary>
@@ -10284,11 +10460,11 @@ def site_view(site_id):
 </details>
 <details class="more"><summary>לידיעה ({{ info_t|length }})</summary>
 <table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
-{% for t in info_t %}<tr><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['info_for'] %}<div class="note">לידיעת {{ t['info_for'] }}</div>{% endif %}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% else %}<tr><td colspan="4">אין משימות לידיעה</td></tr>{% endfor %}</table>
+{% for t in info_t %}<tr><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% if t['info_for'] %}<div class="note">לידיעת {{ t['info_for'] }}</div>{% endif %}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% else %}<tr><td colspan="4">אין משימות לידיעה</td></tr>{% endfor %}</table>
 </details>
 <details class="more"><summary>משימות שבוצעו ({{ done_t|length }})</summary>
 <table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
-{% for t in done_t %}<tr class="done"><td data-label="פתיחה">{{ t['public_no']|pubno }}</td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
+{% for t in done_t %}<tr class="done"><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
 </details>
 </div>
 <script>
