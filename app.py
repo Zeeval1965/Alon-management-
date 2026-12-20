@@ -5408,14 +5408,18 @@ def task_desk(site_id):
     me = current_contact()
     manage = is_task_manager(me, site_id)
     sup = is_supervisor(me, site_id)
-    rows = db().execute(
+    every = db().execute(
         "SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND COALESCE(status,'') NOT IN ('בוצע','בוטלה') "
         "ORDER BY COALESCE(target_date,'9999-12-31'), id", (site_id,)).fetchall()
+    # "open" means the same here as on the dashboard and in search: a status of the open kind. Items for
+    # information and decisions are listed apart, under their own count (one definition of open, 20.12.2026).
+    open_names = set(task_status_names("open"))
+    rows = [t for t in every if t["status"] in open_names]
+    other = [t for t in every if t["status"] not in open_names]
     return page("לוח טיפול במשימות - " + s["name"], """
 <p class="subnav"><a href="{{ url_for('assignments', site_id=s['id']) }}">שיוך משימות</a></p>
-<p class="note">{{ rows|length }} משימות פתוחות. {% if not manage %}צפייה בלבד: אין לך הרשאת עריכה באתר.{% endif %}</p>
-<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th><th>פעולות</th></tr>
-{% for t in rows %}
+<p class="note">{{ rows|length }} משימות פתוחות{% if other %}, ועוד {{ other|length }} לידיעה והחלטות למטה{% endif %}. {% if not manage %}צפייה בלבד: אין לך הרשאת עריכה באתר.{% endif %}</p>
+{% macro trow(t) %}
 <tr style="{{ 'color:var(--gray)' if t['status'] in ('לידיעה',) else '' }}">
 <td data-label="פתיחה"><b><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></b></td>
 <td data-label="משימה">{{ t['topic'] or '' }}<br>{{ t['text'] or '' }}{% if t['parent_task_id'] %} <span class="pill">תת-משימה</span>{% endif %}</td>
@@ -5438,9 +5442,16 @@ def task_desk(site_id):
 <form method="post" action="{{ url_for('task_cancel', task_id=t['id']) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button onclick="return confirm('למחוק את המשימה מהרשימה?')" style="background:none;border:none;color:#B00020;padding:0">מחק</button></form>
 {% endif %}
 </td></tr>
+{% endmacro %}
+<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th><th>פעולות</th></tr>
+{% for t in rows %}{{ trow(t) }}
 {% else %}<tr><td colspan="6">אין משימות פתוחות.</td></tr>{% endfor %}
 </table>
-""", s=s, rows=rows, manage=manage, sup=sup, statuses=task_status_names())
+{% if other %}<details class="desk-other"><summary>לידיעה והחלטות ({{ other|length }}): לא נספרות כפתוחות</summary>
+<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th><th>פעולות</th></tr>
+{% for t in other %}{{ trow(t) }}{% endfor %}
+</table></details>{% endif %}
+""", s=s, rows=rows, other=other, manage=manage, sup=sup, statuses=task_status_names())
 
 
 @app.route("/tasks/<int:task_id>/release", methods=["POST"])
