@@ -5169,14 +5169,12 @@ def _queue_complete(qid, site_id=None):
 <p>נושא <input name="topic" value="{{ v['topic'] }}" required></p>
 <p>תיאור המשימה<br><textarea name="text" rows="3" style="width:100%" required>{{ v['text'] }}</textarea></p>
 <p>אחראי <select name="contact_id" required><option value="">בחר</option>{% for c in contacts %}<option value="{{ c['id'] }}" {% if c['id'] == v['contact_id'] %}selected{% endif %}>{{ c|person }}</option>{% endfor %}</select></p>
-<p>סטטוס: <b id="status-label">{{ v['status'] }}</b> <button type="button" onclick="document.getElementById('status-dlg').showModal()">בחירת סטטוס</button></p>
-<input type="hidden" name="status" id="status-input" value="{{ v['status'] }}">
-<dialog id="status-dlg" style="max-width:460px">
-<h3>בחירת סטטוס</h3>
-<div style="display:grid;gap:8px">{% for o in status_rows %}<label style="font-size:1.0625rem;padding:8px;border:1px solid #ddd;border-radius:8px;display:block"><input type="radio" name="status_pick" value="{{ o['name'] }}" {% if o['name'] == v['status'] %}checked{% endif %}> {{ o['name'] }} <span class="note">({{ o['label'] }})</span></label>{% endfor %}</div>
-<p><button type="button" onclick="pickStatus()">אישור</button> <button type="button" onclick="document.getElementById('status-dlg').close()">ביטול</button></p>
-</dialog>
-<script>function pickStatus(){var r=document.querySelector('input[name=status_pick]:checked');if(r){document.getElementById('status-input').value=r.value;document.getElementById('status-label').textContent=r.value;}document.getElementById('status-dlg').close();}</script>
+<fieldset class="qstat"><legend>סטטוס</legend>
+{% for o in status_rows %}<label><input type="radio" name="status" value="{{ o['name'] }}" {% if o['name'] == v['status'] %}checked{% endif %} required> <b>{{ o['name'] }}</b>{% if o['label'] != o['name'] %} <span class="note">{{ o['label'] }}</span>{% endif %}</label>{% endfor %}
+</fieldset>
+<style>.qstat{border:0;padding:0;margin:0 0 12px;display:grid;gap:6px}.qstat legend{font-weight:700;margin-bottom:6px}
+.qstat label{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#fff;border:1px solid var(--line);border-radius:10px;min-height:44px;cursor:pointer}
+.qstat label:has(input:checked){border:2px solid var(--brand);background:var(--brand-light)}.qstat input{margin:0}</style>
 <p>תאריך יעד (חובה לסטטוס "לביצוע" ו"לתכנון") <input type="date" name="target_date" value="{{ v['target_date'] }}"></p>
 {% if candidates %}<p>האם לשייך למשימה קיימת?<br>
 <label><input type="radio" name="parent_id" value="" {% if not v['parent_id'] %}checked{% endif %}> לא, משימה עצמאית</label><br>
