@@ -1970,7 +1970,8 @@ def site_manage(site_id):
         return redirect(url_for("site_view", site_id=site_id))  # a view link shows the site, not its management
     counts = site_waiting_counts(site_id)
     hub = hub_groups(SITE_HUB, me, site_id, counts)
-    body = HUB_TPL + """
+    waiting, weekly, rest = tools_layout(hub)
+    body = TOOLS_TPL + """
 {% if can_settings %}<h2>הגדרות אתר</h2>{% endif %}
 {% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
@@ -1982,7 +1983,7 @@ def site_manage(site_id):
 <p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
 """
-    return page("ניהול אתר - " + s["name"], body, s=s, hub=hub, is_admin=bool(me and me["is_admin"]),
+    return page("כלים · ניהול אתר - " + s["name"], body, s=s, hub=hub, waiting=waiting, weekly=weekly, rest=rest, rest_n=sum(len(g['links']) for g in rest), is_admin=bool(me and me["is_admin"]),
                 can_settings=access_decision(me, "site_schedule", {"site_id": site_id}, "POST") is None, weekdays=WEEKDAYS,
                 untreated_n=untreated_after(site_id),
                 land_txt=_dmy(s["land_date"]), delivery_txt=_dmy(s["delivery_date"]),
@@ -8595,10 +8596,57 @@ def hub_groups(hub, me, site_id=None, counts=None):
             if not may_open(me, site_id, endpoint):
                 continue
             url = url_for(endpoint, site_id=site_id) if site_id is not None else url_for(endpoint)
-            links.append({"label": label, "url": url, "note": note, "count": (counts or {}).get(key) if key else None})
+            links.append({"label": label, "url": url, "note": note, "count": (counts or {}).get(key) if key else None,
+                          "endpoint": endpoint})
         if links:
             out.append({"name": name, "links": links})
     return out
+
+
+# "כלים" (the site management page), option א of 2026-12-20: what waits now first, then the screens used every
+# week, and all the maintenance screens folded below.
+SITE_HUB_WEEKLY = ("next_meeting_view", "supervisor_board", "site_view", "topic_summaries_view", "site_contacts", "site_print")
+
+
+def tools_layout(hub):
+    """(waiting links with a count, weekly links, the rest of the hub's groups) from hub_groups(SITE_HUB, ...)."""
+    waiting, weekly, rest, seen = [], {}, [], set()
+    for g in hub:
+        links = []
+        for l in g["links"]:
+            if l["label"] in seen:
+                continue  # the same screen listed under two jobs is shown once
+            seen.add(l["label"])
+            if l["count"]:
+                waiting.append(l)
+            if l["endpoint"] in SITE_HUB_WEEKLY:
+                weekly[l["endpoint"]] = l
+            elif not l["count"]:
+                links.append(l)
+        if links:
+            rest.append({"name": g["name"], "links": links})
+    return waiting, [weekly[e] for e in SITE_HUB_WEEKLY if e in weekly], rest
+
+
+TOOLS_TPL = """<style>
+.tools h2{font-size:1.125rem;margin:18px 0 8px}
+.tools .tw{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:10px}
+.tools .tw a{display:flex;flex-direction:column;gap:2px;background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);padding:12px 14px;color:var(--ink);text-decoration:none;min-height:44px}
+.tools .tw a small{color:var(--gray);font-size:0.8125rem}.tools .tw a b .cnt{margin-inline-start:6px}
+.tools .tw.hot a{border-inline-start:4px solid #B54708}
+.tools details.maint{margin:18px 0}.tools details.maint>summary{cursor:pointer;font-weight:700;font-size:1.0625rem;padding:10px 0;min-height:44px}
+</style>
+<div class="tools">
+<h2>מחכה עכשיו</h2>
+{% if waiting %}<div class="tw hot">{% for l in waiting %}<a href="{{ l.url }}"><b>{{ l.label }} <span class="cnt navcnt">{{ l.count }}</span></b>{% if l.note %}<small>{{ l.note }}</small>{% endif %}</a>{% endfor %}</div>
+{% else %}<p class="note" style="color:#1E7A46">✓ אין כאן דבר שמחכה להחלטה. מה שדחוף מופיע במסך <a href="{{ url_for('site_today', site_id=s['id']) }}">היום</a>.</p>{% endif %}
+{% if weekly %}<h2>בשימוש כל שבוע</h2>
+<div class="tw">{% for l in weekly %}<a href="{{ l.url }}"><b>{{ l.label }}</b>{% if l.note %}<small>{{ l.note }}</small>{% endif %}</a>{% endfor %}</div>{% endif %}
+{% if rest %}<details class="maint"><summary>תחזוקה ומסכים נוספים ({{ rest_n }})</summary>
+<div class="hub">{% for g in rest %}<section><h2>{{ g.name }}</h2>
+{% for l in g.links %}<a href="{{ l.url }}"><b>{{ l.label }}</b>{% if l.note %}<small>{{ l.note }}</small>{% endif %}</a>{% endfor %}
+</section>{% endfor %}</div></details>{% endif %}
+</div>"""
 
 
 HUB_TPL = """<div class="hub">{% for g in hub %}<section><h2>{{ g.name }}</h2>
