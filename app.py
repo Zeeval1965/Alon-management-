@@ -119,6 +119,9 @@ CREATE TABLE IF NOT EXISTS task_status_log (
 CREATE TABLE IF NOT EXISTS task_closure_pending (
   task_id INTEGER PRIMARY KEY, meeting_id INTEGER, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS closure_kept (
+  task_id INTEGER PRIMARY KEY, meeting_id INTEGER, kept_at TEXT
+);
 CREATE TABLE IF NOT EXISTS task_status_options (
   name TEXT PRIMARY KEY, kind TEXT NOT NULL, sort INTEGER DEFAULT 0
 );
@@ -1421,6 +1424,22 @@ def row_candidates(site_id, kind, rows, limit=3):
 
 
 GONE_KEEP_STATUSES = ("מעקב", "שוטף", DEFERRED_STATUS)  # ongoing items: dropping out of a protocol does not mean done
+KEEP_QUIET_DAYS = 30  # a task kept open after it dropped out of a protocol is not asked about again for this long
+
+
+def keep_quiet_since():
+    """kept_at values after this are still quiet: the closure check skips those tasks."""
+    return (dt.datetime.now() - dt.timedelta(days=KEEP_QUIET_DAYS)).isoformat(timespec="minutes")
+
+
+def remember_kept(task_id, meeting_id=None):
+    """The supervisor kept a dropped-out task open: remember it, so the next full protocols do not ask again
+    for KEEP_QUIET_DAYS. Showing up in a protocol again forgets it."""
+    db().execute("INSERT OR REPLACE INTO closure_kept(task_id, meeting_id, kept_at) VALUES (?,?,?)",
+                 (task_id, meeting_id, dt.datetime.now().isoformat(timespec="minutes")))
+
+
+GONE_QUIET_SQL = " AND NOT EXISTS (SELECT 1 FROM closure_kept k WHERE k.task_id = t.id AND k.kept_at > ?)"
 
 
 def gone_preview(m, preview, history_only):
@@ -1435,8 +1454,8 @@ def gone_preview(m, preview, history_only):
                 "SELECT * FROM tasks WHERE site_id=?", (m["site_id"],)).fetchall() if same_task(t, r))
     gone = db().execute(
         """SELECT t.* FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
-           WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?
-           ORDER BY t.seq, t.id""", (m["site_id"], *EXECUTION_KINDS, m["id"])).fetchall()
+           WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?"""
+        + GONE_QUIET_SQL + " ORDER BY t.seq, t.id", (m["site_id"], *EXECUTION_KINDS, m["id"], keep_quiet_since())).fetchall()
     return [(t, "keep" if t["status"] in GONE_KEEP_STATUSES else "done") for t in gone if t["id"] not in listed]
 
 
@@ -1459,6 +1478,8 @@ def apply_gone_decisions(meeting_id, decisions):
         elif action == "info":
             db().execute("UPDATE tasks SET status='לידיעה' WHERE id=?", (t["id"],))
             log_task_status(t["id"], "לידיעה", "באישור הפרוטוקול: לא הופיעה בו")
+        else:
+            remember_kept(t["id"], meeting_id)
         done += 1
     return done
 
@@ -1639,8 +1660,8 @@ def publish_meeting(meeting_id):
         # only tasks from the same kind of protocol (weekly and execution are one kind)
         gone = db().execute(
             """SELECT t.id FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
-               WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?""",
-            (site_id, *EXECUTION_KINDS, meeting_id)).fetchall()
+               WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?"""
+            + GONE_QUIET_SQL, (site_id, *EXECUTION_KINDS, meeting_id, keep_quiet_since())).fetchall()
         for t in gone:
             if t["id"] not in listed_ids:
                 db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
@@ -1648,6 +1669,7 @@ def publish_meeting(meeting_id):
     for task_id in published:
         if not history_only:
             db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
+            db().execute("DELETE FROM closure_kept WHERE task_id=?", (task_id,))  # back in a protocol
         suggest_assignees(task_id)
     for task_id, cid in chosen.items():
         _confirm_assignment(task_id, cid)
@@ -4925,8 +4947,9 @@ button.igo{background:#2E7D32;border-color:#2E7D32;color:#fff}button.igo:hover{b
 {% elif r.kind == 'heading' %}
 <form method="post" data-ajax action="{{ url_for('task_triage', task_id=r.task_id) }}"><button class="igo" name="action" value="delete">✓ לא משימה</button></form>
 {% elif r.kind == 'gone' %}
-<form method="post" data-ajax action="{{ url_for('task_closure', task_id=r.task_id, action='approve') }}"><button class="igo">✓ בוצע</button></form>
-<form method="post" data-ajax action="{{ url_for('task_closure', task_id=r.task_id, action='keep') }}"><button class="secondary">פתוחה</button></form>
+{% set keep_first = r.suggest.action == 'keep' %}
+<form method="post" data-ajax action="{{ url_for('task_closure', task_id=r.task_id, action='approve') }}"><button class="{{ 'secondary' if keep_first else 'igo' }}">{{ '' if keep_first else '✓ ' }}בוצע</button></form>
+<form method="post" data-ajax action="{{ url_for('task_closure', task_id=r.task_id, action='keep') }}" title="לא תישאל עליה שוב {{ keep_days }} יום, אלא אם תחזור לפרוטוקול"><button class="{{ 'igo' if keep_first else 'secondary' }}">{{ '✓ ' if keep_first }}פתוחה</button></form>
 <details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(r.task_id) }}</div></details>
 {% else %}
 {% if r.suggest %}<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><input type="hidden" name="contact_id" value="{{ r.suggest.value }}"><button class="igo">✓ {{ r.suggest.label }}</button></form>{% endif %}
@@ -4978,7 +5001,8 @@ def _accept_text(rows):
     for r in rows:
         n[r["suggest"]["action"]] = n.get(r["suggest"]["action"], 0) + 1
     parts = [(n.get("same", 0), "יקושרו למשימה הקיימת"), (n.get("drop", 0) + n.get("heading", 0), "יסומנו: לא משימה"),
-             (n.get("done", 0), "ייסגרו כבוצע"), (n.get("assign", 0), "ישויכו לאחראי המוצע")]
+             (n.get("done", 0), "ייסגרו כבוצע"), (n.get("keep", 0), f"יישארו פתוחות ({KEEP_QUIET_DAYS} יום בלי שאלה)"),
+             (n.get("assign", 0), "ישויכו לאחראי המוצע")]
     return "לבצע? " + ", ".join(f"{k} {w}" for k, w in parts if k)
 
 
@@ -4995,7 +5019,7 @@ def site_inbox(site_id):
     box = inbox.build_inbox(db(), site_id, meeting_id, _queue_items, heading_tasks)
     latest = next((m for m in box["meetings"] if m["id"] == latest_id), None)
     return page("החלטות שנשארו", INBOX_PAGE.replace("<!--INFO_MENU-->", INFO_MENU), s=s, box=box, latest=latest, groups=INBOX_GROUPS,
-                people=site_people(site_id), info_names=info_names_of(site_id), accept_text=_accept_text)
+                people=site_people(site_id), info_names=info_names_of(site_id), accept_text=_accept_text, keep_days=KEEP_QUIET_DAYS)
 
 
 @app.route("/sites/<int:site_id>/inbox/accept", methods=["POST"])
@@ -5010,7 +5034,8 @@ def inbox_accept(site_id):
     shown = set(request.form.getlist("row"))
     box = inbox.build_inbox(db(), site_id, None, _queue_items, heading_tasks)
     today = dt.date.today().isoformat()
-    done = 0
+    me = current_contact()
+    done = held = 0
     for r in box[group]:
         s = r["suggest"]
         if f"{r['kind']}:{r['id']}" not in shown or not s:
@@ -5024,16 +5049,23 @@ def inbox_accept(site_id):
             db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
             log_task_status(r["task_id"], "בוטלה", "כותרת בפרוטוקול, לא משימה")
         elif s["action"] == "done":
+            t = db().execute("SELECT * FROM tasks WHERE id=?", (r["task_id"],)).fetchone()
+            if not may_close_follow_up(me, t):
+                held += 1  # a follow-up task closes only by the protocol's approver or the admin
+                continue
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, r["task_id"]))
             db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
             log_task_status(r["task_id"], "בוצע", "נסגרה לאחר היעלמה מפרוטוקול מלא")
+        elif s["action"] == "keep":
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (r["task_id"],))
+            remember_kept(r["task_id"], r.get("meeting_id"))
         elif s["action"] == "assign":
             _confirm_assignment(r["task_id"], s["value"])
         else:
             continue
         done += 1
     db().commit()
-    flash(f"בוצעו {done} החלטות.")
+    flash(f"בוצעו {done} החלטות." + (f" {held} משימות מעקב לא נסגרו: הן נסגרות רק באישור מי שאישר את הפרוטוקול או מנהל המערכת." if held else ""))
     meeting = request.form.get("meeting") or "all"
     return redirect(url_for("site_inbox", site_id=site_id, meeting=meeting if meeting == "all" or meeting.isdigit() else "all"))
 
@@ -7062,6 +7094,8 @@ def task_closure(task_id, action):
         if action == "approve":
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
             log_task_status(task_id, "בוצע", "נסגרה לאחר היעלמה מפרוטוקול מלא")
+        else:
+            remember_kept(task_id, t["last_meeting_id"])
         db().commit()
     return _task_reply(task_id, url_for("site_warnings", site_id=t["site_id"]), hide=True,
                        message="הסגירה נשמרה." if action == "approve" else "המשימה נשארה פתוחה.")
@@ -7094,6 +7128,8 @@ def closure_bulk(site_id):
         elif action == "info":
             db().execute("UPDATE tasks SET status='לידיעה', info_for=? WHERE id=?", (who or None, tid))
             log_task_status(tid, "לידיעה")
+        else:
+            remember_kept(tid)
     db().commit()
     word = {"approve": "נסגרו כבוצע", "keep": "נשארו פתוחות", "info": f"סומנו לידיעת {who}" if who else "סומנו לידיעה"}[action]
     flash(f"{len(rows) - held} משימות {word}." + (f" {held} משימות מעקב לא נסגרו: הן נסגרות רק באישור מי שאישר את הפרוטוקול או מנהל המערכת." if held else ""))

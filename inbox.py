@@ -7,6 +7,7 @@ import re
 from protocol_parser import looks_like_heading
 
 OPEN_EXCLUDED = ("בוצע", "לידיעה", "בוטלה")
+GONE_KEEP_STATUSES = ("מעקב", "שוטף", "לטיפול בהמשך")  # as app.GONE_KEEP_STATUSES
 
 
 def _ddmmyy(iso):
@@ -88,7 +89,9 @@ def _all_rows(db, site_id, queue_items, heading_tasks):
             continue
         gone_ids.add(t["id"])
         tags = ["נעלמה"] + ([] if t["id"] in confirmed else ["בלי אחראי"])
-        gone.append(task_row(t, "gone", {"action": "done", "label": "בוצע", "value": None},
+        ongoing = t["status"] in GONE_KEEP_STATUSES  # follow-up / ongoing / deferred: dropping out is not done
+        suggest = {"action": "keep", "label": "פתוחה", "value": None} if ongoing else {"action": "done", "label": "בוצע", "value": None}
+        gone.append(task_row(t, "gone", suggest,
                              "", tags, r["meeting_id"]))  # the group's header already says why
     for t in sorted(tasks.values(), key=lambda t: t["public_no"]):
         if t["id"] in confirmed or t["id"] in heads or t["id"] in gone_ids:
