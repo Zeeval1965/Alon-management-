@@ -77,7 +77,7 @@ class DeskTests(AppTestCase):
             c = self.login(who)
             self.assertEqual(c.get("/desk").status_code, 302)
             h = c.get("/sites/1").get_data(as_text=True)
-            self.assertIn("לוח בקרה", h)
+            self.assertIn(">היום<", h)
             self.assertNotIn('href="/desk"', h)
 
     def test_owner_keeps_todays_screens(self):

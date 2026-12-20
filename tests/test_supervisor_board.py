@@ -37,8 +37,9 @@ class SupervisorBoardTests(AppTestCase):
         self.assertEqual(self.login("sup@test").get("/sites/1/supervisor-board").status_code, 200)
 
     def test_menu_link_for_supervisor_only(self):
-        self.assertIn("לוח בקרה מפקח", self.login("sup@test").get("/sites/1").get_data(as_text=True))
-        self.assertNotIn("לוח בקרה מפקח", self.login("cons@test").get("/sites/1").get_data(as_text=True))
+        # moved from the menu to "כלים" (the site management page) on 2026-12-20
+        self.assertIn("לוח בקרה מפקח", self.login("sup@test").get("/sites/1/manage").get_data(as_text=True))
+        self.assertNotIn("לוח בקרה מפקח", self.login("cons@test").get("/sites/1/manage").get_data(as_text=True))
 
     def test_forecast_names_stuck_topics_not_closed_ones(self):
         h = self.login("sup@test").get("/sites/1/supervisor-board").get_data(as_text=True)

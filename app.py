@@ -3310,7 +3310,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3966,6 +3966,12 @@ def first_logins(days=30):
     return with_sites(came), with_sites(waiting)
 
 
+def site_home_url(me, site_id):
+    """Where a site opens for this person: the Today screen for those who run it, the site's dashboard for the rest."""
+    manager = me is not None and not me["is_guest"] and is_task_manager(me, site_id)
+    return url_for("site_today" if manager else "site_view", site_id=site_id)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     error = ""
@@ -3985,7 +3991,7 @@ def login():
             mine = my_sites(row)
             # one site: straight in; more than one: the person picks the site to open
             if len(mine) == 1:
-                return redirect(url_for("site_view", site_id=mine[0]["id"]))
+                return redirect(site_home_url(row, mine[0]["id"]))
             return redirect(url_for("choose_site"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
@@ -4002,7 +4008,7 @@ def choose_site():
     me = current_contact()
     mine = my_sites(me)
     if len(mine) == 1:
-        return redirect(url_for("site_view", site_id=mine[0]["id"]))
+        return redirect(site_home_url(me, mine[0]["id"]))
     cards = []
     for x in mine:
         kp = site_open_closed(x["id"])
@@ -4555,7 +4561,7 @@ def switch_site():
         abort(403)
     nxt = request.values.get("next") or ""
     if not _safe_next(nxt, "") or _app_page_site(nxt)[1] != to:
-        nxt = url_for("site_view", site_id=to)  # back only to a page of the site moved to
+        nxt = site_home_url(me, to)  # back only to a page of the site moved to
     if request.method == "GET" and request.args.get("ask") == "1":
         cur = db().execute("SELECT id, name FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
         return page("מעבר לאתר אחר", """
@@ -8493,7 +8499,24 @@ SIDE_SITE_ITEMS = [
 # The site management page: every screen needed to run a site, grouped by job. Each person sees only the
 # screens their role may open (may_open); screens outside SECTION_OF are for the administrator only.
 # (label, endpoint, what it is for, count key or None)
+# The menu of those who run a site (supervisor, administrator), option א of the 2026-12-20 review: what to act on
+# today first, then the five places of daily work. Every other screen is under "כלים" (the site management page).
+SIDE_MANAGER_ITEMS = [
+    ("משימות", "היום", "site_today", "tasks"),
+    ("משימות", "משימות", "site_search", "tasks"),
+    ("משימות", "פרוטוקולים", "protocol_desk", "protocols"),  # those who approve protocols only
+    ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols
+    ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
+    ("משימות", "ביצוע וכסף", "site_payments", "tasks"),
+    ("אתר", "כלים", "site_manage", "tasks"),
+]
+
 SITE_HUB = [
+    ("תצוגות", [
+        ("לוח בקרה", "site_view", "המסך הקודם של האתר: כרטיסים, נושאים וכל הפתוחות", None),
+        ("לוח בקרה מפקח", "supervisor_board", "ניבוי נושאים, בדיקת הניבוי, קריטיות ועל מי הכדור", None),
+        ("פיקוח", "supervision_view", "", None),
+    ]),
     ("מחכה להחלטה", [
         ("החלטות שנשארו", "site_inbox", "מפרוטוקולים שפורסמו לפני המסך האחד, או שלא הוכרעו בו", "inbox"),
         ("פרוטוקולים שהתפצלו ותיקון תאריכים", "site_split_repair", "חלקים לאיחוד ותאריכים שלא מתאימים לשם הקובץ", "splits"),
@@ -8619,7 +8642,8 @@ def _side_menu():
                 for role in roles_on_site(me, site_id):
                     sections |= role_sections(role, site_id=site_id)
             seen_labels = set()
-            for group, label, endpoint, section in SIDE_SITE_ITEMS:
+            manager = is_task_manager(me, site_id) and not me["is_guest"]
+            for group, label, endpoint, section in (SIDE_MANAGER_ITEMS if manager else SIDE_SITE_ITEMS):
                 if endpoint == "site_inbox" and (not is_task_manager(me, site_id) or can_approve_protocols(me, site_id)):
                     continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
@@ -8632,7 +8656,8 @@ def _side_menu():
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint or (endpoint == "site_payments" and request.endpoint in
-                                                                         ("plan_vs_paid_page", "building_map_page")),
+                                                                         ("plan_vs_paid_page", "building_map_page"))
+                                 or (endpoint == "site_search" and request.endpoint == "task_view"),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else 0})
     if side and len(my_sites(me)) > 1:
@@ -8641,7 +8666,7 @@ def _side_menu():
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
-        home_url = url_for("site_view", site_id=site_id)
+        home_url = url_for("site_today" if is_task_manager(me, site_id) and not me["is_guest"] else "site_view", site_id=site_id)
     else:
         # a page of no site (the admin pages): back to the site last opened, not to the first site
         last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
@@ -8855,10 +8880,18 @@ def sites():
     """The administrator's home (option א of the site structure by role): what is stuck and needs them, then every
     site at a glance. Anyone else is sent to their own home before reaching it (require_access)."""
     attention, rows = admin_home_data()
-    return page("בית מנהל מערכת", """
-<p class="note">מה תקוע בקליטה ומה מחכה לך, ואחריו כל האתרים במבט אחד. שאר המסכים הכלליים ב<a href="{{ url_for('admin_overview') }}">ניהול כללי</a>.</p>
-<div class="waiting">{% for a in attention %}<a href="{{ a.url }}"><span>{{ a.label }}</span><b class="{{ a.tone }}">{{ a.n }}</b><small>{{ a.note }}</small></a>{% endfor %}</div>
-<h2>אתרים במבט אחד</h2>
+    stuck = [a for a in attention if a["n"] and not a.get("calm")]
+    calm = [a for a in attention if not (a["n"] and not a.get("calm"))]
+    groups = admin_today_groups(current_contact())
+    act = sum(g["n"] for g in groups if g["key"] != "week")
+    return page("היום", """
+<h2 style="margin-top:0">קליטה שנתקעה</h2>
+{% if stuck %}<div class="waiting">{% for a in stuck %}<a href="{{ a.url }}"><span>{{ a.label }}</span><b class="{{ a.tone }}">{{ a.n }}</b><small>{{ a.note }}</small></a>{% endfor %}</div>
+{% else %}<p class="note" style="color:#1E7A46">✓ הקליטה זורמת: אין קבצים תקועים, תור או שיוכים חסרים.</p>{% endif %}
+{% if calm %}<p class="note">{% for a in calm %}<a href="{{ a.url }}">{{ a.label }}: {{ a.n }}</a>{{ ' · ' if not loop.last }}{% endfor %} · <a href="{{ url_for('admin_overview') }}">ניהול כללי</a></p>{% endif %}
+<h2>היום בכל האתרים</h2>
+""" + TODAY_TPL + """
+<h2 id="sites-h">אתרים במבט אחד</h2>
 <p class="note">פרוטוקול אחרון שפורסם לפני יותר מ-3 שבועות מסומן באדום. <a href="{{ url_for('site_new') }}">אתר חדש</a></p>
 <table class="cards"><tr><th>אתר</th><th>פרוטוקול אחרון</th><th>ממתינים לאישור</th><th>פתוחות</th><th>באיחור או מיידי</th><th>עלייה לקרקע</th><th>מסירה</th><th></th></tr>
 {% for s in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=s['id']) }}"><b>{{ s['name'] }}</b></a></td>
@@ -8868,7 +8901,8 @@ def sites():
 <td data-label="עלייה לקרקע">{{ s['land_shown'] or '—' }}</td><td data-label="מסירה">{{ s['delivery_shown'] or '—' }}</td>
 <td><a href="{{ url_for('site_manage', site_id=s['id']) }}">ניהול אתר</a></td></tr>{% endfor %}</table>
 <style>.waiting a small{display:block}</style>
-""", attention=attention, rows=rows)
+""", attention=attention, rows=rows, stuck=stuck, calm=calm, groups=groups, shown=TODAY_SHOWN, board_url="", noone=BALL_NOONE,
+                summary=f"{act} דברים לטפל בהם באתרים" if act else "אין דברים דחופים באתרים")
 
 
 @app.route("/sites/new", methods=["GET", "POST"])
@@ -15779,6 +15813,154 @@ def supervisor_board(site_id):
 </div>""", s=s, tiles=tiles, crit=crit, crit_shown=BOARD_CRITICAL_SHOWN, crit_seen=CRITICAL_SEEN,
                 crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, awaiting=awaiting, watch=watch, chapters_wait=chapters_wait, due=invoice_due(site_id),
                 min_hist=BOARD_MIN_HISTORY)
+
+
+TODAY_SHOWN = 6  # rows per group on the Today screen; the rest behind "הכל"
+
+
+def today_groups(site_id, me, today=None, with_forecast=True):
+    """The supervisor's Today screen (option א, 'action inbox'): what waits for them on one site, in the order to act.
+    Each group: key, title, why, rows (task, who, days, note), n, more_url. Empty groups are kept (shown as clear)."""
+    today = today or dt.date.today().isoformat()
+    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
+    by_id = {t["id"]: t for t in open_t}
+    stages = reached_stages(site_id)
+    returned = {t["id"] for t in open_t if deferred_due(t, today, stages)}
+    parked = {t["id"] for t in open_t if t["status"] == DEFERRED_STATUS} - returned
+    pending = [r[0] for r in db().execute(
+        "SELECT p.task_id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id "
+        "WHERE t.site_id=? AND t.merged_into IS NULL ORDER BY p.created_at, p.task_id", (site_id,)) if r[0] in by_id]
+    untreated = {k: v for k, v in untreated_since(site_id, open_t).items() if k not in parked and k not in pending}
+    late = [t for t in open_t if t["id"] not in parked and priority_of(t, today) <= 1]
+    late.sort(key=lambda t: (t["target_date"] or "0000", t["id"]))
+    week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
+    week = [t for t in open_t if t["id"] not in parked and t["target_date"] and today <= t["target_date"] <= week_end]
+    week.sort(key=lambda t: (t["target_date"], t["id"]))
+    holders = ball_holders(site_id, open_t)
+    held = ball_days(open_t)
+    seen = task_appearances(site_id)
+    tday = dt.date.fromisoformat(today)
+
+    def row(t, note=""):
+        h = holders.get(t["id"], {})
+        return {"t": t, "who": h.get("key", ""), "held": held.get(t["id"]), "seen": seen.get(t["id"], {}).get("count", 0),
+                "note": note, "url": url_for("task_view", task_id=t["id"])}
+
+    def late_note(t):
+        if t["target_date"] and t["target_date"] < today:
+            return f"באיחור {(tday - dt.date.fromisoformat(t['target_date'])).days} ימים"
+        return "מיידי"
+
+    sv = lambda f: url_for("site_view", site_id=site_id, f=f) + "#open-h"
+    groups = []
+    approve_rows = [row(by_id[i], "ירדה מהפרוטוקול: לסגור או להשאיר") for i in pending]
+    waiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
+    groups.append({"key": "approve", "title": "לאשר", "why": "פרוטוקולים שהגיעו ומשימות שירדו מהפרוטוקול",
+                   "rows": approve_rows, "n": len(approve_rows) + waiting, "waiting": waiting,
+                   "more_url": url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
+    groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
+                   "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
+    ret = [t for t in open_t if t["id"] in returned]
+    groups.append({"key": "returned", "title": "חוזרים לטיפול", "why": "נדחו להמשך, והגיע התאריך או השלב",
+                   "rows": [row(t, "חזרה לטיפול") for t in ret], "n": len(ret), "more_url": sv("returned")})
+    unt = sorted((by_id[i] for i in untreated), key=lambda t: (-untreated[t["id"]], t["id"]))
+    groups.append({"key": "untreated", "title": "לא טופלו", "why": f"פתוחות שלא הוזכרו ב-{untreated_after(site_id)} הפרוטוקולים האחרונים",
+                   "rows": [row(t, f"לא הוזכרה {untreated[t['id']]} פרוטוקולים") for t in unt], "n": len(unt),
+                   "more_url": sv("untreated")})
+    if with_forecast:
+        topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+        fc = topic_forecast(site_id, tasks, topic_of)
+        topics = [{"name": x["name"], "reasons": x["reasons"], "score": x["score"],
+                   "url": url_for("site_view", site_id=site_id, f="all", topic=x["name"]) + "#open-h"} for x in fc["now"]]
+        groups.append({"key": "forecast", "title": "צפויים להיתקע", "why": "נושאים שהניבוי צופה שיחזרו תקועים לישיבה הבאה",
+                       "topics": topics, "rows": [], "n": len(topics),
+                       "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h"})
+    groups.append({"key": "week", "title": "השבוע", "why": "יעד ב-7 הימים הקרובים",
+                   "rows": [row(t, f"יעד {_ddmmyy_dot(t['target_date'])}") for t in week], "n": len(week),
+                   "more_url": sv("all")})
+    return groups
+
+
+TODAY_TPL = """
+<style>
+.td{display:grid;gap:14px}
+.td .tg{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.td .tg h2{margin:0;font-size:1.125rem;display:flex;gap:8px;align-items:center}
+.td .tg h2 .n{min-width:1.75rem;text-align:center;border-radius:999px;padding:1px 9px;font-size:0.9375rem;background:#EEF2F6;color:#4A5568}
+.td .tg.hot h2 .n{background:#FDECEC;color:#A61B1B}.td .tg.warm h2 .n{background:#FEF0E6;color:#B54708}
+.td .tg h2 a.all{margin-inline-start:auto;font-size:0.875rem;font-weight:400}
+.td .why{color:var(--gray);font-size:0.875rem;margin:2px 0 6px}
+.td .clear{color:#1E7A46;font-size:0.9375rem;margin:4px 0}
+.td .tr{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-top:1px solid #EEF0F3;color:var(--ink);text-decoration:none}
+.td .tr:hover{background:#F7FAFC}
+.td .tr .no{flex:none;font-weight:700;color:var(--brand,#1D4E89);font-size:0.875rem;min-width:4.5rem}
+.td .tr .tx{flex:1;min-width:0}
+.td .tr .tx p{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.td .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.td .c{display:inline-block;padding:1px 8px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:0.8125rem;white-space:nowrap}
+.td .c.hot{background:#FDECEC;color:#A61B1B}.td .c.warm{background:#FEF0E6;color:#B54708}.td .c.g{background:#F1F2F4;color:#4A5568}
+.td .c.site{color:#fff}
+.td .proto{display:flex;gap:10px;align-items:center;background:#FEF0E6;border-radius:10px;padding:10px 12px;color:#16202B;text-decoration:none;font-weight:600;margin:4px 0 6px}
+.td .proto span{margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:5px 12px}
+.td .more{display:block;padding:8px 0 2px;font-size:0.875rem}
+.td-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin:0 0 12px}
+.td-head .sum{color:var(--gray)}
+@media (min-width:1000px){.td{grid-template-columns:repeat(2,minmax(0,1fr))}.td .tg.wide{grid-column:1/-1}}
+</style>
+<div class="td-head"><span class="sum">{{ summary }}</span>{% if board_url %}<a href="{{ board_url }}" style="margin-inline-start:auto">לוח בקרה מפקח (ניבוי ובדיקתו)</a>{% endif %}</div>
+<div class="td">
+{% for g in groups %}<section class="tg {{ 'hot' if g.key in ('late','approve','untreated') and g.n else ('warm' if g.n else '') }}{{ ' wide' if g.key == 'approve' and g.n else '' }}" id="g-{{ g.key }}">
+<h2>{{ g.title }} <span class="n">{{ g.n }}</span>{% if g.n %}<a class="all" href="{{ g.more_url }}">הכל</a>{% endif %}</h2>
+<p class="why">{{ g.why }}</p>
+{% if g.waiting %}<a class="proto" href="{{ g.more_url }}">{{ 'פרוטוקול חדש ממתין לאישורך' if g.waiting == 1 else g.waiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span>לאישור</span></a>{% endif %}
+{% if g.topics %}{% for x in g.topics[:shown] %}<a class="tr" href="{{ x.url }}"><span class="no">ציון {{ x.score }}</span><span class="tx"><p><b>{{ x.name }}</b></p><span class="chips">{% for r in x.reasons %}<span class="c warm">{{ r }}</span>{% endfor %}</span></span></a>{% endfor %}{% endif %}
+{% for r in g.rows[:shown] %}<a class="tr" href="{{ r.url }}"><span class="no">{{ r.t|pubno }}</span><span class="tx"><p>{{ r.t['text'] }}</p>
+<span class="chips">{% if r.site %}<span class="c site" style="background:{{ r.color }}">{{ r.site }}</span>{% endif %}{% if r.note %}<span class="c {{ 'hot' if g.key in ('late','untreated') else ('warm' if g.key in ('approve','returned') else '') }}">{{ r.note }}</span>{% endif %}{% if r.who %}<span class="c">{{ r.who }}{% if r.held and r.who != noone %} · {{ r.held }} ימים אצלו{% endif %}</span>{% endif %}{% if r.seen >= 3 %}<span class="c g">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.t['topic'] %}<span class="c g">{{ r.t['topic']|ctopic }}</span>{% endif %}</span></span></a>{% endfor %}
+{% if g.n > shown and not g.waiting %}<a class="more" href="{{ g.more_url }}">ועוד {{ g.n - shown }} ←</a>{% endif %}
+{% if not g.n %}<p class="clear">✓ אין כרגע</p>{% endif %}
+</section>{% endfor %}
+</div>"""
+
+
+@app.route("/sites/<int:site_id>/today")
+def site_today(site_id):
+    """The supervisor's home on a site: what to act on today, each row opening its task card."""
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    if not is_task_manager(me, site_id):
+        return redirect(url_for("site_view", site_id=site_id))
+    groups = today_groups(site_id, me)
+    act = sum(g["n"] for g in groups if g["key"] in ("approve", "late", "returned", "untreated"))
+    summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
+    return page("היום", TODAY_TPL, groups=groups, shown=TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
+                board_url=url_for("supervisor_board", site_id=site_id))
+
+
+def admin_today_groups(me, today=None):
+    """The same Today groups over every site (without the forecast, which is per site), each row tagged by its site."""
+    all_sites = db().execute("SELECT id, name FROM sites ORDER BY id").fetchall()
+    merged = {}
+    for i, x in enumerate(all_sites):
+        color = SITE_TAG_COLORS[i % len(SITE_TAG_COLORS)]
+        for g in today_groups(x["id"], me, today, with_forecast=False):
+            m = merged.setdefault(g["key"], {**g, "rows": [], "n": 0, "waiting": 0, "sites": []})
+            for r in g["rows"]:
+                r.update(site=x["name"], color=color,
+                         url=url_for("switch_site", to=x["id"], next=r["url"]))
+            m["rows"] += g["rows"]
+            m["n"] += len(g["rows"])
+            if g["n"]:
+                m["sites"].append({"name": x["name"], "n": g["n"], "url": g["more_url"]})
+    out = []
+    for key in ("approve", "late", "returned", "untreated", "week"):
+        g = merged.get(key)
+        if g:
+            if key == "late":
+                g["rows"].sort(key=lambda r: (r["t"]["target_date"] or "0000", r["site"]))
+            g["more_url"] = "#sites-h"
+            out.append(g)
+    return out
 
 
 # Render (gunicorn) imports this module and never runs the __main__ block,

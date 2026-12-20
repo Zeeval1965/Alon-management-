@@ -55,8 +55,8 @@ class ActiveSiteTests(AppTestCase):
 
     def test_next_of_another_site_or_outside_is_not_followed(self):
         c = self._in_site(1)
-        self.assertEqual(c.post("/switch-site", data={"to": 2, "next": "/sites/1"}).headers["Location"], "/sites/2")
-        self.assertEqual(c.post("/switch-site", data={"to": 2, "next": "https://evil.test/"}).headers["Location"], "/sites/2")
+        self.assertEqual(c.post("/switch-site", data={"to": 2, "next": "/sites/1"}).headers["Location"], "/sites/2/today")
+        self.assertEqual(c.post("/switch-site", data={"to": 2, "next": "https://evil.test/"}).headers["Location"], "/sites/2/today")
 
     def test_same_site_pages_files_and_updates_pass(self):
         c = self._in_site(1)
