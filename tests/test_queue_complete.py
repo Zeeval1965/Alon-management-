@@ -77,11 +77,13 @@ class QueueCompleteTests(AppTestCase):
         self.assertIn("למעקב: הגיע תאריך המעקב", html)
         self.assertIn("לבדוק חיבור חשמל לתנור", html)
 
-    def test_status_popup_lists_every_existing_status(self):
+    def test_status_choice_lists_every_existing_status(self):
+        # 2026-12-20: chosen right on the page (the popup could not be confirmed on a phone)
         qid, _ = self._queue_row()
         c = self.login("admin@test")
         html = c.get(f"/admin/queue/{qid}/complete").get_data(as_text=True)
-        self.assertIn('id="status-dlg"', html)
+        self.assertIn('class="qstat"', html)
+        self.assertNotIn('id="status-dlg"', html)
         with A.app.app_context():
             names = [r[0] for r in A.db().execute("SELECT name FROM task_status_options").fetchall()]
         self.assertTrue(names)
