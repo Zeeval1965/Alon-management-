@@ -531,6 +531,26 @@ def backfill_dates(c):
     c.execute("UPDATE tasks SET published_at=created_at WHERE published_at IS NULL")
 
 
+def fix_opened_days(c, task_ids=None):
+    """A task opens on the day of the first protocol it appeared in. A task completed from the admin queue used to get
+    the day it was completed, so its schedule was wrong and a target that had passed looked like a typing slip.
+    task_ids: these tasks, after an earlier protocol was attached. Without it, every task whose opening day is
+    later than its first protocol and is not the day of any protocol it appeared in. Returns how many were fixed."""
+    where, args = "", ()
+    if task_ids is not None:
+        where, args = f" AND t.id IN ({','.join('?' * len(task_ids)) or 'NULL'})", tuple(task_ids)
+    rows = c.execute(f"""SELECT t.id, t.created_at, MIN(m.meeting_date), GROUP_CONCAT(m.meeting_date) FROM tasks t
+                         JOIN task_occurrences o ON o.task_id = t.id JOIN meetings m ON m.id = o.meeting_id
+                         WHERE m.meeting_date LIKE '____-__-__'{where} GROUP BY t.id""", args).fetchall()
+    n = 0
+    for tid, opened, first, days in rows:
+        opened = (opened or "")[:10]
+        if opened and opened > first and (task_ids is not None or opened not in days.split(",")):
+            c.execute("UPDATE tasks SET created_at=? WHERE id=?", (first, tid))
+            n += 1
+    return n
+
+
 # Spelling mistakes that are wrong on any project. Loaded for every site as pending:
 # nothing is applied until the site's supervisor approves it.
 GENERAL_TOPIC_EQUIVALENCES = [
@@ -732,6 +752,7 @@ def init_db():
                  SELECT t.id, t.last_meeting_id, t.topic_no, t.topic, t.text, t.target_text, t.created_at FROM tasks t
                  JOIN meetings m ON m.id = t.last_meeting_id
                  WHERE NOT EXISTS (SELECT 1 FROM task_occurrences o WHERE o.task_id = t.id)""")
+    fix_opened_days(c)
     # A site name saved with a space at its end showed as "פורסם באתר X ." and as a double space in file names.
     c.execute("""UPDATE sites SET name = TRIM(name) WHERE name != TRIM(name)
                  AND NOT EXISTS (SELECT 1 FROM sites o WHERE o.id != sites.id AND o.name = TRIM(sites.name))""")
@@ -1259,6 +1280,7 @@ def queue_attach(q, task_id):
                      "VALUES (?,?,?,?,?,?,?)", (task_id, q["meeting_id"], row.get("number"), row.get("topic"),
                                                 row.get("task"), row.get("target"),
                                                 dt.datetime.now().isoformat(timespec="minutes")))
+        fix_opened_days(db(), [task_id])  # the row may come from a protocol before the task's first one
     db().execute("UPDATE admin_queue SET status=?, task_id=? WHERE id=?", (QUEUE_SAME, task_id, q["id"]))
 
 
@@ -3126,6 +3148,7 @@ def decisions_view(site_id):
         return redirect(url_for("decisions_view", site_id=site_id))
     rows = db().execute("SELECT * FROM decisions WHERE site_id=? ORDER BY topic, id", (site_id,)).fetchall()
     return page("החלטות לפי נושא", SECTION_NAV + """
+<p class="note">{{ rows|length }} רשומות: כל החלטה נרשמת כאן פעם אחת, כשהיא נקלטת מפרוטוקול או נכתבת ידנית למטה. למי הופנתה כל החלטה, יחד עם הסעיפים לידיעה, רואים ב<a href="{{ url_for('recipient_file', site_id=site_id) }}">אינדקס החלטות</a>, ולכן המספרים בשני הדפים שונים.</p>
 <table><tr><th>נושא</th><th>החלטה</th><th>תאריך</th><th>מקור</th></tr>
 {% for r in rows %}<tr><td>{{ r['topic'] }}</td><td>{{ r['text'] }}</td><td>{{ r['decided_on'] }}</td><td>{{ r['source'] }}</td></tr>
 {% else %}<tr><td colspan="4">אין החלטות עדיין</td></tr>{% endfor %}</table>
@@ -3959,7 +3982,45 @@ def _error_page(code, title, text):
 
 @app.errorhandler(403)
 def _forbidden(_):
-    return _error_page(403, "אין הרשאה", "הדף או הפעולה האלה אינם פתוחים לתפקיד שלך באתר." + _who_may_open())
+    me, name = current_contact(), screen_name(request.endpoint)
+    what = (f'הדף "{name}" אינו פתוח' if request.method == "GET" else f'הפעולה במסך "{name}" אינה פתוחה') if name \
+        else "הדף או הפעולה האלה אינם פתוחים"
+    role = role_words(me, _page_site_id()) if me is not None else ""
+    return _error_page(403, "אין הרשאה", f"{what} לתפקיד שלך באתר{f' ({escape(role)})' if role else ''}."
+                       + _who_may_open())
+
+
+SCREEN_NAMES = {"admin_overview": "ניהול כללי", "site_manage": "כלים", "plan_vs_paid_page": "לוח זמנים מול תשלומים",
+                "building_map_page": "מפת בניינים", "site_payments": "חשבונות ולוח זמנים", "site_weekly": "סיכום שבועי",
+                "contacts": "אנשי קשר", "contact_edit": "כרטיס איש קשר", "task_edit": "עריכת משימה",
+                "meeting_view": "פרוטוקול", "task_view": "כרטיס משימה"}
+
+
+def screen_name(endpoint):
+    """The name a person sees for a screen, from the menus and the two management pages; empty when it has none."""
+    if endpoint in SCREEN_NAMES:
+        return SCREEN_NAMES[endpoint]
+    for _g, label, ep, _s in SIDE_MANAGER_ITEMS + SIDE_SITE_ITEMS:
+        if ep == endpoint:
+            return label
+    return next((label for _g, items in SITE_HUB + APP_HUB for label, ep, _n, _k in items if ep == endpoint), "")
+
+
+def role_words(me, site_id=None):
+    """The person's role in words: on the site shown, else the one role they have on all their sites."""
+    if me["is_admin"]:
+        return "מנהל האפליקציה"
+    if me["is_guest"]:
+        return "צפייה לשעה"
+    if site_id is not None:
+        roles = _roles_cached(me, site_id)
+    else:
+        roles = {r[0] for r in db().execute("SELECT site_role FROM memberships WHERE contact_id=? AND COALESCE(no_access,0)=0",
+                                            (me["id"],)).fetchall()}
+    roles = sorted(r for r in roles if r)
+    if site_id is None and len(roles) > 1:
+        return ""  # different roles on different sites: named only inside a site
+    return ", ".join(roles)
 
 
 def _who_may_open():
@@ -4529,6 +4590,7 @@ def recipient_file(site_id):
 {% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו {% if manager %}למקבל כלשהו{% else %}אליך{% endif %} באתר הזה.</p>{% else %}
 {% if sides|length > 1 %}<nav class="chips dxwho" aria-label="צד">{% for x in sides %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=x.key, tab=tab) }}"{% if x.key == who %} class="on" aria-current="true"{% endif %}>{{ x.key }} {{ x.n }}</a>{% endfor %}</nav>{% endif %}
 {% if who == 'קבלן' and roles|length > 1 %}<p class="note dxroles">קבלן כולל את כל בעלי התפקידים של הקבלן: {{ roles|map('first')|join(', ') }}.</p>{% endif %}
+<p class="note dxcount">המספר ליד כל צד: החלטות וסעיפים לידיעה מהפרוטוקולים שמוענו אליו{% if not manager %} ונוגעים אליך או לארגון שלך{% endif %}.{% if sides|length > 1 %} פריט שמוען לשני צדדים נספר אצל שניהם, ולכן סכום הצדדים יכול להיות גדול ממספר הפריטים.{% endif %} {% if may_open(me, s['id'], 'decisions_view') %}רישום אחר ונפרד: <a href="{{ url_for('decisions_view', site_id=s['id']) }}">החלטות לפי נושא</a>.{% endif %}</p>
 <p class="dxhead"><b>{{ who }}{% if role %} · {{ role }}{% endif %}</b>
 <a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who, role=role or None) }}" download>PDF</a></p>
 <nav class="chips" aria-label="סוג">{% for k, lbl, n in kinds %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k, role=role or None) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ n }}</a>{% endfor %}</nav>
@@ -4568,7 +4630,7 @@ column-gap:8px;row-gap:6px;align-items:center;background:#fff;border:1px solid #
 .dxcards .dxtx .note{margin-top:6px;font-size:0.8125rem;line-height:1.5}
 .dxcards td[colspan]{grid-column:1/-1}}</style>
 """, s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people,
-                topic_groups=topic_groups)
+                topic_groups=topic_groups, may_open=may_open, me=me)
 
 
 @app.route("/sites/<int:site_id>/recipients.pdf")
@@ -5181,6 +5243,8 @@ def _queue_complete(qid, site_id=None):
         if not errors:
             day = row.get("meeting_date") or (db().execute(
                 "SELECT meeting_date FROM meetings WHERE id=?", (q["meeting_id"],)).fetchone() or [None])[0] or ""
+            opened = (parse_date(day) or (day[:10] if re.match(r"\d{4}-\d{2}-\d{2}", day) else None)
+                      or dt.date.today().isoformat())  # the protocol's day, not the day the row was completed
             base = f"{day or dt.date.today().isoformat()}#{row['number']}"
             public, n = base, 2
             while db().execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (q["site_id"], public)).fetchone():
@@ -5193,7 +5257,7 @@ def _queue_complete(qid, site_id=None):
                        target_text, target_date, parent_task_id, last_meeting_id, created_at, follow_up_date, parent_manual)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (q["site_id"], public, row.get("number"), topic, text, raw, status, target_text,
-                 target_iso or None, parent_id or None, q["meeting_id"], dt.date.today().isoformat(), follow_up,
+                 target_iso or None, parent_id or None, q["meeting_id"], opened, follow_up,
                  1 if parent_id else 0))
             new_id = cur.lastrowid
             name = next(f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() for c in contacts if c["id"] == contact_id)
@@ -5494,23 +5558,21 @@ def task_desk(site_id):
 <button>שמור</button></form>
 {% else %}{{ t['status'] or '' }}{% endif %}
 </td>
-<td data-label="פעולות">
-{% if manage %}
+{% if manage %}<td data-label="פעולות">
 <a href="{{ url_for('task_edit', task_id=t['id'], next=request.full_path) }}">עריכה</a>
 · <a href="{{ url_for('assignments', site_id=s['id']) }}">שיוך</a>
 <form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#5B2C91;padding:0">{{ 'בטל הדפסה' if t['print_flag'] else 'להדפסה' }}</button></form>
 <form method="post" action="{{ url_for('task_dash_flag', task_id=t['id']) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#8A4B00;padding:0">{{ 'הסר מדחוף' if t['dash_flag'] else 'דחוף' }}</button></form>
 {% if t['parent_task_id'] and sup %}<form method="post" action="{{ url_for('task_release', task_id=t['id']) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#5B2C91;padding:0">שחרר</button></form>{% endif %}
 <form method="post" action="{{ url_for('task_cancel', task_id=t['id']) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button onclick="return confirm('למחוק את המשימה מהרשימה?')" style="background:none;border:none;color:#B00020;padding:0">מחק</button></form>
-{% endif %}
-</td></tr>
+</td>{% endif %}</tr>
 {% endmacro %}
-<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th><th>פעולות</th></tr>
+<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th>{% if manage %}<th>פעולות</th>{% endif %}</tr>
 {% for t in rows %}{{ trow(t) }}
-{% else %}<tr><td colspan="6">אין משימות פתוחות.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="{{ 6 if manage else 5 }}">אין משימות פתוחות.</td></tr>{% endfor %}
 </table>
 {% if other %}<details class="desk-other"><summary>לידיעה והחלטות ({{ other|length }}): לא נספרות כפתוחות</summary>
-<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th><th>פעולות</th></tr>
+<table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th>{% if manage %}<th>פעולות</th>{% endif %}</tr>
 {% for t in other %}{{ trow(t) }}{% endfor %}
 </table></details>{% endif %}
 """, s=s, rows=rows, other=other, manage=manage, sup=sup, statuses=task_status_names())
@@ -7131,7 +7193,7 @@ def site_search(site_id, embed=False):
 <td data-label="איזכורים"><b>{{ g.mentions }}</b></td><td data-label="פרוטוקולים">{{ g.count }}</td><td data-label="סטטוס">{{ g.current }}</td>
 <td data-label="חיפוש"><a href="{{ g.link }}">לחיפוש המשימה</a></td></tr>{% endfor %}</table>
 {% endif %}
-<p class="note" id="groups-h">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה.</p>
+<p class="note" id="groups-h">נמצאו {{ task_groups|length }} משימות, {{ dec_rows|length }} החלטות, {{ draft_rows|length }} שורות בטיוטות ו-{{ loose_rows|length }} שורות פרוטוקול שלא הפכו למשימה. "משימות" כאן כולל את כל הסטטוסים, גם סגורות, לידיעה והחלטות שנשמרו כמשימה; "החלטות" הן רשומות החלטה שאינן מופיעות גם כמשימה.</p>
 {% for g in task_page.rows %}
 <div style="border:0.5px solid var(--border);border-right:4px solid {{ g.dot }};background:{{ g.tint }};border-radius:12px;padding:10px 14px;margin:12px 0">
 <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ g.dot }};margin-left:6px"></span><b>{{ g.no|pubno }}</b> · <span style="font-size:1.0625rem;font-weight:700;line-height:1.5">{{ hl(g.text, terms) }}</span>
@@ -8314,6 +8376,9 @@ header.top .site-name{font-size:1.0625rem}
 header.top form.switch label{display:flex;flex-direction:column;font-size:0.8125rem;color:var(--gray);line-height:1.2}
 header.top form.switch select{font-size:1rem;font-weight:700;color:var(--ink);border:0;background:transparent;padding:2px 0;max-width:300px;font-family:inherit}
 header.top .out{color:var(--gray);text-decoration:none;padding:10px 4px}
+header.top .meout{display:flex;align-items:center;gap:14px;min-width:0}@media (max-width:640px){header.top .meout{margin-inline-start:auto;gap:10px}header.top .who{max-width:9rem}}
+header.top .who{display:flex;flex-direction:column;line-height:1.2;color:#fff;max-width:14rem;min-width:0}
+header.top .who b,header.top .who small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}header.top .who b{font-size:0.875rem}header.top .who small{font-size:0.8125rem;color:var(--teal)}
 .side{display:flex;flex-wrap:wrap;gap:2px;align-self:stretch}
 .side a{display:flex;align-items:center;padding:0 14px;color:#3D4550;text-decoration:none;font-size:0.9375rem;border-bottom:3px solid transparent;min-height:56px}
 .side a:hover{color:var(--ink);background:var(--gray-light)}
@@ -8452,7 +8517,8 @@ button.danger:hover{background:var(--red-light)}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
 <div class="fsz" role="group" aria-label="גודל טקסט"><button type="button" onclick="fsStep(-1)" title="הקטנת טקסט" aria-label="הקטנת טקסט">א-</button><button type="button" class="big" onclick="fsStep(1)" title="הגדלת טקסט" aria-label="הגדלת טקסט">א+</button></div>
 <script>function fsStep(d){var h=document.documentElement,c=parseInt(h.getAttribute("data-fs")||(matchMedia("(max-width:640px)").matches?"2":"3"),10),n=Math.max(1,Math.min(5,c+d));h.setAttribute("data-fs",n);try{localStorage.setItem("fs",n)}catch(e){}}</script>
-{% if signed_in %}<a class="out" href="{{ url_for('logout') }}">יציאה</a>{% endif %}
+<div class="meout">{% if me_name %}<div class="who" title="מחובר כעת: {{ me_name }}{% if me_role %} · {{ me_role }}{% endif %}"><b>{{ me_name }}</b>{% if me_role %}<small>{{ me_role }}</small>{% endif %}</div>{% endif %}
+{% if signed_in %}<a class="out" href="{{ url_for('logout') }}">יציאה</a>{% endif %}</div>
 </div></header>
 <div class="shell">
 <main id="main">
@@ -8611,7 +8677,7 @@ SITE_HUB = [
         ("הרשאות לפי תפקיד", "site_role_permissions", "מה כל תפקיד רואה ומשנה באתר", None),
     ]),
     ("דוחות ומסמכים", [
-        ("החלטות", "decisions_view", "", None),
+        ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
         ("פיקוח", "supervision_view", "", None),
         ("תוכניות", "plans_view", "", None),
         ("התקדמות לפי קומה ושלב", "progress_view", "", None),
@@ -8945,7 +9011,12 @@ def page(title, body, **ctx):
         # a one-hour guest sees the supervisor's pages but cannot change anything: forms that save are hidden
         strip = GUEST_VIEW_STRIP + strip
 
-    return render_template_string(PAGE, title=title, heading=heading, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
+    if me is not None and request.endpoint not in PUBLIC_ENDPOINTS:
+        me_name = "אורח" if me["is_guest"] else f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]
+        me_role = role_words(me, _page_site_id())
+    else:
+        me_name = me_role = ""
+    return render_template_string(PAGE, title=title, heading=heading, me_name=me_name, me_role=me_role, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
                                   crumbs=crumbs, signed_in=has_request_context() and current_contact() is not None,
                                   **_side_menu())
@@ -15498,7 +15569,8 @@ def building_map(site_id):
             for ch in cols:
                 p = trade_pct(ch, key, skel)
                 if p is not None:
-                    cells[ch] = {"pct": round(p), "state": _cell_state(p), "chapter": ch}
+                    cells[ch] = {"pct": round(p), "state": _cell_state(p), "chapter": ch,
+                                 "area": key not in trades[ch].get("floors", {})}
             floors.append({"key": key, "label": FLOOR_LABEL(key), "cells": cells, "skel": skel})
         out.append({"name": b, "floors": floors, "chapter": skel_ch[b][0]})
     for ch in cols:
@@ -15669,7 +15741,8 @@ def building_map_page(site_id):
             state = ("done" if states == {"done"} else "now" if "now" in states else "next" if "next" in states
                      else "stall" if any(x["pct"] for x in have) else "")
             row.append({"key": c["key"], "label": c["label"], "state": state,
-                        "pct": round(sum(x["pct"] for x in have) / len(have)),
+                        "pct": round(sum(x["pct"] for x in have) / len(have)), "n": len(have),
+                        "area": sum(1 for x in have if x.get("area")),
                         "cells": [(f, x, f["key"] == next((g["key"] for g in b["floors"] if _floor_zone(g["key"]) == "basement"), None))
                                   for f, x in cells]})
         towers[b["name"]] = row
@@ -15702,7 +15775,7 @@ def building_map_page(site_id):
 .bm .fn{height:1.5rem;line-height:1.5rem;font-size:0.8125rem;color:#A5B4C8;white-space:nowrap}
 .bm .tw{flex:1 1 0;min-width:4.75rem;max-width:7.5rem;display:flex;flex-direction:column;gap:4px;padding:8px;border-radius:10px;background:#111B2C}
 .bm .tw.t-now{background:#0F2A30;box-shadow:inset 0 0 0 2px #2DD4BF}
-.bm .th{height:2.5rem;display:flex;flex-direction:column;line-height:1.15}.bm .th b{font-size:1.125rem;color:#F8FAFC}.bm .th small{font-size:0.75rem;color:#A5B4C8}
+.bm .th{height:3.375rem;display:flex;flex-direction:column;line-height:1.15}.bm .th b{font-size:1.125rem;color:#F8FAFC}.bm .th small{font-size:0.75rem;color:#A5B4C8}
 .bm .tw.t-now .th b{color:#5EEAD4}
 .bm .tn{min-height:2.25rem;font-size:0.8125rem;font-weight:700;text-align:center;color:#E2E8F0;line-height:1.15;padding-top:4px}
 .bm .gl{height:3px;background:#8A6A43;margin:3px -8px}
@@ -15712,6 +15785,9 @@ def building_map_page(site_id):
 .bm .w-next{background:#0E1A33;border:2px solid #60A5FA;animation:ledpulse 1.6s ease-in-out infinite}
 .bm .w-{background:#1E293B;border:1px solid #2A3A55}
 .bm .w-na{border:1px dashed #2A3446}
+.bm a.area::after{content:"";position:absolute;inset-inline-end:3px;bottom:3px;width:0;height:0;border-style:solid;border-width:0 0 8px 8px;border-color:transparent transparent #F8FAFC transparent;filter:drop-shadow(0 0 1px #000)}
+.bm a.c.area::after{border-bottom-color:#B45309;filter:none}.bm .lg.area{position:relative;background:#64748B}.bm .lg.area::after{content:"";position:absolute;inset-inline-end:1px;bottom:1px;border-style:solid;border-width:0 0 7px 7px;border-color:transparent transparent #fff transparent}
+.bm .how{background:#F5F9FC;border-inline-start:4px solid var(--copper);border-radius:8px;padding:8px 12px;margin:0 0 10px;font-size:0.875rem}
 .bm a.w.sel{outline:2px solid #fff;outline-offset:2px}
 .bm .led-pin{position:absolute;top:50%;inset-inline-start:4px;width:8px;height:8px;margin-top:-4px;border-radius:50%}
 .bm .led-pin.d{background:#60A5FA;box-shadow:0 0 6px #60A5FA}.bm .led-pin.i{background:#FB923C;box-shadow:0 0 6px #FB923C}
@@ -15724,17 +15800,18 @@ def building_map_page(site_id):
 {% else %}
 <p class="note" style="margin:0 0 8px">לפי חשבון {{ bm.month[5:] }}/{{ bm.month[:4] }}, בלי מקדמות. לחיצה על משבצת מציגה את הסעיפים שלה ואת ההחלטות והנושאים לידיעה שיחזרו כשהעבודה תגיע אליה.</p>
 <p class="note" style="margin:0 0 8px">{% if view == 'led' %}<a href="{{ url_for('building_map_page', site_id=s['id'], view='table') }}">לתצוגת טבלה</a>{% else %}<a href="{{ url_for('building_map_page', site_id=s['id']) }}">לתצוגת מגדלים מוארים</a>{% endif %}</p>
-{% if view == 'led' %}<div class="legend"><span><i class="lg" style="background:#2DD4BF;box-shadow:0 0 6px rgba(45,212,191,.7)"></i>שולם במלואו</span><span><i class="lg" style="background:linear-gradient(to left,#FBBF24 50%,#3A2F12 50%);border:1px solid #FBBF24"></i>בביצוע (מתמלא לפי האחוז)</span><span><i class="lg" style="background:#0E1A33;border:2px solid #60A5FA"></i>הבא בתור</span><span><i class="lg" style="background:#1E293B"></i>טרם</span><span><i class="lg" style="border:1px dashed #94A3B8"></i>אין סעיף לקומה</span><span><i class="lg" style="background:#60A5FA;width:10px;height:10px;border-radius:50%"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#FB923C;width:10px;height:10px;border-radius:50%"></i>יש נושא לידיעה</span><span><i class="lg" style="border:2px solid #2DD4BF"></i>מקצוע שעובד עכשיו</span></div>
+{% if view == 'led' %}<div class="legend"><span><i class="lg" style="background:#2DD4BF;box-shadow:0 0 6px rgba(45,212,191,.7)"></i>שולם במלואו</span><span><i class="lg" style="background:linear-gradient(to left,#FBBF24 50%,#3A2F12 50%);border:1px solid #FBBF24"></i>בביצוע (מתמלא לפי האחוז)</span><span><i class="lg" style="background:#0E1A33;border:2px solid #60A5FA"></i>הבא בתור</span><span><i class="lg" style="background:#1E293B"></i>טרם</span><span><i class="lg" style="border:1px dashed #94A3B8"></i>אין סעיף לקומה</span><span><i class="lg" style="background:#60A5FA;width:10px;height:10px;border-radius:50%"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#FB923C;width:10px;height:10px;border-radius:50%"></i>יש נושא לידיעה</span><span><i class="lg" style="border:2px solid #2DD4BF"></i>מקצוע שעובד עכשיו</span><span><i class="lg area"></i>נמדד לפי אזור, לא לפי קומה</span></div>
 {% else %}<div class="legend"><span><i class="lg c-done"></i>שולם במלואו</span><span><i class="lg c-now"></i>בביצוע לפי החשבון</span><span><i class="lg c-next" style="border:2px dashed #334155"></i>הבא בתור</span><span><i class="lg c-"></i>טרם</span><span><i class="lg" style="background:repeating-linear-gradient(45deg,#ECECEA,#ECECEA 3px,#fff 3px,#fff 6px);border:1px solid #E3E3E0"></i>אין סעיף לקומה</span>
-<span><i class="lg" style="background:#1D4ED8;width:11px;height:11px;transform:rotate(45deg)"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#C2410C;width:11px;height:11px;transform:rotate(45deg)"></i>יש נושא לידיעה</span></div>{% endif %}
+<span><i class="lg" style="background:#1D4ED8;width:11px;height:11px;transform:rotate(45deg)"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#C2410C;width:11px;height:11px;transform:rotate(45deg)"></i>יש נושא לידיעה</span><span><i class="lg area"></i>נמדד לפי אזור, לא לפי קומה</span></div>{% endif %}
+<p class="how"><b>איך מחושב האחוז.</b> משבצת: הסכום ששולם מתוך סכום החוזה, רק בסעיפי החשבון של הקומה הזאת.{% if view == 'led' %} האחוז שבראש מגדל: ממוצע פשוט של הקומות שיש להן סעיף, כל קומה שווה.{% endif %} לכן הוא שונה מהאחוז ב<a href="{{ url_for('site_payments', site_id=s['id']) }}">דף התשלומים</a>, ששם פרק נמדד לפי כסף. משבצת עם פינה מסומנת: החשבון אינו מפרט את המקצוע לפי קומה, והאחוז שלה הוא של כל האזור (מרתפים, דירות, קרקע או גגות).</p>
 {% if view == 'led' %}<div class="led">{% for b in bm.buildings %}<section class="ledb" aria-label="בניין {{ b.name }}"><h2>{% if b.name %}{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') }}{% else %}הבניין{% endif %}</h2>
 <div class="twrow"><div class="fln" aria-hidden="true"><div class="th"></div>{% for f in b.floors %}{% if _floor_zone(f.key) == 'basement' and (loop.first or _floor_zone(loop.previtem.key) != 'basement') %}<div class="gl"></div>{% endif %}<div class="fn">{{ f.label }}</div>{% endfor %}<div class="tn"></div></div>
-{% for t in towers[b.name] %}<div class="tw t-{{ t.state }}"><div class="th"><b>{{ t.pct }}%</b><small>{{ tower_label[t.state] }}</small></div>
-{% for f, x, gl in t.cells %}{% if gl %}<div class="gl"></div>{% endif %}{% if x %}<a class="w w-{{ x.state }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == t.key else '' }}"{% if x.state == 'now' %} style="--p:{{ x.pct }}%"{% endif %} href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=t.key) }}#cell-h" title="{{ t.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%" aria-label="{{ t.label }}, {{ f.label }}: {{ state_label[x.state] }}">{{ x.pct ~ '%' if x.state == 'now' else '' }}{% if x.pin %}<span class="led-pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="w w-na" aria-hidden="true"></span>{% endif %}{% endfor %}
+{% for t in towers[b.name] %}<div class="tw t-{{ t.state }}"><div class="th" title="ממוצע של {{ t.n }} קומות{% if t.area %}, מהן {{ t.area }} לפי אזור{% endif %}"><b>{{ t.pct }}%</b><small>{{ tower_label[t.state] }}{% if t.area == t.n %} · לפי אזור{% endif %}</small></div>
+{% for f, x, gl in t.cells %}{% if gl %}<div class="gl"></div>{% endif %}{% if x %}<a class="w w-{{ x.state }}{{ ' area' if x.area else '' }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == t.key else '' }}"{% if x.state == 'now' %} style="--p:{{ x.pct }}%"{% endif %} href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=t.key) }}#cell-h" title="{{ t.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%{{ ' (לפי אזור)' if x.area else '' }}" aria-label="{{ t.label }}, {{ f.label }}: {{ state_label[x.state] }}{{ ', נמדד לפי אזור' if x.area else '' }}">{{ x.pct ~ '%' if x.state == 'now' else '' }}{% if x.pin %}<span class="led-pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="w w-na" aria-hidden="true"></span>{% endif %}{% endfor %}
 <div class="tn">{{ t.label }}</div></div>{% endfor %}</div></section>{% endfor %}</div>
 {% else %}<div class="blds">{% for b in bm.buildings %}<section class="bld" aria-label="בניין {{ b.name }}"><h2>{% if b.name %}{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') }}{% else %}הבניין{% endif %}</h2>
 <table class="grid"><tr><th class="fl"></th>{% for c in cols %}<th scope="col">{{ c.label }}</th>{% endfor %}</tr>
-{% for f in b.floors %}<tr><th class="fl" scope="row">{{ f.label }}</th>{% for c in cols %}{% set x = f.cells.get(c.key) %}<td>{% if x %}<a class="c c-{{ x.state }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == c.key else '' }}" href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=c.key, view='table') }}#cell-h" title="{{ c.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%" aria-label="{{ c.label }}, {{ f.label }}: {{ state_label[x.state] }}">{{ x.pct ~ '%' if x.state in ('now',) else '' }}{% if x.pin %}<span class="pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="c-na" aria-hidden="true"></span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+{% for f in b.floors %}<tr><th class="fl" scope="row">{{ f.label }}</th>{% for c in cols %}{% set x = f.cells.get(c.key) %}<td>{% if x %}<a class="c c-{{ x.state }}{{ ' area' if x.area else '' }}{{ ' sel' if sel and sel.b == b.name and sel.key == f.key and sel.ch == c.key else '' }}" href="{{ url_for('building_map_page', site_id=s['id'], b=b.name, f=f.key, ch=c.key, view='table') }}#cell-h" title="{{ c.label }} · {{ f.label }} · {{ state_label[x.state] }} {{ x.pct }}%{{ ' (לפי אזור)' if x.area else '' }}" aria-label="{{ c.label }}, {{ f.label }}: {{ state_label[x.state] }}{{ ', נמדד לפי אזור' if x.area else '' }}">{{ x.pct ~ '%' if x.state in ('now',) else '' }}{% if x.pin %}<span class="pin {{ x.pin }}" aria-hidden="true"></span>{% endif %}</a>{% else %}<span class="c-na" aria-hidden="true"></span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
 </table></section>{% endfor %}</div>{% endif %}
 <section class="panel" aria-labelledby="cell-h"><h2 id="cell-h" style="margin:0 0 6px;font-size:1.125rem">{% if sel %}{{ sel.b }} · {{ sel.floor }} · {{ sel.trade }} <span class="note" style="font-weight:400">{{ state_label[sel.cell.state] }}{% if sel.cell.pct %} · {{ sel.cell.pct }}%{% endif %}</span>{% else %}בחרו משבצת{% endif %}</h2>
 {% if sel %}
