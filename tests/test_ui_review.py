@@ -87,6 +87,7 @@ class HiddenWhenNotAllowedTests(AppTestCase):
         r = c.get("/sites/1/warnings")
         self.assertIn('dir="rtl"', r.get_data(as_text=True))
         self.assertIn("אין הרשאה", r.get_data(as_text=True))
+        self.assertIn("מי שרשאי: מפקח, מנהל האפליקציה.", r.get_data(as_text=True))
         r = c.get("/no/such/page")
         self.assertEqual(r.status_code, 404)
         self.assertIn("הדף לא נמצא", r.get_data(as_text=True))
