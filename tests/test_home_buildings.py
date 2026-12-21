@@ -1,0 +1,105 @@
+"""The home page and the bar approved on 21.12.2026: both buildings floor by floor, what waits for the coming floor, the
+position against the schedule for everyone who signs in, the same information for the developer's project manager."""
+import re
+from test_app import AppTestCase
+from test_floor_link import add_task, two_buildings
+from werkzeug.security import generate_password_hash
+import app as A
+A.app.config["WTF_CSRF_ENABLED"] = False
+
+
+class HomeBuildings(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        with A.app.app_context():
+            d = A.db()
+            two_buildings(d)
+            for b, name, st, en in (("44", "קירות ותקרה קומת קרקע", "2026-09-01", "2026-09-30"), ("44", "קירות ותקרה קומה 1", "2026-12-01", "2026-12-31"),
+                                    ("44", "קירות ותקרה קומה 2", "2027-01-01", "2027-02-28"), ("46", "קירות ותקרה קומת קרקע", "2026-08-01", "2026-08-31"),
+                                    ("46", "קירות ותקרה מרתף -1", "2027-01-01", "2027-02-28")):
+                d.execute("INSERT INTO schedule_acts(site_id, building, name, planned_start, planned_end) VALUES (1,?,?,?,?)",
+                          (b, name, st, en))
+            self.dec = add_task(d, "שינוי קוטר זיון קומה 2 בבניין 44", "החלטה")
+            self.far = add_task(d, "הגבהת שטור בגג התבור 44", "החלטה")
+            self.task = add_task(d, "לאשר תבניות קומה 2 בבניין 44", target="01.12.26")
+            pm = d.execute("INSERT INTO contacts(email, first_name, last_name, password_hash) VALUES ('pm@test','נועה','יזם',?)",
+                           (generate_password_hash("pw"),)).lastrowid
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,?)", (pm, A.PM_DEV))
+            d.commit()
+
+    def _home(self, who):
+        r = self.login(who).get("/sites/1/today")
+        self.assertEqual(r.status_code, 200)
+        return r.get_data(as_text=True)
+
+    @staticmethod
+    def _bar(html):
+        m = re.search(r'<div class="sbar.*?</header>', html, re.S)
+        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(0))) if m else ""
+
+    def test_buildings_and_what_waits_for_the_next_floor(self):
+        h = self._home("sup@test")
+        for x in ("התבור 44", "התבור 46", "נבנה כלפי מעלה", "נבנה כלפי מטה", "בביצוע: קומה 1 · הבאה: קומה 2"):
+            self.assertIn(x, h)
+        near = h[h.index('id="near-h"'):h.index('id="sc-pick"')]
+        self.assertIn("שינוי קוטר זיון", near)      # one floor ahead
+        self.assertIn("לאשר תבניות", near)
+        self.assertNotIn("הגבהת שטור", near)        # the roof is not near yet: only on a tap on the roof
+        self.assertIn("הגבהת שטור", h[h.index('id="tp-44-roof"'):])
+
+    def test_bar_counts_match_the_page(self):
+        bar = self._bar(self._home("sup@test"))
+        self.assertRegex(bar, "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertIn("1 משימה באיחור", bar)
+        self.assertIn("1 החלטה לשלב הקרוב", bar)
+        self.assertNotIn("₪", bar)
+
+    def test_position_for_everyone_the_rest_only_for_those_who_run_the_site(self):
+        bar = self._bar(self.login("cons@test").get("/sites/1").get_data(as_text=True))
+        self.assertRegex(bar, "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertNotIn("באיחור", bar.replace("בפיגור", ""))
+        self.assertNotIn("plan-vs-paid", self.login("cons@test").get("/sites/1").get_data(as_text=True))
+
+    def test_project_manager_sees_the_same_and_changes_nothing(self):
+        sup, pm = self._home("sup@test"), self._home("pm@test")
+        self.assertEqual(self._bar(sup), self._bar(pm))
+        cut = lambda h: re.sub(r"\s+", " ", h[h.index('id="scene"'):h.index("<template")])
+        self.assertEqual(cut(sup), cut(pm))
+        self.assertIn("כן, עלולה לעכב", sup)
+        self.assertNotIn("כן, עלולה לעכב", pm)
+        c = self.login("pm@test")
+        self.assertEqual(c.post(f"/tasks/{self.task}/blocks", data={"value": "1"}).status_code, 403)
+        for url in set(re.findall(r'<(?:main).*', pm, re.S)[0:1] and re.findall(r'href="(/sites/1[^"#]*|/tasks/\d+)', pm)):
+            self.assertLess(c.get(url.replace("&amp;", "&")).status_code, 400, url)  # no link to a page closed to them
+        self.assertEqual(c.get("/sites/1/payments").status_code, 403)
+        self.assertEqual(c.get("/sites/1/plan-vs-paid").status_code, 403)
+
+    def test_a_site_without_invoices_has_the_page_without_the_drawing(self):
+        with A.app.app_context():
+            for t in ("invoices", "invoice_items", "invoice_chapters", "schedule_acts"):
+                A.db().execute(f"DELETE FROM {t}")
+            A.db().commit()
+        h = self._home("sup@test")
+        self.assertNotIn('id="scene"', h)
+        self.assertIn("באיחור", h)
+        self.assertIn("1 משימה באיחור", self._bar(h))
+
+    def test_invoices_without_a_schedule(self):
+        with A.app.app_context():
+            A.db().execute("DELETE FROM schedule_acts")
+            A.db().commit()
+        h = self._home("sup@test")
+        self.assertIn('id="scene"', h)
+        self.assertNotIn("מקדימים", self._bar(h))
+
+    def test_marked_task_leads_the_floor(self):
+        self.login("sup@test").post(f"/tasks/{self.task}/blocks", data={"value": "1"})
+        h = self._home("pm@test")
+        near = h[h.index('id="near-h"'):h.index('id="sc-pick"')]
+        self.assertLess(near.index("לאשר תבניות"), near.index("שינוי קוטר זיון"))
+        self.assertIn("עלולה לעכב</span>", near)
+
+    def test_position_on_the_home_over_all_sites(self):
+        for who, url in (("cons@test", "/desk"), ("admin@test", "/")):
+            bar = self._bar(self.login(who).get(url).get_data(as_text=True))
+            self.assertRegex(bar, "(מקדימים|מאחרים|לפי לוח הזמנים).* לפי חשבון 11/2026")
