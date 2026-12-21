@@ -1978,7 +1978,7 @@ def site_manage(site_id):
     waiting, weekly, rest = tools_layout(hub)
     body = TOOLS_TPL + """
 {% if can_settings %}<h2>הגדרות אתר</h2>{% endif %}
-{% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה ללא סיסמה לשעה</button></form>{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה בכל דפי האתר, ללא סיסמה, לשעה</button></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
 יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
@@ -3485,7 +3485,7 @@ def remember_site(contact, site_id):
 def is_task_manager(contact, site_id):
     """May change tasks on this site: an administrator, or anyone whose site role is allowed to
     edit the tasks section (the per-site permission rules, which default to the supervisor)."""
-    if contact["is_admin"]:
+    if contact["is_admin"] or _guest_sees(contact, site_id):
         return True
     return any("tasks" in role_sections(role, write=True, site_id=site_id)
                for role in roles_on_site(contact, site_id))
@@ -3493,7 +3493,7 @@ def is_task_manager(contact, site_id):
 
 def is_supervisor(contact, site_id):
     """Supervisor of this site, or an administrator. Used for actions reserved to the supervisor."""
-    return bool(contact["is_admin"]) or bool(set(SITE_LEAD_ROLES) & roles_on_site(contact, site_id))
+    return bool(contact["is_admin"]) or _guest_sees(contact, site_id) or bool(set(SITE_LEAD_ROLES) & roles_on_site(contact, site_id))
 
 
 def _sites_of_contact(contact_id):
@@ -3697,6 +3697,31 @@ def _assigned_cached(contact, task_id):
     return task_id in cache[contact["id"]]
 
 
+GUEST_VIEW_STRIP = ('<style>main form[method=post i]{display:none!important}</style>'
+                    '<p class="note" role="status" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 12px">'
+                    'צפייה בלבד, דרך קישור לשעה: כל דפי האתר פתוחים לקריאה, ואין אפשרות לשנות דבר.</p>')
+
+
+def _guest_sees(contact, site_id):
+    """A one-hour guest sees its site as the supervisor does, on pages it opens only (GET): a change is
+    refused at the gate (_guest_decision), so the manager's view never lets the guest change anything."""
+    return (contact is not None and bool(contact["is_guest"]) and has_request_context()
+            and request.method in ("GET", "HEAD") and site_id in _sites_of_contact(contact["id"]))
+
+
+def _guest_decision(me, endpoint, view_args, method):
+    """A one-hour guest link opens every page of its one site, read only: no change is ever sent (any POST is
+    refused), and pages of no site (general administration, which covers every site) or of another site stay closed."""
+    if method not in ("GET", "HEAD"):
+        return 403
+    site_id = _site_of_args(view_args)
+    if site_id is None:
+        return 403
+    if site_id not in _sites_of_contact(me["id"]):
+        return 404
+    return None
+
+
 def access_decision(me, endpoint, view_args, method):
     """None when this person may use the endpoint, else 'login', 403 or 404. The gate (require_access),
     the management hub and the link filter all use this one rule."""
@@ -3706,6 +3731,8 @@ def access_decision(me, endpoint, view_args, method):
         return "login"
     if me["is_admin"] or endpoint in ("switch_site", "choose_site", "my_items", "desk", "change_password"):  # they check the person's own sites themselves
         return None
+    if me["is_guest"]:
+        return _guest_decision(me, endpoint, view_args, method)
     if endpoint in MANAGER_ENDPOINTS:
         return None if is_manager(me) else 403
     task_id = (view_args or {}).get("task_id")
@@ -7595,7 +7622,8 @@ def site_warnings(site_id):
     names that still wait for the supervisor. The name check is run again first."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     purge_expired_guests()
-    rematch_site(site_id)
+    if not current_contact()["is_guest"]:
+        rematch_site(site_id)  # a one-hour guest only looks: nothing is saved on its visit
     people = db().execute(
         """SELECT c.id, c.first_name, c.last_name, c.email, c.org, m.site_role
            FROM memberships m JOIN contacts c ON c.id = m.contact_id WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0
@@ -8887,6 +8915,10 @@ def page(title, body, **ctx):
         crumbs.append((heading, None))
     pic_mark = _pic_mark_maker(sid)
     strip = dedupe_strip(sid) if sid is not None and request.endpoint in DEDUPE_ENDPOINTS else ""
+    me = current_contact() if has_request_context() else None
+    if me is not None and me["is_guest"]:
+        # a one-hour guest sees the supervisor's pages but cannot change anything: forms that save are hidden
+        strip = GUEST_VIEW_STRIP + strip
 
     return render_template_string(PAGE, title=title, heading=heading, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
@@ -12737,7 +12769,7 @@ def reset_site_protocols(site_id):
 
 @app.route("/sites/<int:site_id>/guest-link", methods=["POST"])
 def site_guest_link(site_id):
-    """Administrator only: a link that opens the site read-only, without a password, for one hour."""
+    """Administrator only: a link that opens every page of this one site read-only, without a password, for one hour."""
     if not current_contact() or not current_contact()["is_admin"]:
         abort(403)
     db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
@@ -12752,7 +12784,7 @@ def site_guest_link(site_id):
                  (site_id, cur.lastrowid, "בעלי דירות", "צפייה"))
     db().commit()
     link = url_for("guest_enter", token=token, _external=True)
-    return page("קישור גישה לשעה", """<p>הקישור פעיל עד {{ expires }} בלבד, לצפייה בלבד ללא סיסמה.</p>
+    return page("קישור גישה לשעה", """<p>הקישור פעיל עד {{ expires }} בלבד, ללא סיסמה. הוא פותח את כל הדפים של האתר הזה לצפייה בלבד: אי אפשר לשנות בו דבר, ואתרים אחרים וניהול כללי לא נפתחים.</p>
 <p><input value="{{ link }}" readonly style="width:100%" onclick="this.select()"></p>
 <p><a href="{{ url_for('site_manage', site_id=site_id) }}">חזרה לניהול האתר</a></p>""", expires=expires.replace("T", " "), link=link, site_id=site_id)
 
@@ -13285,7 +13317,7 @@ def can_approve_protocols(contact, site_id):
     the protocols section (by default the supervisor; a site manager once given that permission)."""
     if contact is None:
         return False
-    if contact["is_admin"]:
+    if contact["is_admin"] or _guest_sees(contact, site_id):
         return True
     return any("protocols" in role_sections(role, write=True, site_id=site_id)
                for role in roles_on_site(contact, site_id))

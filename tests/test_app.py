@@ -1805,7 +1805,8 @@ class GuestLinkTests(AppTestCase):
         self.assertEqual(g.get("/sites/1").status_code, 302)
         self.assertEqual(g.get(f"/guest/{token}").status_code, 302)
         self.assertEqual(g.get("/sites/1").status_code, 200)
-        self.assertEqual(g.get("/sites/1/protocols").status_code, 403)
+        self.assertEqual(g.get("/sites/1/protocols").status_code, 200)  # every page of its site, read only
+        self.assertEqual(g.post("/sites/1/progress").status_code, 403)
         with A.app.app_context():
             A.db().execute("UPDATE contacts SET expires_at='2000-01-01T00:00' WHERE is_guest=1")
             A.db().commit()
