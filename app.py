@@ -659,6 +659,7 @@ def init_db():
                  "ALTER TABLE contacts ADD COLUMN first_login_at TEXT",
                  "ALTER TABLE contacts ADD COLUMN is_guest INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN guest_token_hash TEXT",
+                 "ALTER TABLE contacts ADD COLUMN guest_full INTEGER DEFAULT 0",  # the link opens the whole site, not only tasks
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
                  "ALTER TABLE sites ADD COLUMN levels TEXT",
                  "ALTER TABLE sites ADD COLUMN stages TEXT",
@@ -1982,7 +1983,8 @@ def site_manage(site_id):
     waiting, weekly, rest = tools_layout(hub)
     body = TOOLS_TPL + """
 {% if can_settings %}<h2>הגדרות אתר</h2>{% endif %}
-{% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה בכל דפי האתר, ללא סיסמה, לשעה</button></form>{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה במשימות, ללא סיסמה, לשעה</button>
+<label style="display:inline-flex;gap:6px;align-items:center;min-height:44px"><input type="checkbox" name="full" value="1" aria-label="לפתוח את כל האתר לצפייה, כולל תשלומים, מפת בניינים ופרוטוקולים"> לפתוח את כל האתר לצפייה, כולל תשלומים, מפת בניינים ופרוטוקולים</label></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
 יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
@@ -3707,15 +3709,29 @@ GUEST_VIEW_STRIP = ('<style>main form[method=post i]{display:none!important}</st
                     'צפייה בלבד, דרך קישור לשעה: כל דפי האתר פתוחים לקריאה, ואין אפשרות לשנות דבר.</p>')
 
 
+GUEST_TASKS_STRIP = GUEST_VIEW_STRIP.replace(
+    "כל דפי האתר פתוחים לקריאה, ואין אפשרות לשנות דבר", "המשימות פתוחות לקריאה, ואין אפשרות לשנות דבר").replace(
+    "צפייה בלבד, דרך", "אורח · צפייה בלבד במשימות, דרך")
+# What a one-hour link opens unless the administrator marked "כל האתר": the task list and search, a task, its files
+GUEST_TASK_ENDPOINTS = {"site_search", "task_view", "task_attachment_file"}
+
+
+GUEST_HOME_ENDPOINTS = {"sites", "choose_site", "switch_site", "my_items", "desk", "change_password"}
+
+
+def _guest_tasks_only(contact):
+    return contact is not None and bool(contact["is_guest"]) and not contact["guest_full"]
+
+
 def _guest_sees(contact, site_id):
-    """A one-hour guest sees its site as the supervisor does, on pages it opens only (GET): a change is
+    """A one-hour guest whose link opens the whole site sees its site as the supervisor does, on pages it opens only (GET): a change is
     refused at the gate (_guest_decision), so the manager's view never lets the guest change anything."""
-    return (contact is not None and bool(contact["is_guest"]) and has_request_context()
+    return (contact is not None and bool(contact["is_guest"]) and bool(contact["guest_full"]) and has_request_context()
             and request.method in ("GET", "HEAD") and site_id in _sites_of_contact(contact["id"]))
 
 
 def _guest_decision(me, endpoint, view_args, method):
-    """A one-hour guest link opens every page of its one site, read only: no change is ever sent (any POST is
+    """A one-hour guest link opens the tasks of its one site, or every page of it when made so, read only: no change is ever sent (any POST is
     refused), and pages of no site (general administration, which covers every site) or of another site stay closed."""
     if method not in ("GET", "HEAD"):
         return 403
@@ -3724,6 +3740,8 @@ def _guest_decision(me, endpoint, view_args, method):
         return 403
     if site_id not in _sites_of_contact(me["id"]):
         return 404
+    if _guest_tasks_only(me) and endpoint not in GUEST_TASK_ENDPOINTS:
+        return 403
     return None
 
 
@@ -3764,6 +3782,12 @@ def require_access():
         if request.endpoint not in PUBLIC_ENDPOINTS and request.endpoint is not None:
             return redirect(url_for("login", expired=1))
     me = current_contact()
+    if _guest_tasks_only(me) and request.method in ("GET", "HEAD"):
+        # its home is the task list: the pages that lead to a home, or to a choice of site, go there
+        mine = sorted(_sites_of_contact(me["id"]))
+        if mine and (request.endpoint in GUEST_HOME_ENDPOINTS
+                     or (request.endpoint == "site_view" and request.view_args["site_id"] in mine)):
+            return redirect(url_for("site_search", site_id=mine[0]))
     if request.endpoint == "sites" and me is not None and not me["is_admin"]:
         # the list of all sites is the administrator's; anyone else goes home to their own site
         mine = my_sites(me)
@@ -3969,7 +3993,8 @@ def _who_may_open():
     if me is None or endpoint is None:
         return ""
     if me["is_guest"]:
-        return " קישור לשעה מיועד לצפייה בלבד באתר אחד."
+        return (" הקישור לשעה פותח רק את המשימות של האתר, לקריאה בלבד." if _guest_tasks_only(me)
+                else " קישור לשעה מיועד לצפייה בלבד באתר אחד.")
     if access_decision(me, endpoint, request.view_args, request.method) != 403:
         return ""
     if endpoint in MANAGER_ENDPOINTS:
@@ -5611,7 +5636,8 @@ def task_card_data(t, me):
         events.append({"at": day or "", "kind": "protocol", "first": i == 0,
                        "title": f"פרוטוקול {o['kind'] or ''} {_ddmmyy(day) if day else (o['meeting_date'] or '')}".strip(),
                        "text": o["text"] or "", "note": f"יעד: {o['target']}" if o["target"] else "",
-                       "url": url_for("meeting_view", meeting_id=o["mid"]) if o["mid"] else ""})
+                       "url": url_for("meeting_view", meeting_id=o["mid"])
+                       if o["mid"] and not _guest_tasks_only(me) else ""})
     for r in d.execute("SELECT status, handled_by, changed_by, changed_at FROM task_status_log WHERE task_id=? ORDER BY id",
                        (tid,)).fetchall():
         who = r["changed_by"] or ""
@@ -5657,7 +5683,7 @@ def task_card_data(t, me):
     tg = target_shown(t)
     return {"sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
             "seen": len(occ), "merged": merged, "subs": subs, "parent": parent, "same_topic": same_topic[:8],
-            "same_topic_n": len(same_topic), "pending": pending, "target_words": tg[1], "kind": task_work_kinds(site_id).get(tid, "ביצוע")}
+            "same_topic_n": len(same_topic), "pending": pending, "plain_names": _guest_tasks_only(me), "target_words": tg[1], "kind": task_work_kinds(site_id).get(tid, "ביצוע")}
 
 
 TASK_CARD_TPL = """
@@ -5674,7 +5700,7 @@ TASK_CARD_TPL = """
 <div class="tk-grid">
 <section class="tk-main">
 <dl class="tk-facts">
-<div><dt>אחראי</dt><dd>{% for p in c.people if not p.cc %}{% if p.id %}<a href="{{ url_for('contact_card', site_id=t['site_id'], contact_id=p.id) }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}{% if p.org %} <small>{{ p.org }}</small>{% endif %}{% if p.main %} <span class="tk-main-tag">ראשי</span>{% elif not p.confirmed %} <small>(לא אושר)</small>{% endif %}<br>{% else %}{{ t['assignee_text'] or 'לא צוין' }}{% endfor %}</dd></div>
+<div><dt>אחראי</dt><dd>{% for p in c.people if not p.cc %}{% if p.id and not c.plain_names %}<a href="{{ url_for('contact_card', site_id=t['site_id'], contact_id=p.id) }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}{% if p.org %} <small>{{ p.org }}</small>{% endif %}{% if p.main %} <span class="tk-main-tag">ראשי</span>{% elif not p.confirmed %} <small>(לא אושר)</small>{% endif %}<br>{% else %}{{ t['assignee_text'] or 'לא צוין' }}{% endfor %}</dd></div>
 <div><dt>יעד</dt><dd>{{ c.sched.current or (t['target_text'] or 'בלי יעד') }}{% if c.sched.moves %}<br><small>מקורי {{ c.sched.first }} · זז {{ 'פעם אחת' if c.sched.moves == 1 else c.sched.moves ~ ' פעמים' }}</small>{% endif %}</dd></div>
 {% if c.ball %}<div><dt>הכדור אצל</dt><dd>{{ c.ball.key }}{% if c.ball_days is not none %}<br><small>{{ 'היום' if c.ball_days == 0 else 'יום אחד' if c.ball_days == 1 else c.ball_days ~ ' ימים' }}</small>{% endif %}</dd></div>{% endif %}
 <div><dt>נפתחה</dt><dd>{{ c.sched.opened or '' }}<br><small>{{ 'בפרוטוקול אחד' if c.seen == 1 else ('ב-' ~ c.seen ~ ' פרוטוקולים') if c.seen else 'לא מפרוטוקול' }}{% if c.merged %} · אוחדו אליה {{ c.merged }}{% endif %}</small></dd></div>
@@ -6861,6 +6887,9 @@ def site_search(site_id, embed=False):
     # Default is the all-records search, unless a quick view or a task filter asks for the task list.
     default_kind = "משימות" if (view or status or topic or contact_id) else "הכל"
     kind = request.args.get("kind") if request.args.get("kind") in ("משימות", "החלטות", "הכל") else default_kind
+    tasks_only = _guest_tasks_only(current_contact())
+    if tasks_only:
+        kind = "משימות"  # a link that opens tasks only: no decisions and no protocol lines
     terms = search_terms(q)
     active = bool(terms or status or topic or contact_id or view)
     words = approved_equivalents(site_id, kind="word")
@@ -7084,7 +7113,7 @@ def site_search(site_id, embed=False):
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}">משימות פתוחות</a>
 <a href="{{ url_for('site_search', site_id=s['id'], view='done') }}">משימות שבוצעו</a>
 <a href="{{ url_for('site_search', site_id=s['id'], view='info') }}">לידיעה</a>
-<a href="{{ url_for('site_search', site_id=s['id'], kind='החלטות') }}">כל ההחלטות</a>
+{% if not tasks_only %}<a href="{{ url_for('site_search', site_id=s['id'], kind='החלטות') }}">כל ההחלטות</a>{% endif %}
 <a href="{{ url_for('site_search', site_id=s['id'], view='repeat3') }}">חזרו 3 פעמים ומעלה</a>
 <a href="{{ url_for('site_tasks_pdf', site_id=s['id']) }}" download>ייצוא כל המשימות ל-PDF</a>
 <a href="{{ url_for('site_protocol_search', site_id=s['id']) }}">חיפוש בכל הפרוטוקולים</a>
@@ -7095,8 +7124,8 @@ def site_search(site_id, embed=False):
 <label class="sfull">מילה או צמד מילים<input name="q" value="{{ q }}" maxlength="200" placeholder='לדוגמה: "חשמל" או מילה אחת'></label>
 <label>סוג <select name="kind">
 <option {% if kind == 'משימות' %}selected{% endif %}>משימות</option>
-<option {% if kind == 'החלטות' %}selected{% endif %}>החלטות</option>
-<option {% if kind == 'הכל' %}selected{% endif %}>הכל</option></select></label>
+{% if not tasks_only %}<option {% if kind == 'החלטות' %}selected{% endif %}>החלטות</option>
+<option {% if kind == 'הכל' %}selected{% endif %}>הכל</option>{% endif %}</select></label>
 {% if kind != 'החלטות' %}
 <label>סטטוס <select name="status"><option value="">הכול</option>
 <option value="{{ all_open }}" {% if status == all_open %}selected{% endif %}>כל הפתוחות (כמו בלוח הבקרה)</option>
@@ -7196,7 +7225,7 @@ def site_search(site_id, embed=False):
 {% endif %}
 """
     ctx = dict(embed=embed, can_manage=is_task_manager(current_contact(), site_id),
-               is_supervisor=is_supervisor(current_contact(), site_id), q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
+               is_supervisor=is_supervisor(current_contact(), site_id), q=q, kind=kind, tasks_only=tasks_only, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
         task_page=paginate(task_groups, "tp", per=20, anchor="groups-h"), task_rows=paginate(tasks, "tp", anchor="rows-h"),
@@ -8760,6 +8789,8 @@ def _side_menu():
                     continue
                 if endpoint in ("supervisor_board", "site_payments") and not is_task_manager(me, site_id):
                     continue
+                if _guest_tasks_only(me) and endpoint not in GUEST_TASK_ENDPOINTS:
+                    continue
                 if endpoint == "site_manage" and me["is_guest"]:
                     continue  # a one-hour view link is for looking at the site, not at its management screens
                 if (me["is_admin"] or section in sections) and label not in seen_labels:
@@ -8776,7 +8807,8 @@ def _side_menu():
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
-        home_url = url_for("site_today" if is_task_manager(me, site_id) and not me["is_guest"] else "site_view", site_id=site_id)
+        home_url = url_for("site_today" if is_task_manager(me, site_id) and not me["is_guest"] else
+                           "site_search" if _guest_tasks_only(me) else "site_view", site_id=site_id)
     else:
         # a page of no site (the admin pages): back to the site last opened, not to the first site
         last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
@@ -8929,7 +8961,8 @@ def page(title, body, **ctx):
     if sid is not None:
         row = db().execute("SELECT id, name FROM sites WHERE id=?", (sid,)).fetchone()
         if row is not None:
-            crumbs.append((row["name"], url_for("site_view", site_id=row["id"])))
+            crumbs.append((row["name"], url_for("site_search" if _guest_tasks_only(current_contact()) else "site_view",
+                                                site_id=row["id"])))
     # The site's name is in the top bar: a page title does not repeat it ("התרעות - בית העמודים" -> "התרעות").
     heading = title
     if crumbs and title and title != crumbs[-1][0]:
@@ -8943,7 +8976,7 @@ def page(title, body, **ctx):
     me = current_contact() if has_request_context() else None
     if me is not None and me["is_guest"]:
         # a one-hour guest sees the supervisor's pages but cannot change anything: forms that save are hidden
-        strip = GUEST_VIEW_STRIP + strip
+        strip = (GUEST_TASKS_STRIP if _guest_tasks_only(me) else GUEST_VIEW_STRIP) + strip
 
     return render_template_string(PAGE, title=title, heading=heading, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
@@ -12794,24 +12827,27 @@ def reset_site_protocols(site_id):
 
 @app.route("/sites/<int:site_id>/guest-link", methods=["POST"])
 def site_guest_link(site_id):
-    """Administrator only: a link that opens every page of this one site read-only, without a password, for one hour."""
+    """Administrator only: a link without a password, read-only, for one hour: the tasks of this one site, or every page
+    of it when "כל האתר" is marked (form field full)."""
     if not current_contact() or not current_contact()["is_admin"]:
         abort(403)
     db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     purge_expired_guests()
+    full = request.form.get("full") == "1"
     token = secrets.token_urlsafe(24)
     expires = (dt.datetime.now() + dt.timedelta(hours=1)).isoformat(timespec="minutes")
     email = f"guest-{secrets.token_hex(6)}@guest.invalid"
     cur = db().execute(
-        "INSERT INTO contacts(email, first_name, last_name, is_guest, guest_token_hash, expires_at) VALUES (?,?,?,?,?,?)",
-        (email, "אורח", "לשעה", 1, hashlib.sha256(token.encode()).hexdigest(), expires))
+        "INSERT INTO contacts(email, first_name, last_name, is_guest, guest_token_hash, expires_at, guest_full) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (email, "אורח", "לשעה", 1, hashlib.sha256(token.encode()).hexdigest(), expires, int(full)))
     db().execute("INSERT INTO memberships(site_id, contact_id, site_role, permission) VALUES (?,?,?,?)",
                  (site_id, cur.lastrowid, "בעלי דירות", "צפייה"))
     db().commit()
     link = url_for("guest_enter", token=token, _external=True)
-    return page("קישור גישה לשעה", """<p>הקישור פעיל עד {{ expires }} בלבד, ללא סיסמה. הוא פותח את כל הדפים של האתר הזה לצפייה בלבד: אי אפשר לשנות בו דבר, ואתרים אחרים וניהול כללי לא נפתחים.</p>
+    return page("קישור גישה לשעה", """<p>הקישור פעיל עד {{ expires }} בלבד, ללא סיסמה. {% if full %}הוא פותח את כל הדפים של האתר הזה, כולל תשלומים, לצפייה בלבד: אי אפשר לשנות בו דבר, ואתרים אחרים וניהול כללי לא נפתחים.{% else %}הוא פותח רק את המשימות של האתר הזה, לצפייה בלבד: חיפוש, דף משימה והקבצים שלה. תשלומים, מפת בניינים, החלטות ופרוטוקולים חסומים.{% endif %}</p>
 <p><input value="{{ link }}" readonly style="width:100%" onclick="this.select()"></p>
-<p><a href="{{ url_for('site_manage', site_id=site_id) }}">חזרה לניהול האתר</a></p>""", expires=expires.replace("T", " "), link=link, site_id=site_id)
+<p><a href="{{ url_for('site_manage', site_id=site_id) }}">חזרה לניהול האתר</a></p>""", expires=expires.replace("T", " "), link=link, site_id=site_id, full=full)
 
 
 def purge_expired_guests():
@@ -12836,7 +12872,7 @@ def guest_enter(token):
         return page("הקישור פג תוקף", "<p>הקישור אינו פעיל יותר. בקשו מהמנהל קישור חדש.</p>"), 410
     start_session(row["id"])
     m = db().execute("SELECT site_id FROM memberships WHERE contact_id=? LIMIT 1", (row["id"],)).fetchone()
-    return redirect(url_for("site_view", site_id=m["site_id"]) if m else url_for("sites"))
+    return redirect(url_for("site_view" if row["guest_full"] else "site_search", site_id=m["site_id"]) if m else url_for("sites"))
 
 
 @app.route("/sites/<int:site_id>/protocols/reset", methods=["POST"])

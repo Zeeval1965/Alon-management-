@@ -25,7 +25,7 @@ class RetestFindingsTests(AppTestCase):
 
     def _guest(self):
         c = self.login("admin@test")
-        html = c.post("/sites/1/guest-link").get_data(as_text=True)
+        html = c.post("/sites/1/guest-link", data={"full": "1"}).get_data(as_text=True)
         token = html.split("/guest/", 1)[1].split('"', 1)[0]
         g = A.app.test_client()
         g.get(f"/guest/{token}")

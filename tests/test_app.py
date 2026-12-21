@@ -1799,7 +1799,7 @@ class ProtocolPicturesTests(AppTestCase):
 class GuestLinkTests(AppTestCase):
     def test_guest_link_opens_site_read_only_and_expires(self):
         c = self.login("admin@test")
-        html = c.post("/sites/1/guest-link").get_data(as_text=True)
+        html = c.post("/sites/1/guest-link", data={"full": "1"}).get_data(as_text=True)
         token = html.split("/guest/", 1)[1].split('"', 1)[0]
         g = A.app.test_client()
         self.assertEqual(g.get("/sites/1").status_code, 302)
