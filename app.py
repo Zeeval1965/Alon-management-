@@ -13489,6 +13489,8 @@ def meeting_review(meeting_id):
                 return redirect(url_for("protocol_desk", site_id=m["site_id"]))
             return redirect(url_for("site_view", site_id=m["site_id"]))
         db().commit()
+        if request.form.get("autosave") == "1":
+            return ("", 204)  # a choice saved in the background: no page, no message
         flash("נשמר. אפשר לחזור ולהמשיך מאותה נקודה.")
         return redirect(url_for("meeting_review", meeting_id=meeting_id))
     group = kind_group(m["kind"])
@@ -13998,12 +14000,13 @@ PROTOCOL_SCREEN_TPL = """
 <div><b>{{ summary.plain }}</b>ברורים, יאושרו כמו שהם</div>
 <div class="hot"><b>{{ cards|length }}</b>צריכים את ההכרעה שלך</div>
 </div>
-{% if cards %}<div class="pprog"><span class="bar"><i id="pbar"></i></span><span id="pcount">0 מתוך {{ cards|length }} הוכרעו</span></div>{% endif %}{% endif %}
+{% if cards %}<div class="pprog"><span class="bar"><i id="pbar"></i></span><span id="pcount">0 מתוך {{ cards|length }} הוכרעו</span> <span id="psaved" class="note"></span></div>
+{% set gone_n = cards|selectattr('kind', 'equalto', 'gone')|list|length %}{% if gone_n > 1 and can_approve %}<p style="margin:8px 0 0"><button type="button" class="secondary" data-allsug>לקבל את ההצעה ("מוצע") בכל המשימות שירדו ועוד לא הוכרעו ({{ gone_n }})</button></p>{% endif %}{% endif %}{% endif %}
 </section>
 {% if draft %}
 {% for c in cards %}{% set n = loop.index %}
 <section class="dcard k-{{ c.kind }}" data-card {% if not loop.first %}hidden{% endif %}>
-<div class="dhead"><span class="dn">{{ n }} מתוך {{ cards|length }}</span>
+<div class="dhead"><span class="dn">{{ n }} מתוך {{ cards|length }} · <span data-live>הוכרעו 0</span></span>
 <b>{% if c.i is not none %}סעיף {{ c.row['number'] }}{% if c.row['topic'] %} · {{ c.row['topic'] }}{% endif %}{% else %}{{ c.task|pubno }}{% if c.task['topic'] %} · {{ c.task['topic'] }}{% endif %}{% endif %}</b>
 <span class="dt">{{ c.title }}</span></div>
 <div class="dbody">
@@ -14085,6 +14088,7 @@ PROTOCOL_SCREEN_TPL = """
     var bar = document.getElementById('pbar'), cnt = document.getElementById('pcount');
     if (bar) bar.style.width = (total ? Math.round(100 * n / total) : 100) + '%';
     if (cnt) cnt.textContent = n + ' מתוך ' + total + ' הוכרעו';
+    document.querySelectorAll('[data-live]').forEach(function(x){ x.textContent = 'הוכרעו ' + n; });
     var ok = n === total, btn = document.getElementById('papprove'), miss = document.getElementById('pmissing');
     if (btn) btn.disabled = !ok;
     if (miss) { miss.hidden = ok; miss.textContent = ok ? '' : 'נשארו ' + (total - n) + ' סעיפים בלי הכרעה. האישור ייפתח כשכולם יוכרעו.'; }
@@ -14101,8 +14105,33 @@ PROTOCOL_SCREEN_TPL = """
     if (e.target.closest('[data-prev]')) { show(Math.max(0, cur - 1)); }
     if (e.target.closest('[data-back]')) { var f = cards.findIndex(function(c){ return !decided(c); }); show(f < 0 ? 0 : f); }
   });
+  // Every choice is saved right away (2026-12-21: choices made on a phone were lost when the page was left before
+  // pressing save), so leaving the page and coming back keeps them.
+  var form = cards.length ? cards[0].closest('form') : null, saveT = null, saved = document.getElementById('psaved');
+  function autosave(){
+    if (!form) return;
+    clearTimeout(saveT);
+    saveT = setTimeout(function(){
+      var fd = new FormData(form); fd.set('action', 'save'); fd.set('autosave', '1');
+      if (saved) saved.textContent = 'שומר…';
+      fetch(form.getAttribute('action') || location.href, {method: 'POST', body: fd, credentials: 'same-origin'})
+        .then(function(r){ if (saved) saved.textContent = r.ok ? '✓ נשמר' : 'לא נשמר, יש לנסות שוב'; })
+        .catch(function(){ if (saved) saved.textContent = 'לא נשמר, אין חיבור'; });
+    }, 500);
+  }
+  document.addEventListener('click', function(e){
+    if (!e.target.closest('[data-allsug]')) return;
+    cards.forEach(function(c){
+      if (decided(c)) return;
+      var r = c.querySelector('label.sug input[type=radio][name^=gone_]');
+      if (r) r.checked = true;
+    });
+    refresh(); autosave();
+    var f = cards.findIndex(function(c){ return !decided(c); }); show(f < 0 ? cards.length : f);
+  });
   document.addEventListener('change', function(e){
     refresh();
+    if (e.target.closest('[data-card]')) autosave();
     var c = e.target.closest('[data-card]');
     if (c && e.target.type === 'radio') { setTimeout(function(){ var u = cards.findIndex(function(x, j){ return j > cur && !decided(x); }); show(u < 0 ? (cards.filter(decided).length === cards.length ? cards.length : cards.findIndex(function(x){ return !decided(x); })) : u); }, 250); }
   });
