@@ -700,6 +700,11 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN follow_up_date TEXT",
                  "ALTER TABLE tasks ADD COLUMN defer_until TEXT",
                  "ALTER TABLE tasks ADD COLUMN defer_stage TEXT",
+                 # where the task's work is, when a supervisor set it ('' = nowhere in particular); NULL = by the wording
+                 "ALTER TABLE tasks ADD COLUMN place_building TEXT",
+                 "ALTER TABLE tasks ADD COLUMN place_floor TEXT",
+                 # 'עלולה לעכב': 1 = the supervisor marked it, 0 = the supervisor dismissed the suggestion, NULL = not decided
+                 "ALTER TABLE tasks ADD COLUMN blocks INTEGER",
                  "ALTER TABLE invoice_items ADD COLUMN cum REAL",
                  "ALTER TABLE invoices ADD COLUMN contract_cum REAL",
                  "ALTER TABLE invoices ADD COLUMN contract_month REAL",
@@ -2672,6 +2677,10 @@ def move_task_records(head, member):
 def merge_tasks(head, members, note):
     t = db().execute("SELECT site_id FROM tasks WHERE id=?", (head,)).fetchone()
     audit(t["site_id"] if t else None, "מיזוג משימות", f"משימות {', '.join(map(str, members))} אוחדו אל {head}: {note}")
+    # the supervisor's 'עלולה לעכב' mark on any of the merged tasks stays on the task they live on in
+    marks = ",".join("?" * len(members)) or "NULL"
+    if db().execute(f"SELECT 1 FROM tasks WHERE id IN ({marks}) AND blocks=1", tuple(members)).fetchone():
+        db().execute("UPDATE tasks SET blocks=1 WHERE id=?", (head,))
     return _merge_tasks(head, members, note)
 
 
@@ -3344,7 +3353,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
-    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -3516,6 +3525,12 @@ def is_task_manager(contact, site_id):
         return True
     return any("tasks" in role_sections(role, write=True, site_id=site_id)
                for role in roles_on_site(contact, site_id))
+
+
+def sees_home(contact, site_id):
+    """Opens the site's home ("היום") and the full bar: whoever runs the site, and the developer's project manager, who
+    sees the same information (decided 21.12.2026) and changes nothing."""
+    return is_task_manager(contact, site_id) or PM_DEV in _roles_cached(contact, site_id)
 
 
 def is_supervisor(contact, site_id):
@@ -4087,8 +4102,8 @@ def first_logins(days=30):
 
 def site_home_url(me, site_id):
     """Where a site opens for this person: the Today screen for those who run it, the site's dashboard for the rest."""
-    manager = me is not None and not me["is_guest"] and is_task_manager(me, site_id)
-    return url_for("site_today" if manager else "site_view", site_id=site_id)
+    home = me is not None and not me["is_guest"] and sees_home(me, site_id)
+    return url_for("site_today" if home else "site_view", site_id=site_id)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -5542,13 +5557,16 @@ def task_desk(site_id):
     open_names = set(task_status_names("open"))
     rows = [t for t in every if t["status"] in open_names]
     other = [t for t in every if t["status"] not in open_names]
+    floors = site_floors(site_id)
+    places = {t["id"]: task_place_of(t, floors) for t in every}
+    blocks = {t["id"]: block_state(t, places[t["id"]], floors, open_names) for t in every}
     return page("לוח טיפול במשימות - " + s["name"], """
 <p class="subnav"><a href="{{ url_for('assignments', site_id=s['id']) }}">שיוך משימות</a></p>
 <p class="note">{{ rows|length }} משימות פתוחות{% if other %}, ועוד {{ other|length }} לידיעה והחלטות למטה{% endif %}. {% if not manage %}צפייה בלבד: אין לך הרשאת עריכה באתר.{% endif %}</p>
 {% macro trow(t) %}
 <tr style="{{ 'color:var(--gray)' if t['status'] in ('לידיעה',) else '' }}">
 <td data-label="פתיחה"><b><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></b></td>
-<td data-label="משימה">{{ t['topic'] or '' }}<br>{{ t['text'] or '' }}{% if t['parent_task_id'] %} <span class="pill">תת-משימה</span>{% endif %}</td>
+<td data-label="משימה">{{ t['topic'] or '' }}<br>{{ t['text'] or '' }}{% if t['parent_task_id'] %} <span class="pill">תת-משימה</span>{% endif %}{% if place_label(places[t['id']], floors) %}<br><small class="note">{{ place_label(places[t['id']], floors) }}</small>{% endif %}{% if blocks[t['id']] == 'yes' %} <span class="pill blk">עלולה לעכב</span>{% elif blocks[t['id']] and manage %} <span class="pill blk-q">אולי מעכבת</span>{% endif %}</td>
 <td data-label="לטיפול">{{ t['assignee_text'] or '' }}</td>
 <td data-label="יעד">{{ t['target_text'] or '' }}</td>
 <td data-label="סטטוס">
@@ -5575,7 +5593,8 @@ def task_desk(site_id):
 <table class="cards"><tr><th>פתיחה</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>סטטוס</th>{% if manage %}<th>פעולות</th>{% endif %}</tr>
 {% for t in other %}{{ trow(t) }}{% endfor %}
 </table></details>{% endif %}
-""", s=s, rows=rows, other=other, manage=manage, sup=sup, statuses=task_status_names())
+""", s=s, rows=rows, other=other, manage=manage, sup=sup, statuses=task_status_names(),
+                floors=floors, places=places, blocks=blocks, place_label=place_label)
 
 
 @app.route("/tasks/<int:task_id>/release", methods=["POST"])
@@ -5717,7 +5736,11 @@ def task_card_data(t, me):
                 same_topic.append(r)
     pending = d.execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (tid,)).fetchone() is not None
     tg = target_shown(t)
-    return {"sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
+    floors = site_floors(site_id)
+    place = task_place_of(t, floors)
+    return {"floors": floors, "place": place, "place_label": place_label(place, floors), "near": bool(place_near(place, floors)),
+            "block": block_state(t, place, floors), "floor_choices": floor_choices(floors),
+            "sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
             "seen": len(occ), "merged": merged, "subs": subs, "parent": parent, "same_topic": same_topic[:8],
             "same_topic_n": len(same_topic), "pending": pending, "target_words": tg[1], "kind": task_work_kinds(site_id).get(tid, "ביצוע")}
 
@@ -5728,7 +5751,7 @@ TASK_CARD_TPL = """
 <header class="tk-hd">
 <div class="tk-meta">{{ t['topic'] or 'בלי נושא' }} · {{ c.kind }}</div>
 <h1 class="tk-title">{{ t['text'] }}</h1>
-<div class="tk-pills"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
+<div class="tk-pills">{% if c.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif c.block and home %}<span class="pill blk-q">{{ 'אולי מעכבת: לבדיקתך' if manage else 'אולי מעכבת' }}</span>{% endif %}<span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
 {% if c.pending %}<span class="pill s-appr">ממתינה לאישור סגירה</span>{% endif %}
 {% if c.sched.state and c.sched.state != t['status'] %}<span class="pill {{ c.sched.css }}">{{ c.sched.state }}</span>{% endif %}
 {% if c.target_words and not c.target_words[:1].isdigit() and c.target_words not in (t['status'], c.sched.state) %}<span class="pill s-recheck">{{ c.target_words }}</span>{% endif %}</div>
@@ -5740,6 +5763,7 @@ TASK_CARD_TPL = """
 <div><dt>יעד</dt><dd>{{ c.sched.current or (t['target_text'] or 'בלי יעד') }}{% if c.sched.moves %}<br><small>מקורי {{ c.sched.first }} · זז {{ 'פעם אחת' if c.sched.moves == 1 else c.sched.moves ~ ' פעמים' }}</small>{% endif %}</dd></div>
 {% if c.ball %}<div><dt>הכדור אצל</dt><dd>{{ c.ball.key }}{% if c.ball_days is not none %}<br><small>{{ 'היום' if c.ball_days == 0 else 'יום אחד' if c.ball_days == 1 else c.ball_days ~ ' ימים' }}</small>{% endif %}</dd></div>{% endif %}
 <div><dt>נפתחה</dt><dd>{{ c.sched.opened or '' }}<br><small>{{ 'בפרוטוקול אחד' if c.seen == 1 else ('ב-' ~ c.seen ~ ' פרוטוקולים') if c.seen else 'לא מפרוטוקול' }}{% if c.merged %} · אוחדו אליה {{ c.merged }}{% endif %}</small></dd></div>
+{% if c.place_label %}<div><dt>מיקום</dt><dd>{{ c.place_label }}<br><small>{{ 'נקבע ידנית' if c.place.by == 'manual' else 'זוהה מהנוסח' }}{% if c.near %} · העבודה שם עכשיו או בקומה הבאה{% endif %}</small></dd></div>{% endif %}
 {% if t['status'] == defer_status %}<div><dt>חוזרת לטיפול</dt><dd>{{ defer_label(t['defer_until'], t['defer_stage']) }}</dd></div>{% endif %}
 {% if t['info_for'] %}<div><dt>לידיעת</dt><dd>{{ t['info_for'] }}</dd></div>{% endif %}
 {% for p in c.people if p.cc %}{% if loop.first %}<div><dt>מכותבים</dt><dd>{% endif %}{{ p.name }}{% if not loop.last %}, {% endif %}{% if loop.last %}</dd></div>{% endif %}{% endfor %}
@@ -5761,6 +5785,17 @@ TASK_CARD_TPL = """
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
 <label class="sr" for="tk-st">סטטוס</label><select id="tk-st" name="status">{% for o in statuses %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select><button>שנה סטטוס</button></form>
 <p class="tk-row"><a class="btn" href="{{ url_for('task_edit', task_id=t['id'], next=here) }}">עריכת נוסח, יעד ואחראי</a></p>
+{% if live %}<h2 class="tk-h">עלולה לעכב את העבודה?</h2>
+{% if c.block == 'suggest' %}<p class="note">המשימה פתוחה וקשורה לקומה שבעבודה או לבאה אחריה. כדאי לבדוק.</p>{% endif %}
+<form method="post" action="{{ url_for('task_blocks', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
+{% if c.block != 'yes' %}<button class="{{ 'primary' if c.block else 'secondary' }}" name="value" value="1">{{ 'כן, עלולה לעכב' if c.block else 'סמן: עלולה לעכב' }}</button>{% endif %}
+{% if c.block %}<button class="secondary" name="value" value="0">{{ 'הסר את הסימון' if c.block == 'yes' else 'לא מעכבת' }}</button>{% endif %}</form>{% endif %}
+{% if c.floors %}<h2 class="tk-h">בניין וקומה</h2>
+<form method="post" action="{{ url_for('task_place', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
+{% if c.floors|length > 1 %}<select name="building" aria-label="בניין"><option value="">בלי בניין</option>{% for b, x in c.floors.items() %}<option value="{{ b }}"{% if b == c.place.building %} selected{% endif %}>{{ x.label }}</option>{% endfor %}</select>{% endif %}
+<select name="floor" aria-label="קומה"><option value="">בלי קומה</option>{% for k in c.floor_choices %}<option value="{{ k }}"{% if k == (c.place.floors or [''])[0] %} selected{% endif %}>{{ floor_label(k) }}</option>{% endfor %}</select>
+<button>שמור</button>{% if c.place.by == 'manual' %}<button class="secondary" name="auto" value="1">לפי הנוסח</button>{% endif %}</form>
+{% if c.place.floors|length > 1 %}<p class="note">הנוסח מזכיר כמה קומות. שמירה כאן תשאיר רק את הקומה שנבחרה.</p>{% endif %}{% endif %}
 </section>{% endif %}
 {% if manage or assigned %}
 <section class="tk-box"><h2 class="tk-h">הוספת הערה</h2>
@@ -5814,7 +5849,8 @@ def task_view(task_id):
     return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, s=s, c=task_card_data(t, me),
                 manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
                 live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(),
-                sclass=STATUS_CLASS, here=here, back=back, defer_status=DEFERRED_STATUS, defer_label=defer_label)
+                sclass=STATUS_CLASS, here=here, back=back, defer_status=DEFERRED_STATUS, defer_label=defer_label,
+                floor_label=FLOOR_LABEL, home=sees_home(me, t["site_id"]))
 
 
 @app.route("/task-statuses", methods=["GET", "POST"])
@@ -8377,6 +8413,10 @@ header.top form.switch label{display:flex;flex-direction:column;font-size:0.8125
 header.top form.switch select{font-size:1rem;font-weight:700;color:var(--ink);border:0;background:transparent;padding:2px 0;max-width:300px;font-family:inherit}
 header.top .out{color:var(--gray);text-decoration:none;padding:10px 4px}
 header.top .meout{display:flex;align-items:center;gap:14px;min-width:0}@media (max-width:640px){header.top .meout{margin-inline-start:auto;gap:10px}header.top .who{max-width:9rem}}
+.sbar{display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px 24px;padding:10px 20px 12px;border-top:1px solid #3A617A}.sbar.one{grid-template-columns:1fr}
+.sbar .sb{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;min-width:0;color:#fff;text-decoration:none}.sbar a.sb:hover b{text-decoration:underline}
+.sbar b{font-size:1.25rem;line-height:1.2;font-weight:700}.sbar span{font-size:.875rem;color:#C9DCEA}.sbar .ok b{color:var(--teal)}.sbar .bad b{color:#FFB4AB}
+@media (max-width:640px){.sbar{grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:8px 12px 12px;gap:8px 14px}.sbar .sb:first-child{grid-column:1/-1}}
 header.top .who{display:flex;flex-direction:column;line-height:1.2;color:#fff;max-width:14rem;min-width:0}
 header.top .who b,header.top .who small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}header.top .who b{font-size:0.875rem}header.top .who small{font-size:0.8125rem;color:var(--teal)}
 .side{display:flex;flex-wrap:wrap;gap:2px;align-self:stretch}
@@ -8478,6 +8518,7 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 @media (max-width:640px){main{padding:12px 10px 32px}h1{font-size:1.375rem}table:not(.cards){display:block;overflow-x:auto}td,th{font-size:0.9375rem;padding:6px;white-space:normal}input,select,textarea{max-width:100%}button,input[type=submit],select,input:not([type=checkbox]):not([type=radio]){min-height:44px}td a,li a,.subnav a,.note a,.acts a{display:inline-block;min-height:44px;line-height:44px}.acts button{min-height:44px}main .chips a,main .slinks a{min-height:44px}.crumbs a{display:inline-block;padding:13px 0}input[type=checkbox],input[type=radio]{width:24px;height:24px;margin:10px}.kpi{flex:1 1 100%}.dash table,.dash-latest,.dash-rest{width:100%}
 header.top .bar{padding:0 10px;gap:4px 10px}html,body{max-width:100vw;overflow-x:hidden}
 .side{order:5;width:100%;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;border-top:1px solid var(--line)}.side a{min-height:48px;flex:0 0 auto;white-space:nowrap}}
+.pill.blk{background:var(--red);color:#fff;font-weight:700}.pill.blk-q{background:#fff;color:var(--red);border:1px dashed var(--red)}
 /* app look: night-blue top bar with teal touches, pill buttons, soft cards */
 body{background:var(--bg)}
 header.top{background:linear-gradient(135deg,var(--navy-2),var(--graphite));border-bottom:0;border-radius:0 0 22px 22px;box-shadow:0 4px 16px rgba(15,46,70,.25);margin-bottom:6px}
@@ -8519,7 +8560,7 @@ button.danger:hover{background:var(--red-light)}
 <script>function fsStep(d){var h=document.documentElement,c=parseInt(h.getAttribute("data-fs")||(matchMedia("(max-width:640px)").matches?"2":"3"),10),n=Math.max(1,Math.min(5,c+d));h.setAttribute("data-fs",n);try{localStorage.setItem("fs",n)}catch(e){}}</script>
 <div class="meout">{% if me_name %}<div class="who" title="מחובר כעת: {{ me_name }}{% if me_role %} · {{ me_role }}{% endif %}"><b>{{ me_name }}</b>{% if me_role %}<small>{{ me_role }}</small>{% endif %}</div>{% endif %}
 {% if signed_in %}<a class="out" href="{{ url_for('logout') }}">יציאה</a>{% endif %}</div>
-</div></header>
+</div>{% if strip_bar %}<div class="sbar{{ ' one' if strip_bar|length == 1 }}" role="group" aria-label="מצב האתר">{% for x in strip_bar %}<{{ 'a' if x.url else 'div' }} class="sb {{ x.tone }}"{% if x.url %} href="{{ x.url }}"{% endif %}><b>{{ x.big }}</b><span>{{ x.small }}</span></{{ 'a' if x.url else 'div' }}>{% endfor %}</div>{% endif %}</header>
 <div class="shell">
 <main id="main">
 {% if crumbs and crumbs|length > 1 %}<nav class="crumbs" aria-label="מיקום">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% elif loop.last %}<span aria-current="page">{{ c[0] }}</span>{% endif %}{% endfor %}</nav>{% endif %}
@@ -8680,7 +8721,7 @@ SITE_HUB = [
         ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
         ("פיקוח", "supervision_view", "", None),
         ("תוכניות", "plans_view", "", None),
-        ("התקדמות לפי קומה ושלב", "progress_view", "", None),
+        ("התקדמות לפי קומה ושלב", "progress_view", "רישום ידני. מצב הקומות במסך היום ובמפת הבניינים נלקח מהחשבונות", None),
         ("תמונות לפי נושא", "site_images", "", None),
         ("הדפסה", "site_print", "", None),
     ]),
@@ -8819,7 +8860,8 @@ def _side_menu():
                     sections |= role_sections(role, site_id=site_id)
             seen_labels = set()
             manager = is_task_manager(me, site_id) and not me["is_guest"]
-            for group, label, endpoint, section in (SIDE_MANAGER_ITEMS if manager else SIDE_SITE_ITEMS):
+            home_item = [] if manager or not sees_home(me, site_id) or me["is_guest"] else SIDE_MANAGER_ITEMS[:1]
+            for group, label, endpoint, section in (SIDE_MANAGER_ITEMS if manager else home_item + SIDE_SITE_ITEMS):
                 if endpoint == "site_inbox" and (not is_task_manager(me, site_id) or can_approve_protocols(me, site_id)):
                     continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
@@ -8842,7 +8884,7 @@ def _side_menu():
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
-        home_url = url_for("site_today" if is_task_manager(me, site_id) and not me["is_guest"] else "site_view", site_id=site_id)
+        home_url = site_home_url(me, site_id)
     else:
         # a page of no site (the admin pages): back to the site last opened, not to the first site
         last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
@@ -9016,7 +9058,8 @@ def page(title, body, **ctx):
         me_role = role_words(me, _page_site_id())
     else:
         me_name = me_role = ""
-    return render_template_string(PAGE, title=title, heading=heading, me_name=me_name, me_role=me_role, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
+    strip_bar = site_bar(me, _page_site_id()) if me_name else []
+    return render_template_string(PAGE, title=title, heading=heading, strip_bar=strip_bar, me_name=me_name, me_role=me_role, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
                                   crumbs=crumbs, signed_in=has_request_context() and current_contact() is not None,
                                   **_side_menu())
@@ -15466,6 +15509,236 @@ def decision_info_tasks(site_id, tasks=None):
     return out
 
 
+_FLOOR_WORDS = {"ראשונ": 1, "שני": 2, "שניי": 2, "שלישי": 3, "רביעי": 4, "חמישי": 5, "שישי": 6, "ששי": 6, "שביעי": 7,
+                "שמיני": 8, "תשיעי": 9, "עשירי": 10}
+_FLOOR_ORDINAL = re.compile(r"קומה\s+ה?(ראשונ|שניי|שני|שלישי|רביעי|חמישי|שישי|ששי|שביעי|שמיני|תשיעי|עשירי)(?:ה|ת)(?![א-ת])")
+_FLOOR_LETTER = re.compile(r"(?:ק[\"״]|קומ[הת]\s+)([א-ט])(?:['׳]|(?![א-ת\"״]))")
+_ROOF = re.compile(r"(?<![א-ת])[הבלמוש]{0,3}גג(?:ות)?(?![א-ת])|קומה\s+טכנית")
+_GROUND = re.compile(r"ק[\"״]ק|(?:קומת|מפלס)\s+ה?(?:קרקע|כניסה)|(?<![א-ת])[הבלמוש]{0,3}לובי(?![א-ת])")
+MAX_FLOOR = 40
+
+
+def floors_in(text):
+    """Every floor a protocol's wording names, as keys in building order: 'קומה 2', 'קומות 2-4', 'קומות 1, 2 ו-3',
+    'קומה שלישית', 'קומה ב׳', 'מרתף -2', 'קומה מינוס 1', 'קומת קרקע', 'לובי', 'גג', 'רפסודה'. [] when it names none.
+    Unlike _floor_key (invoice items), 'קרקע' alone is not a floor here: 'דוח קרקע' is not the ground floor."""
+    t = re.sub(r"מינוס\s*", "-", text or "").replace("\u200e", "").replace("–", "-")
+    out = set()
+
+    def span(prefix, nums, limit):
+        """'2-4' / '2 עד 4' is a range, '1, 2 ו-3' a list."""
+        for a, b, one in re.findall(r"(?<!ו)(\d{1,2})\s*(?:-|עד)\s*(\d{1,2})|(\d{1,2})", nums):
+            if one:
+                out.update([f"{prefix}{int(one)}"] if 0 < int(one) <= limit else [])
+            elif 0 < int(a) < int(b) <= limit:
+                out.update(f"{prefix}{n}" for n in range(int(a), int(b) + 1))
+            else:
+                out.update(f"{prefix}{int(n)}" for n in (a, b) if 0 < int(n) <= limit)
+
+    unit = r"(?!\s*(?:ס[\"״]מ|מ[\"״]מ|מ[\"״]ר|מ['׳]|מטר|%|יח|דירות|ימים|שבועות))"  # 'קומה 2 ו-20 ס"מ': 20 is no floor
+    more = r"(?:\s*(?:,|/|\+|-|ו-|ו|עד|וגם)\s*-?\d{1,2}(?!\d|[./]\d)" + unit + ")*"
+    for m in re.finditer(r"(?:מרתפים|מרתפי|מרתף)\s*(?:מס'?\s*)?-?\s*(\d{1,2}(?!\d|[./]\d)" + more + ")", t):
+        span("b", re.sub(r"(^|[,/ו\s])-(?=\d)", r"\1 ", m.group(1)), 9)
+    for m in re.finditer(r"(?:קומות|קומת|קומה|מפלס)\s*(?:מס'?\s*)?-\s*(\d{1,2}(?!\d|[./]\d)" + more + ")", t):
+        span("b", re.sub(r"(^|[,/ו\s])-(?=\d)", r"\1 ", m.group(1)), 9)
+    for m in re.finditer(r"(?:קומות|קומת|קומה)\s*(?:מס'?\s*)?(\d{1,2}(?!\d|[./]\d)" + more + ")", t):
+        span("f", m.group(1), MAX_FLOOR)
+    out.update(f"f{_FLOOR_WORDS[m.group(1)]}" for m in _FLOOR_ORDINAL.finditer(t))
+    out.update(f"f{'אבגדהוזחט'.index(m.group(1)) + 1}" for m in _FLOOR_LETTER.finditer(t))
+    if "רפסודה" in t:
+        out.add("raft")
+    if _GROUND.search(t):
+        out.add("g")
+    if _ROOF.search(t):
+        out.add("roof")
+    return sorted(out, key=FLOOR_ORDER)
+
+
+def skeleton_floors(hist, upto=None, marked=None):
+    """({building: {floor: percent of its skeleton paid}}, {building: [its skeleton chapters]}, {code: percent}) by the
+    invoice number given (the last one by default), advances left out. One building without a number in the invoice is
+    named ''. ({}, {}, pct) when the invoice does not break the skeleton down by floor."""
+    last = hist["invoices"][-1][0] if upto is None else upto
+    pct = {}
+    for code, it in hist["items"].items():
+        a = min(100.0, max(0.0, advance_pct(marked or {}, code, it["desc"])))
+        if a >= 100:
+            continue
+        pct[code] = max(0.0, it["pct"].get(last, 0) - a) * 100 / (100 - a)
+    by_ch = {}
+    for code in pct:
+        by_ch.setdefault(hist["items"][code]["chapter"], []).append(code)
+    label = {it["chapter"]: it.get("label", it["chapter"]) for it in hist["items"].values()}
+
+    def by_floor(codes):
+        acc = {}
+        for c in codes:
+            k = _floor_key(hist["items"][c]["desc"])
+            if k:
+                a, w = acc.setdefault(k, [0.0, 0.0]), hist["items"][c]["amount"] or 0
+                a[0] += w * pct[c]
+                a[1] += w
+        return {k: (w / t if t else 0.0) for k, (w, t) in acc.items()}
+
+    buildings, skel_ch = {}, {}
+    for ch, codes in by_ch.items():
+        b = _building(label[ch]) or _building(ch)
+        floors = by_floor(codes)
+        if b and len(floors) >= 3:
+            buildings.setdefault(b, {}).update(floors)
+            skel_ch.setdefault(b, []).append(ch)
+    if not buildings:  # one building: the skeleton chapters name no building number (and may be split in two)
+        sk = [ch for ch in by_ch if any(w in label[ch] + " " + ch for w in SKELETON_WORDS)]
+        floors = by_floor([c for ch in sk for c in by_ch[ch]])
+        if len(floors) < 3:
+            return {}, {}, pct
+        buildings[""] = floors
+        skel_ch[""] = [ch for ch in sk if any(_floor_key(hist["items"][c]["desc"]) for c in by_ch[ch])]
+    return buildings, skel_ch, pct
+
+
+def next_floor(floors, started):
+    """The floor the skeleton reaches next. floors: {floor: percent}; started: {floor: index of the invoice it was
+    first paid in}. Work goes on from where it last started, in its own direction: a building cast upwards goes to the
+    floor above, one built from the ground down to the floor below. 'roof' after the last floor; None when unknown."""
+    keys = sorted(floors, key=FLOOR_ORDER)
+    waiting = [k for k in keys if k not in started]
+    if not started:
+        return keys[0] if keys else None
+    pos = {k: i for i, k in enumerate(keys)}
+    lo, hi = min(pos[k] for k in started), max(pos[k] for k in started)
+    inside = [k for k in waiting if lo < pos[k] < hi]
+    above, below = [k for k in waiting if pos[k] > hi], [k for k in waiting if pos[k] < lo]
+    if inside:
+        return inside[0]
+    if above and below:
+        first = min(started, key=lambda k: (started[k], pos[k]))
+        latest = max(started, key=lambda k: (started[k], abs(pos[k] - pos[first])))
+        return above[0] if pos[latest] >= pos[first] else below[-1]
+    if above:
+        return above[0]
+    if below:
+        return below[-1]
+    return "roof" if "roof" not in floors else None
+
+
+def site_floors(site_id):
+    """The site's buildings by the invoices: {building: {"label", "floors": [(key, percent)] top down, "now": [keys being
+    cast], "next": key or None, "series": {key: [percent per invoice]}, "months"}}; {} without invoices by floor.
+    'near' = now + next: the floors whose decisions, information and blocking tasks rise to the home page (one floor
+    ahead). Computed once per request."""
+    if has_request_context() and site_id in g.get("_site_floors", {}):
+        return g._site_floors[site_id]
+    hist, out = approved_history(site_id), {}
+    if hist:
+        marked = advance_pcts(site_id)
+        runs = [skeleton_floors(hist, no, marked) for no, _m in hist["invoices"]]
+        final, skel_ch, _pct = runs[-1]
+        label = {it["chapter"]: it.get("label", it["chapter"]) for it in hist["items"].values()}
+        for b in sorted(final):
+            keys = sorted(final[b], key=FLOOR_ORDER, reverse=True)
+            series = {k: [round(x[0].get(b, {}).get(k, 0)) for x in runs] for k in keys}
+            started = {k: next(i for i, p in enumerate(v) if p >= PAY_MIN_STEP) for k, v in series.items()
+                       if v[-1] >= PAY_MIN_STEP}
+            now = [k for k in keys if PAY_MIN_STEP <= final[b][k] < MAP_DONE]
+            nxt = next_floor(final[b], started)
+            nexts = [next_floor(final[b], {k: next(j for j, p in enumerate(v) if p >= PAY_MIN_STEP)
+                                           for k, v in series.items() if max(v[:i + 1]) >= PAY_MIN_STEP})
+                     for i in range(len(runs))]
+            up = None if nxt is None or not started else FLOOR_ORDER(nxt) > max(FLOOR_ORDER(k) for k in started)
+            out[b] = {"label": re.sub(r"^עבודות בטון\s*", "", label[skel_ch[b][0]]) if b else "הבניין",
+                      "floors": [(k, round(final[b][k])) for k in keys], "now": now, "next": nxt,
+                      "near": now + ([nxt] if nxt else []), "series": series, "nexts": nexts, "up": up,
+                      "months": [m for _no, m in hist["invoices"]]}
+    if has_request_context():
+        g.setdefault("_site_floors", {})[site_id] = out
+    return out
+
+
+def task_place_of(t, floors):
+    """Where a task's work is: {"building", "floors": [keys], "by": "manual"|"text"}. What the supervisor set wins; else
+    the task's own wording, then its topic. A building is named only by a number that is one of the site's buildings
+    (floors: site_floors), so '20 ס\"מ' is not a building; '' = not named, or a site with one building."""
+    if t["place_building"] is not None or t["place_floor"] is not None:
+        return {"building": t["place_building"] or "", "floors": [t["place_floor"]] if t["place_floor"] else [],
+                "by": "manual"}
+    text, topic = t["text"] or "", t["topic"] or ""
+    known = [b for b in floors if b]
+    named = [b for b in known if re.search(rf"(?<![\d./]){b}(?![\d./]\d|\d)", text)] or \
+            [b for b in known if re.search(rf"(?<![\d./]){b}(?![\d./]\d|\d)", topic)]
+    return {"building": named[0] if len(named) == 1 else "", "floors": floors_in(text) or floors_in(topic), "by": "text"}
+
+
+def place_label(place, floors):
+    """'התבור 44 · קומה 2'; empty when the task is tied to nothing."""
+    b, ks = place["building"], place["floors"]
+    name = floors[b]["label"] if b and b in floors else f"בניין {b}" if b else ""
+    if len(ks) > 2 and all(k[:1] == "f" for k in ks) and int(ks[-1][1:]) - int(ks[0][1:]) == len(ks) - 1:
+        where = f"קומות {ks[0][1:]} עד {ks[-1][1:]}"
+    else:
+        where = ", ".join(FLOOR_LABEL(k) for k in ks)
+    return " · ".join(x for x in (name, where) if x)
+
+
+def place_near(place, floors):
+    """The (building, floor) pairs of a task that are in work or next. A task that names no building on a site with
+    more than one counts for each building whose near floor it names."""
+    bs = [place["building"]] if place["building"] in floors else list(floors) if not place["building"] else []
+    return [(b, k) for b in bs for k in place["floors"] if k in floors[b]["near"]]
+
+
+def block_state(t, place, floors, open_names=None):
+    """'yes' = the supervisor marked the task as one that may hold up the work; 'suggest' = the system suggests it: the
+    task is open and tied to the floor in work or the next one, and nobody decided yet; '' = neither."""
+    open_names = open_names if open_names is not None else set(task_status_names("open"))
+    if t["status"] not in open_names or t["merged_into"]:
+        return ""
+    if t["blocks"] is not None:
+        return "yes" if t["blocks"] else ""
+    return "suggest" if t["status"] != DEFERRED_STATUS and place_near(place, floors) else ""
+
+
+@app.route("/tasks/<int:task_id>/place", methods=["POST"])
+def task_place(task_id):
+    """The supervisor sets the task's building and floor, or returns it to what the wording says."""
+    t = _guard_task(task_id)
+    floors = site_floors(t["site_id"])
+    b, k = request.form.get("building", ""), request.form.get("floor", "")
+    if request.form.get("auto"):
+        b = k = None
+    elif (b and b not in floors) or (k and k not in floor_choices(floors)):
+        abort(400)
+    db().execute("UPDATE tasks SET place_building=?, place_floor=? WHERE id=?", (b, k, task_id))
+    audit(t["site_id"], "מיקום משימה", f"#{task_id}: " + ("לפי הנוסח" if b is None else
+          place_label({"building": b, "floors": [k] if k else []}, floors) or "לא קשורה לקומה"))
+    db().commit()
+    flash("✓ המיקום נשמר")
+    return redirect(_safe_next(request.form.get("next"), url_for("task_view", task_id=task_id)))
+
+
+@app.route("/tasks/<int:task_id>/blocks", methods=["POST"])
+def task_blocks(task_id):
+    """'עלולה לעכב': the supervisor confirms the suggestion, marks by hand (value=1), or takes the mark off (value=0)."""
+    t = _guard_task(task_id)
+    value = request.form.get("value")
+    if value not in ("0", "1"):
+        abort(400)
+    db().execute("UPDATE tasks SET blocks=? WHERE id=?", (int(value), task_id))
+    audit(t["site_id"], "סימון עלולה לעכב", f"#{task_id}: {'סומנה' if value == '1' else 'הוסר'}")
+    db().commit()
+    msg = "✓ סומנה: עלולה לעכב" if value == "1" else "✓ הסימון הוסר"
+    if request.headers.get("X-Requested-With") == "fetch":
+        return jsonify(ok=True, message=msg)
+    flash(msg)
+    return redirect(_safe_next(request.form.get("next"), url_for("task_view", task_id=task_id)))
+
+
+def floor_choices(floors):
+    """Every floor of the site's buildings (and the roof), top down, for the supervisor's choice."""
+    keys = {k for b in floors.values() for k, _p in b["floors"]} | ({"roof"} if floors else set())
+    return sorted(keys, key=FLOOR_ORDER, reverse=True)
+
+
 def building_map(site_id):
     """{"buildings": [{"name", "floors": [{"key", "label", "cells": {chapter: cell}}]}], "columns": [{chapter, label,
     reminders}], "month"} from the latest approved invoice, or None. The skeleton's cell comes from the building's
@@ -15476,14 +15749,9 @@ def building_map(site_id):
     hist = approved_history(site_id)
     if not hist:
         return None
-    last = hist["invoices"][-1][0]
-    marked = advance_pcts(site_id)
-    pct = {}
-    for code, it in hist["items"].items():
-        a = min(100.0, max(0.0, advance_pct(marked, code, it["desc"])))
-        if a >= 100:
-            continue
-        pct[code] = max(0.0, it["pct"].get(last, 0) - a) * 100 / (100 - a)
+    buildings, skel_ch, pct = skeleton_floors(hist, marked=advance_pcts(site_id))
+    if not buildings:
+        return None
     by_ch = {}
     for code in pct:
         by_ch.setdefault(hist["items"][code]["chapter"], []).append(code)
@@ -15501,20 +15769,6 @@ def building_map(site_id):
                 a[1] += amount(c)
         return {k: (w / t if t else 0.0) for k, (w, t) in acc.items()}
 
-    buildings, skel_ch = {}, {}
-    for ch, codes in by_ch.items():
-        b = _building(label[ch]) or _building(ch)
-        floors = by_floor(codes)
-        if b and len(floors) >= 3:
-            buildings.setdefault(b, {}).update(floors)
-            skel_ch.setdefault(b, []).append(ch)
-    if not buildings:  # one building: the skeleton chapters name no building number (and may be split in two)
-        sk = [ch for ch in by_ch if any(w in label[ch] + " " + ch for w in SKELETON_WORDS)]
-        floors = by_floor([c for ch in sk for c in by_ch[ch]])
-        if len(floors) < 3:
-            return None
-        buildings[""] = floors
-        skel_ch[""] = [ch for ch in sk if any(fk[c] for c in by_ch[ch])]
     skel_all = {ch for v in skel_ch.values() for ch in v}
     trades = {}
     for ch, codes in by_ch.items():
@@ -16053,6 +16307,151 @@ def supervisor_board(site_id):
 TODAY_SHOWN = 6  # rows per group on the Today screen; the rest behind "הכל"
 
 
+def late_open(site_id, today=None):
+    """The open tasks whose target has passed or that say 'מיידי', oldest target first, without those set aside for
+    later: the same count on the bar and on the home page."""
+    today = today or dt.date.today().isoformat()
+    stages = reached_stages(site_id)
+    out = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+           if t["status"] not in CLOSED_STATUSES + INFO_STATUSES and priority_of(t, today) <= 1
+           and (t["status"] != DEFERRED_STATUS or deferred_due(t, today, stages))]
+    return sorted(out, key=lambda t: (t["target_date"] or "0000", t["id"]))
+
+
+def months_words(n):
+    return "חודש" if n == 1 else "חודשיים" if n == 2 else f"{n} חודשים"
+
+
+def schedule_position(site_id):
+    """Where the project stands against the contract schedule, in months and with no amounts: {"ahead", "words",
+    "behind": [(chapter, months)], "month"}; None without approved invoices and a schedule."""
+    if has_request_context() and site_id in g.get("_position", {}):
+        return g._position[site_id]
+    try:
+        pvp = plan_vs_paid(site_id)
+    except ValueError:  # invoices with no schedule to compare with
+        pvp = None
+    out = None
+    if pvp and pvp["ahead"] is not None:
+        a = pvp["ahead"]
+        behind = sorted(((_short_trade(r["label"]), -r["ahead"]) for r in pvp["rows"] if (r["ahead"] or 0) < 0),
+                        key=lambda x: -x[1])
+        # a chapter that should have started and nothing was paid for it has no month to compare: it is behind too
+        behind += [(_short_trade(r["label"]), None) for r in pvp["rows"] if r["ahead"] is None and not r["paid"]
+                   and r["plan"] >= PAY_MIN_STEP]
+        out = {"ahead": a, "behind": behind, "month": f"{pvp['month'][5:]}/{pvp['month'][:4]}",
+               "words": f"מקדימים {months_words(a)}" if a > 0 else f"מאחרים {months_words(-a)}" if a < 0 else "לפי לוח הזמנים"}
+    if has_request_context():
+        g.setdefault("_position", {})[site_id] = out
+    return out
+
+
+def near_items(site_id):
+    """What applies to the floors, for the home page: {(building, floor): [item]} for every decision, information item and
+    open task that names a floor. item: kind, text, topic, url, block, unsure (names no building on a site with two)."""
+    if has_request_context() and site_id in g.get("_near_items", {}):
+        return g._near_items[site_id]
+    floors, out = site_floors(site_id), {}
+    if floors:
+        tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+        kinds = {t["id"]: k for t, k in decision_info_tasks(site_id, tasks)}
+        open_names = set(task_status_names("open"))
+        for t in tasks:
+            kind = kinds.get(t["id"]) or ("משימה" if t["status"] in open_names else None)
+            place = task_place_of(t, floors) if kind else None
+            if not place or not place["floors"]:
+                continue
+            block = block_state(t, place, floors, open_names)
+            for b in ([place["building"]] if place["building"] in floors else floors if not place["building"] else []):
+                for k in place["floors"]:
+                    out.setdefault((b, k), []).append(
+                        {"id": t["id"], "kind": kind, "text": t["text"] or "", "topic": clean_topic(t["topic"]) or "",
+                         "url": url_for("task_view", task_id=t["id"]), "block": block, "floor": FLOOR_LABEL(k),
+                         "unsure": not place["building"] and len(floors) > 1})
+        rank = {"yes": 0, "suggest": 1, "": 2}
+        kind_rank = {"החלטה": 0, "משימה": 1, "לידיעה": 2}
+        for v in out.values():
+            v.sort(key=lambda i: (rank[i["block"]], kind_rank[i["kind"]], -i["id"]))
+    if has_request_context():
+        g.setdefault("_near_items", {})[site_id] = out
+    return out
+
+
+def site_bar(me, site_id):
+    """The narrow bar under the menu, on every page of a site: the position against the schedule for everyone who signs
+    in, and for the supervisor and the developer's project manager also the late tasks and the coming decisions."""
+    if site_id is None and request.endpoint in ("desk", "sites"):  # a home over several sites: each one's position
+        out = []
+        for x in my_sites(me):
+            pos = schedule_position(x["id"])
+            if pos:
+                out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
+                            "small": f"{x['name']} · לפי חשבון {pos['month']}", "url": site_home_url(me, x["id"])})
+        return out
+    if site_id is None or not may_open(me, site_id, "site_view"):
+        return []
+    full, out = sees_home(me, site_id), []
+    pos = schedule_position(site_id)
+    if pos:
+        n = len(pos["behind"])
+        out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
+                    "small": (f"{'פרק אחד' if n == 1 else f'{n} פרקים'} בפיגור · " if n else "") + f"לפי חשבון {pos['month']}",
+                    "url": url_for("plan_vs_paid_page", site_id=site_id) if is_task_manager(me, site_id) else ""})
+    if full:
+        home = url_for("site_today", site_id=site_id)
+        late = len(late_open(site_id))
+        out.append({"big": late, "small": "משימה באיחור" if late == 1 else "משימות באיחור", "tone": "bad" if late else "",
+                    "url": home + "#g-late"})
+        floors = site_floors(site_id)
+        if floors:
+            near = {i["id"] for (b, k), v in near_items(site_id).items() if k in floors[b]["near"]
+                    for i in v if i["kind"] == "החלטה"}
+            out.append({"big": len(near), "small": "החלטה לשלב הקרוב" if len(near) == 1 else "החלטות לשלב הקרוב", "tone": "",
+                        "url": home + "#near-h"})
+    return out
+
+
+def home_scene(site_id):
+    """The home page's drawing: the site's buildings floor by floor, by the invoices, with what applies to each floor.
+    None when the invoices do not break the skeleton down by floor (the page is then shown without the drawing)."""
+    floors = site_floors(site_id)
+    if not floors:
+        return None
+    items, bm = near_items(site_id), building_map(site_id)
+    trades = {}
+    for b in (bm["buildings"] if bm else []):
+        for f in b["floors"]:
+            trades[(b["name"], f["key"])] = [
+                {"name": _short_trade(bm["label"].get(ch, ch)), "state": c["state"], "area": c.get("area", False),
+                 "txt": f"{c['pct']}%" if c["state"] == "now" else MAP_STATE_LABEL[c["state"]]}
+                for ch, c in f["cells"].items() if ch != "__skel" and c["state"]]
+    out, data = [], {}
+    for b, x in floors.items():
+        rows = [{"k": k, "p": x["series"][k]} for k, _p in x["floors"]]
+        if not any(r["k"] == "roof" for r in rows) and (x["next"] == "roof" or items.get((b, "roof"))):
+            rows.insert(0, {"k": "roof", "p": [0] * len(x["months"])})  # not in the invoice: shown for what waits for it
+        for r in rows:
+            k = r["k"]
+            p = r["p"][-1]
+            here = items.get((b, k), [])
+            r.update(id=f"{b}-{k}", label=FLOOR_LABEL(k), low=_floor_zone(k) == "basement",
+                     state="done" if p >= MAP_DONE else "now" if p >= PAY_MIN_STEP else "next" if k == x["next"] else "later",
+                     pin=any(i["kind"] == "החלטה" for i in here), info=any(i["kind"] == "לידיעה" for i in here),
+                     risk=any(i["block"] == "yes" for i in here), ask=any(i["block"] == "suggest" for i in here))
+            data[r["id"]] = {"items": here, "trades": trades.get((b, k), [])}
+        near = [dict(i) for k in x["near"] for i in items.get((b, k), [])]
+        uniq = list({i["id"]: i for i in reversed(near)}.values())[::-1]  # a task of two near floors is listed once
+        uniq.sort(key=lambda i: {"yes": 0, "suggest": 1, "": 2}[i["block"]])
+        now = ", ".join(FLOOR_LABEL(k) for k in x["now"])
+        nxt = FLOOR_LABEL(x["next"]) if x["next"] else ""
+        out.append({"name": b, "label": x["label"], "up": [r for r in rows if not r["low"]], "low": [r for r in rows if r["low"]],
+                    "dir": "" if x["up"] is None else "נבנה כלפי מעלה" if x["up"] else "נבנה כלפי מטה", "near": uniq,
+                    "sub": " · ".join(y for y in (f"בביצוע: {now}" if now else "", f"הבאה: {nxt}" if nxt else "") if y),
+                    "nexts": x["nexts"]})
+    months = [f"{m[5:]}/{m[:4]}" for m in next(iter(floors.values()))["months"]]
+    return {"buildings": out, "data": data, "months": months}
+
+
 def today_groups(site_id, me, today=None, with_forecast=True):
     """The supervisor's Today screen (option א, 'action inbox'): what waits for them on one site, in the order to act.
     Each group: key, title, why, rows (task, who, days, note), n, more_url. Empty groups are kept (shown as clear)."""
@@ -16067,8 +16466,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         "SELECT p.task_id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id "
         "WHERE t.site_id=? AND t.merged_into IS NULL ORDER BY p.created_at, p.task_id", (site_id,)) if r[0] in by_id]
     untreated = {k: v for k, v in untreated_since(site_id, open_t).items() if k not in parked and k not in pending}
-    late = [t for t in open_t if t["id"] not in parked and priority_of(t, today) <= 1]
-    late.sort(key=lambda t: (t["target_date"] or "0000", t["id"]))
+    late = [by_id[t["id"]] for t in late_open(site_id, today)]
     week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
     week = [t for t in open_t if t["id"] not in parked and t["target_date"] and today <= t["target_date"] <= week_end]
     week.sort(key=lambda t: (t["target_date"], t["id"]))
@@ -16089,11 +16487,18 @@ def today_groups(site_id, me, today=None, with_forecast=True):
 
     sv = lambda f: url_for("site_view", site_id=site_id, f=f) + "#open-h"
     groups = []
+    floors = site_floors(site_id)
+    marked = [(t, block_state(t, task_place_of(t, floors), floors), place_label(task_place_of(t, floors), floors)) for t in open_t]
+    blk = [(t, b, pl) for want in ("yes", "suggest") for t, b, pl in marked if b == want]
+    groups.append({"key": "blocks", "title": "עלולות לעכב", "why": "משימות פתוחות של הקומה שבעבודה או הבאה אחריה, ומה שסימן המפקח",
+                   "rows": [dict(row(t, pl), block=b) for t, b, pl in blk], "n": len(blk),
+                   "sure": sum(1 for _t, b, _pl in blk if b == "yes"), "more_url": url_for("task_desk", site_id=site_id)})
     approve_rows = [row(by_id[i], "ירדה מהפרוטוקול: לסגור או להשאיר") for i in pending]
     waiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
     groups.append({"key": "approve", "title": "לאשר", "why": "פרוטוקולים שהגיעו ומשימות שירדו מהפרוטוקול",
                    "rows": approve_rows, "n": len(approve_rows) + waiting, "waiting": waiting,
-                   "more_url": url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
+                   "more_url": "" if not is_task_manager(me, site_id) else
+                   url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
     groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
                    "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
     ret = [t for t in open_t if t["id"] in returned]
@@ -16108,9 +16513,15 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         fc = topic_forecast(site_id, tasks, topic_of)
         topics = [{"name": x["name"], "reasons": x["reasons"], "score": x["score"],
                    "url": url_for("site_view", site_id=site_id, f="all", topic=x["name"]) + "#open-h"} for x in fc["now"]]
+        n_who = Counter(holders[t["id"]]["key"] for t in open_t if t["id"] not in parked)
+        late_who = Counter(holders[t["id"]]["key"] for t in late)
+        groups.append({"key": "ball", "title": "אצל מי הכדור", "why": "מי צריך לפעול עכשיו במשימות הפתוחות", "rows": [],
+                       "links": [{"name": k, "n": n, "hot": f"{late_who[k]} באיחור" if late_who[k] else "",
+                                  "url": url_for("site_view", site_id=site_id, f="all", who=k) + "#open-h"}
+                                 for k, n in n_who.most_common(TODAY_SHOWN)], "n": sum(n_who.values()), "more_url": sv("all")})
         groups.append({"key": "forecast", "title": "צפויים להיתקע", "why": "נושאים שהניבוי צופה שיחזרו תקועים לישיבה הבאה",
                        "topics": topics, "rows": [], "n": len(topics),
-                       "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h"})
+                       "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h" if is_task_manager(me, site_id) else ""})
     groups.append({"key": "week", "title": "השבוע", "why": "יעד ב-7 הימים הקרובים",
                    "rows": [row(t, f"יעד {_ddmmyy_dot(t['target_date'])}") for t in week], "n": len(week),
                    "more_url": sv("all")})
@@ -16139,38 +16550,139 @@ TODAY_TPL = """
 .td .c.site{color:#fff}
 .td .proto{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:#FEF0E6;border-radius:10px;padding:10px 12px;color:#16202B;text-decoration:none;font-weight:600;margin:4px 0 6px}
 .td .proto span{margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:5px 12px}
+.td .ask{display:flex;gap:8px;margin:0 0 10px}.td .ask button{min-height:40px;padding:4px 14px;font-size:.9375rem}
+.td .lk{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid #EEF0F3;color:var(--ink);text-decoration:none;min-height:44px}.td .lk b{margin-inline-start:auto}
 .td .more{display:block;padding:8px 0 2px;font-size:0.875rem}
 .td-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin:0 0 12px}
 .td-head .sum{color:var(--gray)}
 @media (min-width:1000px){.td{grid-template-columns:repeat(2,minmax(0,1fr))}.td .tg.wide{grid-column:1/-1}}
+@media (min-width:1000px){.td.home{display:block;columns:2;column-gap:14px}.td.home .tg{break-inside:avoid;margin:0 0 14px}}
+@media (min-width:1500px){.td.home{columns:3}}
 </style>
 <div class="td-head"><span class="sum">{{ summary }}</span>{% if board_url %}<a href="{{ board_url }}" style="margin-inline-start:auto">לוח בקרה מפקח (ניבוי ובדיקתו)</a>{% endif %}</div>
-<div class="td">
-{% for g in groups %}<section class="tg {{ 'hot' if g.key in ('late','approve','untreated') and g.n else ('warm' if g.n else '') }}{{ ' wide' if g.key == 'approve' and g.n else '' }}" id="g-{{ g.key }}">
-<h2>{{ g.title }} <span class="n">{{ g.n }}</span>{% if g.n %}<a class="all" href="{{ g.more_url }}">הכל</a>{% endif %}</h2>
+{{ scene_html or '' }}
+<div class="td{{ ' home' if scene_html is defined }}">
+{% for g in groups %}<section class="tg {{ 'hot' if (g.key in ('late','approve','untreated','behind') or g.sure) and g.n else ('warm' if g.n else '') }}{{ ' wide' if g.key == 'approve' and g.n else '' }}" id="g-{{ g.key }}">
+<h2>{{ g.title }}{% if not g.plain %} <span class="n">{{ g.n }}</span>{% endif %}{% if g.n and g.more_url %}<a class="all" href="{{ g.more_url }}">{{ g.more_label or 'הכל' }}</a>{% endif %}</h2>
 <p class="why">{{ g.why }}</p>
 {% if g.waiting %}<a class="proto" href="{{ g.more_url }}">{{ 'פרוטוקול חדש ממתין לאישורך' if g.waiting == 1 else g.waiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span>לאישור</span></a>{% endif %}
 {% if g.topics %}{% for x in g.topics[:shown] %}<a class="tr" href="{{ x.url }}"><span class="no">ציון {{ x.score }}</span><span class="tx"><p><b>{{ x.name }}</b></p><span class="chips">{% for r in x.reasons %}<span class="c warm">{{ r }}</span>{% endfor %}</span></span></a>{% endfor %}{% endif %}
+{% for x in g.links or [] %}<a class="lk"{% if x.url %} href="{{ x.url }}"{% endif %}><span>{{ x.name }}</span>{% if x.hot %}<span class="c hot">{{ x.hot }}</span>{% endif %}{% if x.n is defined %}<b>{{ x.n }}</b>{% endif %}</a>{% endfor %}
 {% for r in g.rows[:shown] %}<a class="tr" href="{{ r.url }}"><span class="no">{{ r.t|pubno }}</span><span class="tx"><p>{{ r.t['text'] }}</p>
-<span class="chips">{% if r.site %}<span class="c site" style="background:{{ r.color }}">{{ r.site }}</span>{% endif %}{% if r.note %}<span class="c {{ 'hot' if g.key in ('late','untreated') else ('warm' if g.key in ('approve','returned') else '') }}">{{ r.note }}</span>{% endif %}{% if r.who %}<span class="c">{{ r.who }}{% if r.held and r.who != noone %} · {{ r.held }} ימים אצלו{% endif %}</span>{% endif %}{% if r.seen >= 3 %}<span class="c g">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.t['topic'] %}<span class="c g">{{ r.t['topic']|ctopic }}</span>{% endif %}</span></span></a>{% endfor %}
-{% if g.n > shown and not g.waiting %}<a class="more" href="{{ g.more_url }}">ועוד {{ g.n - shown }} ←</a>{% endif %}
-{% if not g.n %}<p class="clear">✓ אין כרגע</p>{% endif %}
+<span class="chips">{% if r.site %}<span class="c site" style="background:{{ r.color }}">{{ r.site }}</span>{% endif %}{% if r.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif r.block %}<span class="pill blk-q">אולי מעכבת</span>{% endif %}{% if r.note %}<span class="c {{ 'hot' if g.key in ('late','untreated') else ('warm' if g.key in ('approve','returned') else '') }}">{{ r.note }}</span>{% endif %}{% if r.who %}<span class="c">{{ r.who }}{% if r.held and r.who != noone %} · {{ r.held }} ימים אצלו{% endif %}</span>{% endif %}{% if r.seen >= 3 %}<span class="c g">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.t['topic'] %}<span class="c g">{{ r.t['topic']|ctopic }}</span>{% endif %}</span></span></a>
+{% if r.block == 'suggest' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_blocks', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-blocks"><button name="value" value="1">כן, עלולה לעכב</button><button class="secondary" name="value" value="0">לא מעכבת</button></form>{% endif %}{% endfor %}
+{% if g.rows|length > shown and not g.waiting and g.more_url %}<a class="more" href="{{ g.more_url }}">ועוד {{ g.rows|length - shown }} ←</a>{% endif %}
+{% if not g.n and not g.links %}<p class="clear">✓ אין כרגע</p>{% endif %}
 </section>{% endfor %}
 </div>"""
 
 
+SCENE_TPL = """
+<style>
+.sc{border-radius:16px;overflow:hidden;border:1px solid #B9CEDD;background:#fff;margin:0 0 14px}
+.sc .g{display:grid;grid-template-columns:repeat({{ sc.buildings|length }},minmax(0,1fr));gap:clamp(1.25rem,6vw,5.5rem);padding:0 5%}
+.sc.one .g{max-width:34rem;margin:0 auto}
+.sc .sky{position:relative;background:#D3EAF8;padding-top:62px}.sc .sky .g{position:relative;align-items:end}
+.sc .cr{position:absolute;background:#B4560A}.sc .cr.m{top:14px;bottom:0;left:calc(50% - 5px);width:10px;box-sizing:border-box;border-inline:2px solid #B4560A;background:repeating-linear-gradient(45deg,transparent 0 6px,#B4560A 6px 8px)}
+.sc .cr.a{top:22px;left:42%;right:12%;height:7px}.sc .cr.w{top:29px;right:16%;width:2px;height:20px;background:#0F2E46}.sc .cr.h{top:49px;right:calc(16% - 11px);width:24px;height:6px;background:#0F2E46}
+.sc.one .cr.m{left:12%}.sc.one .cr.a{left:6%;right:40%}.sc.one .cr.w{right:48%}.sc.one .cr.h{right:calc(48% - 11px)}
+.sc h2{margin:0;font-size:1.375rem;line-height:1.2}.sc .dir{display:block;font-size:.875rem;color:#33485A;padding-bottom:8px}
+.sc .grass{height:8px;background:#5C8A3A}.sc .soil{background:#C6AB87;padding-bottom:18px}.sc .soil .g{align-items:start}
+.sc button.f{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;height:2.75rem;box-sizing:border-box;padding:0 .625rem;margin:0;border-radius:0;font-family:inherit;font-size:1rem;font-weight:700;cursor:pointer;color:#0F2233}
+.sc .f.done{background:#22766B;border:2px solid #17584F;color:#fff}.sc .f.now{background:repeating-linear-gradient(90deg,#fff 0 9px,#D9C7B2 9px 11px);border:2px solid #B4560A}
+.sc .f.next{background:#fff;border:2px dashed #0F2E46}.sc .f.later{background:#EDF6FC;border:1px dashed #7F9BB0}.sc .f.low.later{background:#E3D5C2;border-color:#8A7355}
+.sc .f[aria-pressed=true]{box-shadow:0 0 0 4px #E08A00;z-index:2}.sc .f:focus-visible{outline:3px solid #0F2E46;outline-offset:2px;z-index:3}
+.sc .fill{position:absolute;inset-inline:0;bottom:0;height:0;background:#FFC27D}.sc .f.now .fill{height:var(--p)}
+.sc .t{position:relative;display:flex;align-items:center;gap:5px;white-space:nowrap;border-radius:5px;padding:1px 5px}.sc .f.now .t{background:#fff}
+.sc .win{position:relative;flex:1;max-width:18rem;height:1.25rem;visibility:hidden;background:repeating-linear-gradient(90deg,#CFEFEA 0 13px,transparent 13px 25px)}.sc .f.done:not(.low) .win{visibility:visible}
+.sc .d{width:11px;height:11px;border-radius:50%;background:#7A45D1;border:2px solid #fff;flex:none}.sc .d.i{background:#1E6FD9}.sc .r{width:12px;height:12px;background:#A61B12;border:1.5px solid #fff;transform:rotate(45deg) scale(.85);flex:none}.sc .r.q{background:#fff;border:2px solid #A61B12}
+.sc.past .f .d,.sc.past .f .r{display:none}
+.sc .ctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:12px 16px}.sc .ctl input{direction:rtl;flex:1 1 13rem;height:44px;margin:0;accent-color:#B4560A;padding:0;border:0}
+.sc .lg{display:flex;flex-wrap:wrap;gap:6px 18px;padding:0 16px 14px;font-size:.875rem;color:#33485A}.sc .lg span{display:flex;align-items:center;gap:6px}.sc .lg i.b{width:15px;height:15px;box-sizing:border-box}
+.scp{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:14px;margin:0 0 14px;align-items:start}
+.scp section{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}.scp h2{margin:0;font-size:1.125rem}.scp .s{display:block;color:var(--gray);font-size:.9375rem;margin-bottom:6px}
+.scp a.it{display:flex;flex-direction:column;gap:4px;padding:10px 0;color:var(--ink);text-decoration:none;border-top:1px solid #EEF0F3}.scp a.it:hover{background:#F7FAFC}
+.scp .hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.875rem;color:var(--gray)}.scp .k{border-radius:999px;padding:1px 10px;font-weight:600;font-size:.8125rem;background:#E8F0FA;color:#1D4E89}.scp .k.d{background:#EDE9FE;color:#5B21B6}.scp .k.m{background:#EEF2F6;color:#33485A}
+.scp .tx{line-height:1.4;overflow-wrap:anywhere}.scp .tr2{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #EEF0F3}.scp details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--brand-dark)}
+@media (max-width:640px){.sc .g{padding:0 10px;gap:1rem;{% if sc.buildings|length > 2 %}grid-template-columns:repeat({{ sc.buildings|length }},minmax(9rem,1fr));{% endif %}}.sc{overflow-x:auto}.sc h2{font-size:1.125rem}.sc button.f{padding:0 3px;font-size:.875rem;gap:2px}.sc .t{padding:1px 2px;gap:3px}.sc .win{max-width:2.5rem}.sc .d{width:9px;height:9px}.sc .r{width:10px;height:10px}}
+@media (prefers-reduced-motion:no-preference){.sc .fill{transition:height .4s}}
+</style>
+{% macro flr(f) %}<button type="button" class="f {{ f.state }}{{ ' low' if f.low }}" id="fl-{{ f.id }}" data-id="{{ f.id }}" aria-pressed="false" style="--p:{{ f.p[-1] }}%"><span class="fill"></span><span class="t"><span class="nm">{{ f.label }}</span>{% if f.pin %}<i class="d" title="יש החלטה"></i>{% elif f.info %}<i class="d i" title="יש סעיף לידיעה"></i>{% endif %}{% if f.risk %}<i class="r" title="משימה שעלולה לעכב"></i>{% elif f.ask %}<i class="r q" title="אולי מעכבת"></i>{% endif %}</span><span class="win" aria-hidden="true"></span><span class="t st">{{ '✓' if f.state == 'done' else f.p[-1] ~ '%' if f.state == 'now' else 'הבאה' if f.state == 'next' else '' }}</span></button>{% endmacro %}
+{% macro item(i) %}<a class="it" href="{{ i.url }}"><span class="hd"><span class="k {{ {'החלטה': 'd', 'משימה': 'm'}.get(i.kind, '') }}">{{ i.kind }}</span>{% if i.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif i.block %}<span class="pill blk-q">אולי מעכבת</span>{% endif %}<span>{{ i.floor }}{% if i.unsure %} · בניין לא צוין{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</span></span><span class="tx">{{ i.text }}</span></a>{% endmacro %}
+<section class="sc{{ ' one' if sc.buildings|length == 1 }}" id="scene" aria-label="הבניינים לפי החשבונות">
+<div class="sky"><i class="cr m" aria-hidden="true"></i><i class="cr a" aria-hidden="true"></i><i class="cr w" aria-hidden="true"></i><i class="cr h" aria-hidden="true"></i>
+<div class="g">{% for b in sc.buildings %}<div><h2>{{ b.label }}</h2><span class="dir">{{ b.dir }}</span>{% for f in b.up %}{{ flr(f) }}{% endfor %}</div>{% endfor %}</div></div>
+{% if sc.buildings|map(attribute='low')|map('length')|sum %}<div class="grass" aria-hidden="true"></div>
+<div class="soil"><div class="g">{% for b in sc.buildings %}<div>{% for f in b.low %}{{ flr(f) }}{% endfor %}</div>{% endfor %}</div></div>{% endif %}
+<div class="ctl">{% if sc.months|length > 1 %}<button type="button" id="sc-play">הצג איך זה נבנה</button>{% endif %}<b>לפי חשבון <span id="sc-m">{{ sc.months[-1] }}</span></b>
+{% if sc.months|length > 1 %}<input type="range" id="sc-r" min="0" max="{{ sc.months|length - 1 }}" step="1" value="{{ sc.months|length - 1 }}" aria-label="חודש החשבון" aria-valuetext="{{ sc.months[-1] }}">{% endif %}</div>
+<div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span><span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div>
+</section>
+<div class="scp" id="near-h">{% for b in sc.buildings %}<section class="near"><h2>{{ b.label }}: לשלב הקרוב</h2><span class="s">{{ b.sub or 'השלד הושלם' }}</span>
+{% for i in b.near[:near_shown] %}{{ item(i) }}{% else %}<span>אין החלטות, משימות או סעיפים לידיעה שנוקבים בקומות האלה.</span>{% endfor %}
+{% if b.near|length > near_shown %}<details><summary>ועוד {{ b.near|length - near_shown }}</summary>{% for i in b.near[near_shown:] %}{{ item(i) }}{% endfor %}</details>{% endif %}</section>{% endfor %}
+<section id="sc-pick" hidden tabindex="-1" aria-live="polite"></section></div>
+{% for b in sc.buildings %}{% for f in b.up + b.low %}<template id="tp-{{ f.id }}"><h2>{{ b.label }}, {{ f.label }}</h2><span class="s">{{ {'done': 'השלד הושלם', 'now': 'השלד בביצוע, ' ~ f.p[-1] ~ '%', 'next': 'הקומה הבאה', 'later': 'השלד עוד לא התחיל'}[f.state] }}</span>
+{% set d = sc.data[f.id] %}{% for i in d['items'] %}{{ item(i) }}{% endfor %}{% for t in d.trades %}<div class="tr2"><span>{{ t.name }}{% if t.area %} <small class="note">לפי אזור</small>{% endif %}</span><b>{{ t.txt }}</b></div>{% endfor %}
+{% if not d['items'] and not d.trades %}<span>אין החלטות, משימות או עבודות גמר בקומה הזאת.</span>{% endif %}</template>{% endfor %}{% endfor %}
+<script>
+(function(){
+var S={{ js|tojson }},M=S.months,L=M.length-1,m=L,tm=null,sel=null,box=document.getElementById("scene"),pick=document.getElementById("sc-pick"),
+near=document.querySelectorAll(".scp .near"),play=document.getElementById("sc-play"),rng=document.getElementById("sc-r");
+function draw(){document.getElementById("sc-m").textContent=M[m];box.classList.toggle("past",m!==L);
+if(rng){rng.value=m;rng.setAttribute("aria-valuetext",M[m]);}
+S.b.forEach(function(b){b.f.forEach(function(f){var e=document.getElementById("fl-"+f.id),p=f.p[m],st=p>=S.done?"done":p>=S.step?"now":b.n[m]===f.k?"next":"later";
+e.className="f "+st+(f.low?" low":"");e.style.setProperty("--p",p+"%");e.querySelector(".st").textContent=st==="done"?"✓":st==="now"?p+"%":st==="next"?"הבאה":"";
+e.setAttribute("aria-label",b.l+", "+f.l+", "+(st==="done"?"השלד הושלם":st==="now"?"בביצוע "+p+"%":st==="next"?"הבאה בתור":"טרם"));});});}
+function choose(id){sel=sel===id?null:id;document.querySelectorAll("#scene .f").forEach(function(e){e.setAttribute("aria-pressed",e.dataset.id===sel);});
+pick.hidden=!sel;near.forEach(function(e){e.hidden=!!sel;});
+if(sel){pick.innerHTML="";pick.appendChild(document.getElementById("tp-"+sel).content.cloneNode(true));
+if(pick.getBoundingClientRect().top>innerHeight-80)pick.scrollIntoView({block:"nearest",behavior:"smooth"});}}
+function stop(){clearInterval(tm);tm=null;if(play)play.textContent="הצג איך זה נבנה";}
+document.querySelectorAll("#scene .f").forEach(function(e){e.addEventListener("click",function(){stop();if(m!==L){m=L;draw();}choose(e.dataset.id);});});
+if(play)play.addEventListener("click",function(){if(tm){stop();return;}if(sel)choose(sel);if(m>=L)m=0;draw();play.textContent="עצירה";
+tm=setInterval(function(){if(m<L){m++;draw();}if(m>=L)stop();},700);});
+if(rng)rng.addEventListener("input",function(){stop();if(sel)choose(sel);m=+rng.value;draw();});
+draw();})();
+</script>"""
+NEAR_SHOWN = 6  # items per building on the home page; the rest fold
+
+
 @app.route("/sites/<int:site_id>/today")
 def site_today(site_id):
-    """The supervisor's home on a site: what to act on today, each row opening its task card."""
+    """The site's home for the supervisor and the developer's project manager (the same information; only the supervisor
+    changes): the buildings floor by floor, what waits for the coming floor, and what to act on today."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
-    if not is_task_manager(me, site_id):
+    if not sees_home(me, site_id):
         return redirect(url_for("site_view", site_id=site_id))
+    manage = is_task_manager(me, site_id)
     groups = today_groups(site_id, me)
+    pos = schedule_position(site_id)
+    if pos:
+        groups.insert(1, {"key": "behind", "title": "פרקים בפיגור", "why": f"מול לוח הזמנים החוזי, לפי חשבון {pos['month']}",
+                          "rows": [], "n": len(pos["behind"]), "more_label": "פירוט",
+                          "more_url": url_for("plan_vs_paid_page", site_id=site_id) if manage else "",
+                          "links": [{"name": c, "hot": months_words(n) if n else "עוד לא התחיל"} for c, n in pos["behind"]]})
+    last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchone()[0]
+    docs = [("הכנה לישיבה הבאה", "next_meeting_view"), ("דוחות פיקוח", "supervision_view"), ("תוכניות", "plans_view"),
+            ("סיכומי נושא", "topic_summaries_view"), ("מפת בניינים", "building_map_page")]
+    links = [{"name": n, "url": url_for(e, site_id=site_id)} for n, e in docs if may_open(me, site_id, e)
+             and (manage or e not in ("next_meeting_view", "building_map_page"))]
+    groups.append({"key": "docs", "title": "ישיבות, דוחות ותוכניות", "why": f"הפרוטוקול האחרון: {_ddmmyy_dot(last)}" if last else "",
+                   "rows": [], "links": links, "n": 0, "more_url": "", "plain": True})
+    sc = home_scene(site_id)
+    scene = ""
+    if sc:
+        js = {"months": sc["months"], "done": MAP_DONE, "step": PAY_MIN_STEP, "b": [
+            {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"]}
+                                                      for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
+        scene = Markup(render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN))
     act = sum(g["n"] for g in groups if g["key"] in ("approve", "late", "returned", "untreated"))
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
-    return page("היום", TODAY_TPL, groups=groups, shown=TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
-                board_url=url_for("supervisor_board", site_id=site_id))
+    return page("היום", TODAY_TPL, s=s, groups=groups, shown=TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
+                scene_html=scene, can_mark=manage and not me["is_guest"],
+                board_url=url_for("supervisor_board", site_id=site_id) if manage else "")
 
 
 def admin_today_groups(me, today=None):
@@ -16189,7 +16701,7 @@ def admin_today_groups(me, today=None):
             if g["n"]:
                 m["sites"].append({"name": x["name"], "n": g["n"], "url": g["more_url"]})
     out = []
-    for key in ("approve", "late", "returned", "untreated", "week"):
+    for key in ("blocks", "approve", "late", "returned", "untreated", "week"):
         g = merged.get(key)
         if g:
             if key == "late":
