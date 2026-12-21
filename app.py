@@ -1459,7 +1459,9 @@ def gone_preview(m, preview, history_only):
     return [(t, "keep" if t["status"] in GONE_KEEP_STATUSES else "done") for t in gone if t["id"] not in listed]
 
 
-GONE_ACTIONS = {"done": "בוצע", "keep": "נשארת פתוחה", "info": "לידיעה", "later": "להחליט אחר כך"}
+# "delete" (user, 2026-12-21): the task is not needed; it is set to בוטלה (out of every list, kept in the history and
+# reversible from the task card), never erased.
+GONE_ACTIONS = {"done": "בוצע", "keep": "נשארת פתוחה", "info": "לידיעה", "delete": "מחיקה (בוטלה)", "later": "להחליט אחר כך"}
 
 
 def apply_gone_decisions(meeting_id, decisions):
@@ -1469,12 +1471,15 @@ def apply_gone_decisions(meeting_id, decisions):
     done = 0
     for tid, action in (decisions or {}).items():
         t = db().execute("SELECT id FROM tasks WHERE id=? AND site_id=?", (int(tid), m["site_id"])).fetchone()
-        if t is None or action not in ("done", "keep", "info"):
+        if t is None or action not in ("done", "keep", "info", "delete"):
             continue
         db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (t["id"],))
         if action == "done":
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, t["id"]))
             log_task_status(t["id"], "בוצע", "נסגרה באישור הפרוטוקול: לא הופיעה בו")
+        elif action == "delete":
+            db().execute("UPDATE tasks SET status='בוטלה', closed_at=? WHERE id=?", (today, t["id"]))
+            log_task_status(t["id"], "בוטלה", "נמחקה באישור הפרוטוקול: לא הופיעה בו")
         elif action == "info":
             db().execute("UPDATE tasks SET status='לידיעה' WHERE id=?", (t["id"],))
             log_task_status(t["id"], "לידיעה", "באישור הפרוטוקול: לא הופיעה בו")

@@ -126,6 +126,18 @@ class ProtocolScreenTests(AppTestCase):
                                                               **{f"gone_{gone}": "keep"}, action="save"))
         self.assertEqual(r.status_code, 204)
         self.assertIn(f'name="gone_{gone}" value="keep" checked', c.get(f"/meetings/{mid}/review").get_data(as_text=True))
+    def test_gone_task_can_be_deleted(self):
+        # "מחיקה" (2026-12-21): the task leaves every list as בוטלה, with its history kept
+        self._meeting([row("הזמנת מעליות", day="01.12.26"), row("ריצוף לובי הכניסה בבניין הצפוני", day="01.12.26")],
+                      "2026-12-01", published=True)
+        gone = self.db_val("SELECT id FROM tasks WHERE text='הזמנת מעליות'")
+        mid = self._meeting([row("ריצוף לובי הכניסה בבניין הצפוני")], "2026-12-08")
+        html = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
+        self.assertIn(f'name="gone_{gone}" value="delete"', html)
+        self.login("sup@test").post(f"/meetings/{mid}/review", data=self._form(
+            mid, gone_shown="1", **{f"gone_{gone}": "delete"}, action="publish"))
+        self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (gone,)), "בוטלה")
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_closure_pending"), 0)
 
     def test_follow_up_task_is_suggested_to_stay_open(self):
         self._meeting([row("מעקב אחרי היתר", day="01.12.26")], "2026-12-01", published=True)
