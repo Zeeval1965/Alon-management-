@@ -6410,6 +6410,12 @@ def task_status(task_id):
         db().execute("UPDATE tasks SET status=?, closed_at=NULL WHERE id=?", (new_status, task_id))
     if new_status != DEFERRED_STATUS:
         db().execute("UPDATE tasks SET defer_until=NULL, defer_stage=NULL WHERE id=?", (task_id,))
+    # A status chosen by hand answers "ירדה מהפרוטוקול: לסגור או להשאיר" too (2026-12-21: statuses set on tasks
+    # waiting there seemed not taken, as the tasks stayed under "לאשר"): closed leaves the queue, open stays quiet.
+    if db().execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (task_id,)).fetchone():
+        db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
+        if new_status not in CLOSED_STATUSES:
+            remember_kept(task_id, t["last_meeting_id"])
     log_task_status(task_id, new_status, by_name)
     db().commit()
     if new_status != "פתוחה":
@@ -13488,6 +13494,8 @@ def meeting_review(meeting_id):
                 return redirect(url_for("protocol_desk", site_id=m["site_id"]))
             return redirect(url_for("site_view", site_id=m["site_id"]))
         db().commit()
+        if request.form.get("autosave") == "1":
+            return ("", 204)  # a choice saved in the background: no page, no message
         flash("נשמר. אפשר לחזור ולהמשיך מאותה נקודה.")
         return redirect(url_for("meeting_review", meeting_id=meeting_id))
     group = kind_group(m["kind"])
@@ -13997,12 +14005,13 @@ PROTOCOL_SCREEN_TPL = """
 <div><b>{{ summary.plain }}</b>ברורים, יאושרו כמו שהם</div>
 <div class="hot"><b>{{ cards|length }}</b>צריכים את ההכרעה שלך</div>
 </div>
-{% if cards %}<div class="pprog"><span class="bar"><i id="pbar"></i></span><span id="pcount">0 מתוך {{ cards|length }} הוכרעו</span></div>{% endif %}{% endif %}
+{% if cards %}<div class="pprog"><span class="bar"><i id="pbar"></i></span><span id="pcount">0 מתוך {{ cards|length }} הוכרעו</span> <span id="psaved" class="note"></span></div>
+{% set gone_n = cards|selectattr('kind', 'equalto', 'gone')|list|length %}{% if gone_n > 1 and can_approve %}<p style="margin:8px 0 0"><button type="button" class="secondary" data-allsug>לקבל את ההצעה ("מוצע") בכל המשימות שירדו ועוד לא הוכרעו ({{ gone_n }})</button></p>{% endif %}{% endif %}{% endif %}
 </section>
 {% if draft %}
 {% for c in cards %}{% set n = loop.index %}
 <section class="dcard k-{{ c.kind }}" data-card {% if not loop.first %}hidden{% endif %}>
-<div class="dhead"><span class="dn">{{ n }} מתוך {{ cards|length }}</span>
+<div class="dhead"><span class="dn">{{ n }} מתוך {{ cards|length }} · <span data-live>הוכרעו 0</span></span>
 <b>{% if c.i is not none %}סעיף {{ c.row['number'] }}{% if c.row['topic'] %} · {{ c.row['topic'] }}{% endif %}{% else %}{{ c.task|pubno }}{% if c.task['topic'] %} · {{ c.task['topic'] }}{% endif %}{% endif %}</b>
 <span class="dt">{{ c.title }}</span></div>
 <div class="dbody">
@@ -14084,6 +14093,7 @@ PROTOCOL_SCREEN_TPL = """
     var bar = document.getElementById('pbar'), cnt = document.getElementById('pcount');
     if (bar) bar.style.width = (total ? Math.round(100 * n / total) : 100) + '%';
     if (cnt) cnt.textContent = n + ' מתוך ' + total + ' הוכרעו';
+    document.querySelectorAll('[data-live]').forEach(function(x){ x.textContent = 'הוכרעו ' + n; });
     var ok = n === total, btn = document.getElementById('papprove'), miss = document.getElementById('pmissing');
     if (btn) btn.disabled = !ok;
     if (miss) { miss.hidden = ok; miss.textContent = ok ? '' : 'נשארו ' + (total - n) + ' סעיפים בלי הכרעה. האישור ייפתח כשכולם יוכרעו.'; }
@@ -14100,8 +14110,33 @@ PROTOCOL_SCREEN_TPL = """
     if (e.target.closest('[data-prev]')) { show(Math.max(0, cur - 1)); }
     if (e.target.closest('[data-back]')) { var f = cards.findIndex(function(c){ return !decided(c); }); show(f < 0 ? 0 : f); }
   });
+  // Every choice is saved right away (2026-12-21: choices made on a phone were lost when the page was left before
+  // pressing save), so leaving the page and coming back keeps them.
+  var form = cards.length ? cards[0].closest('form') : null, saveT = null, saved = document.getElementById('psaved');
+  function autosave(){
+    if (!form) return;
+    clearTimeout(saveT);
+    saveT = setTimeout(function(){
+      var fd = new FormData(form); fd.set('action', 'save'); fd.set('autosave', '1');
+      if (saved) saved.textContent = 'שומר…';
+      fetch(form.getAttribute('action') || location.href, {method: 'POST', body: fd, credentials: 'same-origin'})
+        .then(function(r){ if (saved) saved.textContent = r.ok ? '✓ נשמר' : 'לא נשמר, יש לנסות שוב'; })
+        .catch(function(){ if (saved) saved.textContent = 'לא נשמר, אין חיבור'; });
+    }, 500);
+  }
+  document.addEventListener('click', function(e){
+    if (!e.target.closest('[data-allsug]')) return;
+    cards.forEach(function(c){
+      if (decided(c)) return;
+      var r = c.querySelector('label.sug input[type=radio][name^=gone_]');
+      if (r) r.checked = true;
+    });
+    refresh(); autosave();
+    var f = cards.findIndex(function(c){ return !decided(c); }); show(f < 0 ? cards.length : f);
+  });
   document.addEventListener('change', function(e){
     refresh();
+    if (e.target.closest('[data-card]')) autosave();
     var c = e.target.closest('[data-card]');
     if (c && e.target.type === 'radio') { setTimeout(function(){ var u = cards.findIndex(function(x, j){ return j > cur && !decided(x); }); show(u < 0 ? (cards.filter(decided).length === cards.length ? cards.length : cards.findIndex(function(x){ return !decided(x); })) : u); }, 250); }
   });
@@ -15935,8 +15970,8 @@ def today_groups(site_id, me, today=None, with_forecast=True):
 
 TODAY_TPL = """
 <style>
-.td{display:grid;gap:14px}
-.td .tg{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.td{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.td .tg{min-width:0;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px}
 .td .tg h2{margin:0;font-size:1.125rem;display:flex;gap:8px;align-items:center}
 .td .tg h2 .n{min-width:1.75rem;text-align:center;border-radius:999px;padding:1px 9px;font-size:0.9375rem;background:#EEF2F6;color:#4A5568}
 .td .tg.hot h2 .n{background:#FDECEC;color:#A61B1B}.td .tg.warm h2 .n{background:#FEF0E6;color:#B54708}
@@ -15946,13 +15981,14 @@ TODAY_TPL = """
 .td .tr{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-top:1px solid #EEF0F3;color:var(--ink);text-decoration:none}
 .td .tr:hover{background:#F7FAFC}
 .td .tr .no{flex:none;font-weight:700;color:var(--brand,#1D4E89);font-size:0.875rem;min-width:4.5rem}
+@media (max-width:640px){.td .tr{flex-direction:column;gap:2px}.td .tr .no{min-width:0}}
 .td .tr .tx{flex:1;min-width:0}
 .td .tr .tx p{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .td .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
-.td .c{display:inline-block;padding:1px 8px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:0.8125rem;white-space:nowrap}
+.td .c{display:inline-block;max-width:100%;padding:1px 8px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:0.8125rem;overflow-wrap:anywhere}
 .td .c.hot{background:#FDECEC;color:#A61B1B}.td .c.warm{background:#FEF0E6;color:#B54708}.td .c.g{background:#F1F2F4;color:#4A5568}
 .td .c.site{color:#fff}
-.td .proto{display:flex;gap:10px;align-items:center;background:#FEF0E6;border-radius:10px;padding:10px 12px;color:#16202B;text-decoration:none;font-weight:600;margin:4px 0 6px}
+.td .proto{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:#FEF0E6;border-radius:10px;padding:10px 12px;color:#16202B;text-decoration:none;font-weight:600;margin:4px 0 6px}
 .td .proto span{margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:5px 12px}
 .td .more{display:block;padding:8px 0 2px;font-size:0.875rem}
 .td-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin:0 0 12px}

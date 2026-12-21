@@ -113,6 +113,19 @@ class ProtocolScreenTests(AppTestCase):
         self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (keep,)), "פתוחה")
         self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_closure_pending"), 0)
 
+    def test_choice_is_saved_in_the_background(self):
+        # 2026-12-21: choices made on a phone were lost; each one is now saved as it is made
+        self._meeting([row("הזמנת מעליות", day="01.12.26"), row("חיבור חשמל זמני", day="01.12.26"),
+                       row("ריצוף לובי הכניסה בבניין הצפוני", day="01.12.26")], "2026-12-01", published=True)
+        gone = self.db_val("SELECT id FROM tasks WHERE text='הזמנת מעליות'")
+        mid = self._meeting([row("ריצוף לובי הכניסה בבניין הצפוני")], "2026-12-08")
+        c = self.login("sup@test")
+        html = c.get(f"/meetings/{mid}/review").get_data(as_text=True)
+        self.assertIn("data-allsug", html)  # accept the suggestion on every dropped task at once
+        r = c.post(f"/meetings/{mid}/review", data=self._form(mid, gone_shown="1", autosave="1",
+                                                              **{f"gone_{gone}": "keep"}, action="save"))
+        self.assertEqual(r.status_code, 204)
+        self.assertIn(f'name="gone_{gone}" value="keep" checked', c.get(f"/meetings/{mid}/review").get_data(as_text=True))
     def test_gone_task_can_be_deleted(self):
         # "מחיקה" (2026-12-21): the task leaves every list as בוטלה, with its history kept
         self._meeting([row("הזמנת מעליות", day="01.12.26"), row("ריצוף לובי הכניסה בבניין הצפוני", day="01.12.26")],

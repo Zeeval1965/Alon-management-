@@ -83,3 +83,23 @@ class ToolsTests(AppTestCase):
         maint = h[h.index('<details class="maint">'):]
         self.assertIn("יומן פעולות", maint)
         self.assertEqual(h.count(">פיקוח<"), 1)  # listed under two jobs, shown once
+
+
+class StatusAnswersPendingTests(TodayTests):
+    """2026-12-21: a status set by hand on a task that dropped out of a protocol takes it out of "לאשר"."""
+    def test_open_status_keeps_it_and_leaves_the_queue(self):
+        c = self.login("sup@test")
+        c.post(f"/tasks/{self.gone}/status", data={"status": "בטיפול"})
+        with A.app.app_context():
+            d = A.db()
+            self.assertIsNone(d.execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (self.gone,)).fetchone())
+            self.assertIsNotNone(d.execute("SELECT 1 FROM closure_kept WHERE task_id=?", (self.gone,)).fetchone())
+            self.assertEqual(d.execute("SELECT status FROM tasks WHERE id=?", (self.gone,)).fetchone()[0], "בטיפול")
+        h = c.get("/sites/1/today").get_data(as_text=True)
+        approve = h[h.index('id="g-approve"'):h.index('id="g-late"')]
+        self.assertNotIn("ניקוי פיר מעלית", approve)
+
+    def test_done_leaves_the_queue(self):
+        self.login("sup@test").post(f"/tasks/{self.gone}/status", data={"status": "בוצע"})
+        with A.app.app_context():
+            self.assertIsNone(A.db().execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (self.gone,)).fetchone())
