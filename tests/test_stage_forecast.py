@@ -51,6 +51,20 @@ class InvoiceReaderTests(unittest.TestCase):
         self.assertEqual(r["items"][1]["chapter"], "עבודות בטון התבור 44")
         self.assertEqual((r["items"][1]["pct"], r["items"][1]["prev"], r["items"][1]["amount"]), (80, 0, 1016435))
 
+    def test_price_index_linkage_is_read_apart_from_retention(self):
+        v = lambda t: t[::-1]
+        page = "\n".join([
+            "10/2026 " + v("לתאריך") + " 20 " + v("דוח חשבון חלקי מספר"),
+            "12,548,021.00 13,294,311.00 746,290.00 " + v("סכום לחישוב התייקרויות"),
+            "13,426,883.77 14,245,557.18 818,673.41 " + v("סכום כולל התייקרויות"),
+            "13,817,563.58 14,615,770.16 798,206.58 " + v('סכום לתשלום ללא מע"מ'),
+            "514,000.00 4,112,000.00 80.00 70.00 5,140,000.00 1.00 " + v("עבודות חפירה") + " 01.01.01.001",
+        ])
+        with mock.patch.object(R.pdfplumber, "open", return_value=_PDF([_Page(page)])):
+            tot = R.read_invoice(b"x")["totals"]
+        self.assertEqual(tot["index"], {"prev": 878862.77, "cum": 951246.18, "month": 72383.41})
+        self.assertEqual(tot["pay"]["cum"], 14615770.16)
+
     def test_other_code_shapes_extra_works_and_references(self):
         v = lambda t: t[::-1]
         page = "\n".join([
@@ -440,6 +454,54 @@ class PlanVsPaidTests(AppTestCase):
         self.assertGreater(pvp["plan_now"], 0)
         self.assertIsNone(pvp["paid"][-1])  # no invoice yet for the months to come
 
+    def test_lift_pit_casting_is_not_lift_work(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount, cum) "
+                      "SELECT 1, invoice_no, '12.01.01.003', 'מעליות', 'הרכבת התא', 0, 1000, 0 FROM invoices")
+            d.execute("INSERT OR REPLACE INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,'מעליות','x')")
+            add = lambda name, st, fn: d.execute("INSERT INTO schedule_acts(site_id, building, name, planned_start, "
+                                                 "planned_end) VALUES (1,'44',?,?,?)", (name, st, fn))
+            add("יציקת רצפה וקירות מעלית ובורות שאיבה", "2026-01-01", "2026-01-10")
+            self.assertIn("מעליות", A.plan_vs_paid(1)["unlinked"])
+            add("התקנת מעליות", "2027-01-01", "2027-02-01")
+            row = {r["label"]: r for r in A.plan_vs_paid(1)["rows"]}["מעליות"]
+        self.assertEqual((row["acts"], row["plan"]), (1, 0))
+
+    def test_price_index_linkage_is_shown_and_not_in_the_comparison(self):
+        with A.app.app_context():
+            before = A.plan_vs_paid(1)["paid_now"]
+        c = self.login("sup@test")
+        self.assertIn("העלו שוב את החשבון הזה", c.get("/sites/1/payments").get_data(as_text=True))
+        with A.app.app_context():
+            A.db().execute("UPDATE invoices SET index_cum=2769646.49, index_month=313540.58, pay_cum=43573598.20")
+            A.db().commit()
+            self.assertEqual(A.plan_vs_paid(1)["paid_now"], before)
+        h = c.get("/sites/1/payments").get_data(as_text=True)
+        for x in ("2,769,646", "313,541", "43,573,598"):
+            self.assertIn(x, h)
+
+    def test_paid_total_is_explained(self):
+        """The invoice's cumulative total, less advances and chapters not in the schedule, is what is compared."""
+        with A.app.app_context():
+            d = A.db()
+            no = d.execute("SELECT invoice_no FROM invoices ORDER BY month DESC LIMIT 1").fetchone()[0]
+            d.execute("UPDATE invoice_items SET cum = amount * pct / 100")
+            for code, ch, desc, amt in (("12.01.01.001", "מעליות", "הזמנת המעלית - כנגד ערבות", 700),
+                                        ("15.01.01.001", "עבודות מתועשות", "לוחות", 72)):
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount, cum) "
+                          "VALUES (1,?,?,?,?,100,?,?)", (no, code, ch, desc, amt, amt))
+                d.execute("INSERT OR REPLACE INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,?,'x')", (ch,))
+            d.commit()
+            pvp = A.plan_vs_paid(1)
+        b = pvp["bridge"]
+        self.assertAlmostEqual(b["advance"], 700)
+        self.assertAlmostEqual(b["other"], 72)
+        self.assertAlmostEqual(b["total"] - b["advance"] - b["other"], pvp["paid_now"])
+        h = self.login("sup@test").get("/sites/1/plan-vs-paid").get_data(as_text=True)
+        self.assertIn("פחות מקדמות 700 ₪", h)
+        self.assertIn("עבודות מתועשות", h)
+
     def test_next_processes_and_reminder(self):
         with A.app.app_context():
             procs = A.next_processes(1)
@@ -538,6 +600,21 @@ class BuildingMapTests(AppTestCase):
         self.assertEqual(f1["עבודות טייח"]["pct"], 0)  # no plaster before the floor's skeleton is done
         self.assertEqual(b1["חשמל"]["state"], "next")  # the floor is ready and the trade is busy elsewhere
         self.assertEqual(f2["חשמל"]["state"], "")
+
+    def test_area_items_count_beside_items_that_name_a_floor(self):
+        """Waterproofing names two floors (ground, roof) and has basement items too: those are not dropped."""
+        with A.app.app_context():
+            d = A.db()
+            for code, desc, p in (("03.01.01.002", "איטום קירות מרתף", 55), ("03.01.01.003", "איטום קומת קרקע", 0),
+                                  ("03.01.01.004", "איטום גגות ומרפסות", 0)):
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                          "VALUES (1,1,?,'עבודות איטום',?,?,1000)", (code, desc, p))
+            d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,'עבודות איטום','x')")
+            d.commit()
+            bm = A.building_map(1)
+        self.assertEqual(self.cells(bm, "b1")["עבודות איטום"]["pct"], 55)
+        self.assertEqual(self.cells(bm, "g")["עבודות איטום"]["pct"], 0)
+        self.assertNotIn("עבודות איטום", self.cells(bm, "f1"))  # no item for the apartments' floors
 
     def test_decisions_pinned_and_sent(self):
         with A.app.app_context():

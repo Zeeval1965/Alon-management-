@@ -685,6 +685,10 @@ def init_db():
                  "ALTER TABLE invoices ADD COLUMN contract_month REAL",
                  "ALTER TABLE invoices ADD COLUMN pay_month REAL",
                  "ALTER TABLE invoices ADD COLUMN extras_cum REAL",
+                 # price-index linkage (הצמדות) of the invoice, and its cumulative sum to pay before VAT
+                 "ALTER TABLE invoices ADD COLUMN index_cum REAL",
+                 "ALTER TABLE invoices ADD COLUMN index_month REAL",
+                 "ALTER TABLE invoices ADD COLUMN pay_cum REAL",
                  "ALTER TABLE tasks ADD COLUMN work_kind TEXT",
                  "ALTER TABLE tasks ADD COLUMN parent_manual INTEGER DEFAULT 0",
                  "ALTER TABLE meetings ADD COLUMN original_path TEXT",
@@ -3615,6 +3619,7 @@ def site_kpis(site_id):
         "awaiting_approval": sum(1 for t in open_t if t["status"] == "ממתינה לאישור"),
         "aged_over_30": sum(1 for t in open_t if aged(t)),
         "closed": sum(1 for t in tasks if t["status"] in closed_names),
+        "info": sum(1 for t in tasks if t["status"] not in open_names and t["status"] not in closed_names),
     }
 
 
@@ -3954,7 +3959,27 @@ def _error_page(code, title, text):
 
 @app.errorhandler(403)
 def _forbidden(_):
-    return _error_page(403, "אין הרשאה", "הדף או הפעולה האלה אינם פתוחים לתפקיד שלך באתר.")
+    return _error_page(403, "אין הרשאה", "הדף או הפעולה האלה אינם פתוחים לתפקיד שלך באתר." + _who_may_open())
+
+
+def _who_may_open():
+    """For a refused page: which site roles may open it, by the rule that refused it (access_decision). Empty when
+    the refusal is not about the role (the page itself refused this one action)."""
+    me, endpoint = current_contact(), request.endpoint
+    if me is None or endpoint is None:
+        return ""
+    if me["is_guest"]:
+        return " קישור לשעה מיועד לצפייה בלבד באתר אחד."
+    if access_decision(me, endpoint, request.view_args, request.method) != 403:
+        return ""
+    if endpoint in MANAGER_ENDPOINTS:
+        roles = list(SITE_LEAD_ROLES)
+    else:
+        section, site_id = SECTION_OF.get(endpoint), _site_of_args(request.view_args)
+        write = request.method == "POST" or endpoint in MANAGER_PAGES
+        known = set(ROLE_READ) | set(ROLE_WRITE) | set(EDIT_ROLES)
+        roles = sorted(r for r in known if section and section in role_sections(r, write, site_id))
+    return " מי שרשאי: " + ", ".join(roles + ["מנהל האפליקציה"]) + "."
 
 
 @app.errorhandler(404)
@@ -10350,7 +10375,7 @@ def site_view(site_id):
 {% else %}<p class="note">אין כרגע דבר שמחכה לטיפולך.</p>{% endif %}
 <h3 class="sshead">נתונים כלליים</h3>
 <a class="srow" href="{{ url_for('site_search', site_id=s['id'], view='open') }}" title="כל הסטטוסים הפתוחים (פתוחה, בטיפול, מעקב ועוד), כולל תתי-משימות"><span>משימות פתוחות <small>כל הסטטוסים הפתוחים, כולל תתי-משימות</small></span><b data-live="open">{{ kp.open }}</b></a>
-<a class="srow sdone" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><span>הושלמו <b data-live="closed">{{ kp.closed }}</b> <small>מתוך {{ kp.open + kp.closed }} משימות נסגרו (בוצע, החלטה או בוטלה)</small></span><span class="pbar"><span style="width:{{ pct }}%"></span></span></a>
+<a class="srow sdone" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><span>הושלמו <b data-live="closed">{{ kp.closed }}</b> <small>מתוך {{ kp.open + kp.closed }} משימות נסגרו (בוצע, החלטה או בוטלה){% if kp.info %}. בלי {{ kp.info }} לידיעה, שאינן לטיפול; בחיפוש מופיעות כל {{ kp.open + kp.closed + kp.info }}{% endif %}</small></span><span class="pbar"><span style="width:{{ pct }}%"></span></span></a>
 {% if months_strip %}<div class="srow smonth"><span>חודש ביצוע נוכחי: <b>{{ month_txt }}</b></span><span class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</span></div>{% endif %}
 <p class="note live-strip"><span class="live-dot"></span> עודכן <span id="live-time">{{ now_txt }}</span></p>
 </aside></div>
@@ -14860,7 +14885,7 @@ def invoice_check(site_id):
                 issues.append(f"סכום הסעיפים שונה מסיכום החשבון ב-{cum - want:,.0f} ₪")
         rows.append({"no": r["invoice_no"], "month": f"{r['month'][5:]}/{r['month'][:4]}", "n": n,
                      "month_amount": r["contract_month"], "cum": r["contract_cum"] if r["contract_cum"] is not None else cum,
-                     "pay": r["pay_month"], "match": match, "issues": issues})
+                     "pay": r["pay_month"], "index": r["index_month"], "match": match, "issues": issues})
         prev = r
     chapters = {}
     for code, v in pct.items():
@@ -14953,10 +14978,13 @@ def site_payments(site_id):
                     tot = inv.get("totals", {})
                     extras = sum(tot[k]["cum"] for k in invoice_reader.EXTRAS if k in tot)
                     db().execute("INSERT OR REPLACE INTO invoices(site_id, invoice_no, month, file_name, created_at, "
-                                 "contract_cum, contract_month, pay_month, extras_cum) VALUES (?,?,?,?,?,?,?,?,?)",
+                                 "contract_cum, contract_month, pay_month, extras_cum, index_cum, index_month, pay_cum) "
+                                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                                  (site_id, inv["no"], inv["month"], name, dt.datetime.now().isoformat(timespec="minutes"),
                                   tot.get("contract", {}).get("cum"), tot.get("contract", {}).get("month"),
-                                  tot.get("pay", {}).get("month"), extras))
+                                  tot.get("pay", {}).get("month"), extras,
+                                  tot.get("index", {}).get("cum"), tot.get("index", {}).get("month"),
+                                  tot.get("pay", {}).get("cum")))
                     for i in inv["items"]:
                         db().execute("INSERT OR REPLACE INTO invoice_items(site_id, invoice_no, code, chapter, "
                                      "description, pct, amount, cum) VALUES (?,?,?,?,?,?,?,?)",
@@ -14974,7 +15002,7 @@ def site_payments(site_id):
             flash("✗ " + x)
         return redirect(url_for("site_payments", site_id=site_id))
     hist = approved_history(site_id)
-    invoices = db().execute("SELECT invoice_no, month FROM invoices WHERE site_id=? ORDER BY month DESC, invoice_no DESC",
+    invoices = db().execute("SELECT invoice_no, month, index_cum, index_month, pay_cum FROM invoices WHERE site_id=? ORDER BY month DESC, invoice_no DESC",
                             (site_id,)).fetchall()
     buildings = db().execute("SELECT building, COUNT(*) AS n FROM schedule_acts WHERE site_id=? GROUP BY building "
                              "ORDER BY building", (site_id,)).fetchall()
@@ -15072,8 +15100,10 @@ def site_payments(site_id):
 </div>
 <div class="side">
 {% if invoices %}<div class="box"><h3>חשבון {{ invoices[0]['invoice_no'] }} · {{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }}</h3><div class="sum">
-<div><b>{{ '{:,.0f}'.format(tot.cum) }}</b><small>מצטבר ₪ ({{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%)</small></div><div><b>{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</b><small>החודש ₪</small></div>
-{% if not pending %}<div><b>{{ counts['now'] }}</b><small>סעיפים בביצוע</small></div><div><b>{{ counts['next'] }}</b><small>הבאים בתור</small></div><div><b>{{ counts['stalled'] }}</b><small>נעצרו</small></div><div><b>{{ counts['done'] }}</b><small>שולמו במלואם</small></div>{% endif %}</div></div>{% endif %}
+<div><b>{{ '{:,.0f}'.format(tot.cum) }}</b><small>מצטבר ₪ ({{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%), כולל מקדמות</small></div><div><b>{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</b><small>החודש ₪</small></div>
+{% if not pending %}<div><b>{{ counts['now'] }}</b><small>סעיפים בביצוע</small></div><div><b>{{ counts['next'] }}</b><small>הבאים בתור</small></div><div><b>{{ counts['stalled'] }}</b><small>נעצרו</small></div><div><b>{{ counts['done'] }}</b><small>שולמו במלואם</small></div>{% endif %}
+{% if invoices[0]['index_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['index_cum']) }}</b><small>הצמדות למדד, מצטבר ₪</small></div><div><b>{{ '{:,.0f}'.format(invoices[0]['index_month']) }}</b><small>הצמדות החודש ₪</small></div>{% endif %}</div>
+<p class="note" style="margin:6px 0 0">{% if invoices[0]['index_cum'] is not none %}המצטבר למעלה הוא במחירי החוזה, בלי הצמדות{% if invoices[0]['pay_cum'] is not none %}. לתשלום מצטבר לפי החשבון, לפני מע"מ: {{ '{:,.0f}'.format(invoices[0]['pay_cum']) }} ₪{% endif %}.{% else %}המצטבר הוא במחירי החוזה, בלי הצמדות. כדי לראות כאן את ההצמדות, העלו שוב את החשבון הזה (הוא יוחלף).{% endif %}</p></div>{% endif %}
 {% if due %}<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;font-weight:600;margin:0">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}. החשבון תמיד מתייחס לחודש הקלנדרי הקודם, ומועלה אחרי ה-{{ due_day }} בחודש.</p>{% endif %}
 <form method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
@@ -15087,8 +15117,8 @@ def site_payments(site_id):
 <h2 id="check-h">בקרת קליטה לפי חודשים</h2>
 <p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו ואין חודש חסר. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
 <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:0.875rem;background:#fff;white-space:nowrap">
-<thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
-{% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓ להעלות שוב להשוואה{% endif %}</td></tr>{% endfor %}
+<thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>הצמדות החודש</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
+{% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.index) if r.index is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓ להעלות שוב להשוואה{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 <details style="margin:10px 0"><summary>אחוז ששולם לפי פרק וחודש</summary>
 <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:0.8125rem;background:#fff;white-space:nowrap">
@@ -15106,7 +15136,8 @@ _SCHEDULE_TRADES = {
     "בטון": ("טפסנות", "יציקה", "זיון", "קירות ותקרה"), "טייח": ("טיח", "שפכטל"), "טיח": ("טיח", "שפכטל"),
     "צבע": ("צבע",), "מסגרות": ("מסגרות", "משקופי פלדה"), "נגרות": ("נגרות",), "ריצוף": ("ריצוף",),
     "חיפוי": ("חיפוי",), "איטום": ("איטום",), "אינסטלציה": ("אינסטלציה", "אמבטיה", "אסלות", "מקלחונים"),
-    "חשמל": ("חשמל", "תאורה"), "אלומיניום": ("אלומיניום", "חלונות"), "מיזוג": ("מיזוג",), "מעליות": ("מעלית",),
+    "חשמל": ("חשמל", "תאורה"), "אלומיניום": ("אלומיניום", "חלונות"), "מיזוג": ("מיזוג",), "מעליות": ("התקנת מעליות", "מעליות רכב"),
+    # the lift's own work only: casting the pit and the shaft ('יציקת רצפה וקירות מעלית') is concrete
     "פיתוח": ("פיתוח",), "חפירה": ("חפירה",), "דיפון": ("דיפון",), "הריסה": ("הריסה",)}
 
 
@@ -15236,9 +15267,17 @@ def plan_vs_paid(site_id, hist=None):
                              if 0 < p and not (p >= 99.5 and rows[-1]["plan"] >= 99.5) else None)
     unlinked = sorted(label[ch] or "ללא פרק" for ch in by_ch if ch not in sched)
     i_now = months.index(last_month)
+    # from the invoice's cumulative total to what is compared with the schedule: less advances, less chapters not in it
+    table = invoice_chapter_table(site_id)
+    total = sum(c["cum"] or 0 for c in table)
+    advance = sum(it["amount"] * min(adv[c], it["pct"].get(inv[-1][0], 0)) / 100 for c, it in hist["items"].items())
+    other = total - advance - pay[i_now]
+    bridge = {"total": total, "advance": advance, "other": other if other >= 1 else 0,
+              "other_names": sorted(label.get(c["name"], c["name"]) or "ללא פרק" for c in table
+                                    if (c["cum"] or 0) >= 1 and c["name"] not in sched)} if other > -1 else None
     ahead = next((k for k, v in enumerate(plan) if v >= pay[i_now] - 1), None)
     return {"months": months, "plan": plan, "paid": pay, "rows": rows, "unlinked": unlinked, "now": i_now,
-            "month": last_month, "plan_now": plan[i_now], "paid_now": pay[i_now],
+            "month": last_month, "bridge": bridge, "plan_now": plan[i_now], "paid_now": pay[i_now],
             "ahead": None if ahead is None else ahead - i_now, "reach_month": months[ahead] if ahead is not None else None}
 
 
@@ -15411,11 +15450,11 @@ def building_map(site_id):
         if ch in skel_all or _building(label[ch]) or _building(ch) or "מסיר" in label[ch]:
             continue  # a building's own chapter is the skeleton; handovers are not a trade on the floors
         per_floor = by_floor(codes)
-        if len(per_floor) >= 2:
-            trades[ch] = {"floors": per_floor}
-            continue
-        zones = {}
+        # items that name a floor count on it; the chapter's other items ('איטום קירות מרתף') still count by area
+        zones = {"floors": per_floor} if len(per_floor) >= 2 else {}
         for c in codes:
+            if "floors" in zones and fk[c]:
+                continue
             z = _item_zone(hist["items"][c]["desc"])
             if z:
                 zones.setdefault(z, []).append(c)
@@ -15434,8 +15473,8 @@ def building_map(site_id):
         """The trade's percent on the floor; None when no item of it is for the floor. An item that names the
         floor counts as paid. Otherwise by area: work of the area's items counts only on a floor whose skeleton is
         done; an item laid in the concrete counts on its own only while the floor's concrete is being cast."""
-        if "floors" in trades[ch]:
-            return trades[ch]["floors"].get(key)
+        if key in trades[ch].get("floors", {}):
+            return trades[ch]["floors"][key]
         zone_items, pour = trades[ch].get(_floor_zone(key), []), trades[ch].get("pour", [])
         if key == "raft":  # the raft is the floor of the lowest basement: only work on a floor slab is there
             zone_items = [c for c in zone_items if any(w in hist["items"][c]["desc"] for w in RAFT_WORDS)]
@@ -15540,6 +15579,7 @@ def plan_vs_paid_page(site_id):
 <div><b>{{ '{:,.0f}'.format(pvp.paid_now) }}</b><small>שולם בפועל ₪</small></div>
 {% if pvp.ahead is not none %}<div><b style="color:{{ '#1E7A46' if pvp.ahead >= 0 else '#B54708' }}">{% if pvp.ahead > 0 %}{{ pvp.ahead }} חודשים{% elif pvp.ahead < 0 %}{{ -pvp.ahead }} חודשים{% else %}בזמן{% endif %}</b><small>{% if pvp.ahead > 0 %}הפרויקט מקדים את הלוח: מה ששולם היה אמור להגיע רק ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}{% elif pvp.ahead < 0 %}הפרויקט מאחר אחרי הלוח: מה ששולם היה אמור להגיע כבר ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}{% else %}לפי הלוח{% endif %}</small></div>{% endif %}
 <div><b style="color:{{ '#1E7A46' if pvp.paid_now >= pvp.plan_now else '#B54708' }}">{{ '+' if pvp.paid_now >= pvp.plan_now else '−' }}{{ '{:,.0f}'.format((pvp.paid_now - pvp.plan_now)|abs) }}</b><small>{{ 'התשלום מקדים את הלוח' if pvp.paid_now >= pvp.plan_now else 'התשלום מאחר אחרי הלוח' }} ₪</small></div></div>
+{% if pvp.bridge and (pvp.bridge.advance >= 1 or pvp.bridge.other) %}<p class="note" style="margin:0 0 12px">איך הגענו ל"שולם בפועל": מצטבר בחשבון {{ '{:,.0f}'.format(pvp.bridge.total) }} ₪{% if pvp.bridge.advance >= 1 %}, פחות מקדמות {{ '{:,.0f}'.format(pvp.bridge.advance) }} ₪{% endif %}{% if pvp.bridge.other %}, פחות {{ '{:,.0f}'.format(pvp.bridge.other) }} ₪ בפרקים שאינם בלוח{% if pvp.bridge.other_names %} ({{ pvp.bridge.other_names|join(', ') }}){% endif %}{% endif %} = {{ '{:,.0f}'.format(pvp.paid_now) }} ₪. הסכומים במחירי החוזה, בלי הצמדות למדד, כמו הלוח.</p>{% endif %}
 <div class="two"><div class="box">
 <h2 id="curve-h" style="margin:0 0 6px;font-size:1.125rem">מתוכנן מול שולם, חודש אחרי חודש</h2>
 <svg viewBox="0 0 {{ curve.w }} {{ curve.h }}" role="img" aria-label="עקומת מתוכנן מול שולם">

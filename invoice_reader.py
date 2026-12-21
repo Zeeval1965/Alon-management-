@@ -32,7 +32,7 @@ def _label(text):
 
 def read_invoice(data):
     """{"no", "month" ('YYYY-MM'), "items": [{"code", "chapter", "description", "pct", "prev", "amount", "cum"}],
-    "totals": {"contract"|"pay": {"prev", "cum", "month"}}}. pct is the cumulative percent paid, prev the one of the
+    "totals": {"contract"|"pay"|"index": {"prev", "cum", "month"}}}. pct is the cumulative percent paid, prev the one of the
     invoice before, cum the cumulative amount; totals are the invoice's own summary (contract items, and the sum to
     pay before VAT), to check the items against. Raises ValueError when the file is not
     such an invoice."""
@@ -55,9 +55,15 @@ def read_invoice(data):
         label = _label(l)
         n = _nums(l)
         # summary page: 'previous cumulative, current cumulative, this invoice' then the label
-        if len(n) >= 3 and label in ("סעיפי חוזה", 'סכום לתשלום ללא מע"מ') + EXTRAS:
-            key = {"סעיפי חוזה": "contract", 'סכום לתשלום ללא מע"מ': "pay"}.get(label, label)
+        keys = {"סעיפי חוזה": "contract", 'סכום לתשלום ללא מע"מ': "pay", "סכום לחישוב התייקרויות": "index_base",
+                "סכום כולל התייקרויות": "index_with", **{e: e for e in EXTRAS}}
+        if len(n) >= 3 and label in keys:
+            key = keys[label]
             totals.setdefault(key, {"prev": n[0], "cum": n[1], "month": n[2]})
+    # price-index linkage (הצמדות): the sum with it, less the sum it is computed on; retention and VAT come after
+    base, linked = totals.pop("index_base", None), totals.pop("index_with", None)
+    if base and linked:
+        totals["index"] = {k: round(linked[k] - base[k], 2) for k in base}
     items, pending, seen = [], [], set()
     for l in lines:
         m = CODE.search(l)
