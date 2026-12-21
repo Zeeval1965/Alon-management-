@@ -102,7 +102,7 @@ class HiddenWhenNotAllowedTests(AppTestCase):
 
 class GuestTests(AppTestCase):
     def _guest_link(self):
-        html = self.login("admin@test").post("/sites/1/guest-link").get_data(as_text=True)
+        html = self.login("admin@test").post("/sites/1/guest-link", data={"full": "1"}).get_data(as_text=True)
         return re.search(r"/guest/([\w-]+)", html).group(1)
 
     def test_expired_guests_are_removed(self):

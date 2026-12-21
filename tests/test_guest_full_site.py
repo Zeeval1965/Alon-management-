@@ -23,7 +23,7 @@ class GuestFullSiteTests(AppTestCase):
             self.other = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at) "
                                    "VALUES (2, '2026-12-01#1', 'חשמל', 'OTHERSITE', 'פתוחה', '2026-11-01')").lastrowid
             d.commit()
-        html = self.login("admin@test").post("/sites/1/guest-link").get_data(as_text=True)
+        html = self.login("admin@test").post("/sites/1/guest-link", data={"full": "1"}).get_data(as_text=True)
         self.token = re.search(r"/guest/([\w-]+)", html).group(1)
         self.g = A.app.test_client()
         self.g.get(f"/guest/{self.token}")
