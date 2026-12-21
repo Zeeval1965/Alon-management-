@@ -199,6 +199,18 @@ CREATE TABLE IF NOT EXISTS invoice_items (
 CREATE TABLE IF NOT EXISTS chapter_links (
   site_id INTEGER NOT NULL, chapter TEXT NOT NULL, topic TEXT NOT NULL, PRIMARY KEY(site_id, chapter)
 );
+-- the refinement after an invoice is taken in: the schedule activities a chapter follows ('' = not in the schedule;
+-- 'trade:X' = a known trade; else words of the activity's name), a floor whose jump the supervisor did not confirm,
+-- and which invoices were reviewed
+CREATE TABLE IF NOT EXISTS chapter_schedule_links (
+  site_id INTEGER NOT NULL, chapter TEXT NOT NULL, link TEXT NOT NULL, invoice_no INTEGER, PRIMARY KEY(site_id, chapter)
+);
+CREATE TABLE IF NOT EXISTS floor_holds (
+  site_id INTEGER NOT NULL, invoice_no INTEGER NOT NULL, code TEXT NOT NULL, PRIMARY KEY(site_id, invoice_no, code)
+);
+CREATE TABLE IF NOT EXISTS invoice_reviews (
+  site_id INTEGER NOT NULL, invoice_no INTEGER NOT NULL, done_at TEXT, done_by TEXT, PRIMARY KEY(site_id, invoice_no)
+);
 CREATE TABLE IF NOT EXISTS item_advances (
   site_id INTEGER NOT NULL, code TEXT NOT NULL, pct REAL NOT NULL, PRIMARY KEY(site_id, code)
 );
@@ -3352,7 +3364,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -3707,7 +3719,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "building_map_page", "next_meeting_view"}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view"}
 
 
 def _site_of_args(view_args):
@@ -4006,7 +4018,7 @@ def _forbidden(_):
 
 
 SCREEN_NAMES = {"admin_overview": "ניהול כללי", "site_manage": "כלים", "plan_vs_paid_page": "לוח זמנים מול תשלומים",
-                "building_map_page": "מפת בניינים", "site_payments": "חשבונות ולוח זמנים", "site_weekly": "סיכום שבועי",
+                "building_map_page": "מפת בניינים", "site_payments": "חשבונות ולוח זמנים", "invoice_refine": "דיוק חשבון", "site_weekly": "סיכום שבועי",
                 "contacts": "אנשי קשר", "contact_edit": "כרטיס איש קשר", "task_edit": "עריכת משימה",
                 "meeting_view": "פרוטוקול", "task_view": "כרטיס משימה"}
 
@@ -8874,7 +8886,7 @@ def _side_menu():
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint or (endpoint == "site_payments" and request.endpoint in
-                                                                         ("plan_vs_paid_page", "building_map_page"))
+                                                                         ("plan_vs_paid_page", "building_map_page", "invoice_refine"))
                                  or (endpoint == "site_search" and request.endpoint == "task_view"),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else 0})
@@ -14857,7 +14869,8 @@ def approved_history(site_id):
         return None
     ok = approved_chapters(site_id)
     items = {c: it for c, it in hist["items"].items() if it["chapter"] in ok}
-    return dict(hist, items=items) if items else None
+    holds = {(r[0], r[1]) for r in db().execute("SELECT invoice_no, code FROM floor_holds WHERE site_id=?", (site_id,))}
+    return dict(hist, items=items, holds=holds) if items else None
 
 
 PAY_STATE_LABEL = {"now": "בביצוע", "next": "הבא בתור", "stalled": "נעצר", "done": "שולם במלואו"}
@@ -15067,7 +15080,7 @@ def site_payments(site_id):
             audit(site_id, "אישור חלוקת החשבון לפרקים", "; ".join(n or "ללא פרק" for n in names))
             db().commit()
             flash("✓ החלוקה לפרקים אושרה. מעכשיו החשבונות משמשים בניבוי")
-            return redirect(url_for("site_payments", site_id=site_id))
+            return redirect(url_for("invoice_refine" if refine_waiting(site_id) else "site_payments", site_id=site_id))
         done, failed = [], []
         for f in request.files.getlist("files"):
             if not f or not f.filename:
@@ -15114,7 +15127,9 @@ def site_payments(site_id):
             flash("✓ " + x)
         for x in failed:
             flash("✗ " + x)
-        return redirect(url_for("site_payments", site_id=site_id))
+        took = any(x.startswith("חשבון") for x in done)
+        ready = took and not pending_chapters(site_id) and refine_waiting(site_id)  # new chapters are approved first
+        return redirect(url_for("invoice_refine" if ready else "site_payments", site_id=site_id))
     hist = approved_history(site_id)
     invoices = db().execute("SELECT invoice_no, month, index_cum, index_month, pay_cum FROM invoices WHERE site_id=? ORDER BY month DESC, invoice_no DESC",
                             (site_id,)).fetchall()
@@ -15186,7 +15201,7 @@ def site_payments(site_id):
 .pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:0.8125rem}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
-<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a>{% if buildings and not pending %} · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}"><b>לוח זמנים מול תשלומים</b></a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}"><b>מפת בניינים</b></a>{% endif %}</p>
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a>{% if buildings and not pending %} · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}"><b>לוח זמנים מול תשלומים</b></a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}"><b>מפת בניינים</b></a>{% endif %}{% if refine %} · <a href="{{ url_for('invoice_refine', site_id=s['id']) }}"><b>{{ 'חשבון ' ~ refine_waits[0] ~ ' מחכה לדיוק' if refine_waits else 'דיוק החשבון האחרון' }}</b></a>{% endif %}</p>
 <div class="grid"><div>
 {% if pending %}
 <h2 id="approve-h" style="margin-top:0">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
@@ -15241,7 +15256,8 @@ def site_payments(site_id):
 </tbody></table></div></details>
 {% endif %}
 </div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
-                pending=pending, first_time=first_time, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check)
+                pending=pending, first_time=first_time, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check,
+                refine=bool(approved_history(site_id)), refine_waits=refine_waiting(site_id))
 
 
 # The schedule's activities of a chapter's trade: a chapter of the invoice is tied to the schedule's activities whose
@@ -15278,11 +15294,14 @@ def chapter_schedule(site_id, hist):
             continue
         acts.append((a["building"], a["name"] or "", st, max(st, fn)))
     out = {}
+    linked = {r[0]: r[1] for r in db().execute("SELECT chapter, link FROM chapter_schedule_links WHERE site_id=?", (site_id,))}
     for ch in {it["chapter"] for it in hist["items"].values()}:
         text = " ".join({ch, next((it.get("label", ch) for it in hist["items"].values() if it["chapter"] == ch), ch)})
         words = [w for k, ws in _SCHEDULE_TRADES.items() if k in text for w in ws]
         if "חרש" in text or "תלית" in text:  # heavy steel to hang the building over the excavation: the dig's stage
             words = ["חפירה", "דיפון"]
+        if ch in linked:  # the supervisor's answer when an invoice was taken in
+            words = _SCHEDULE_TRADES.get(linked[ch][6:], ()) if linked[ch].startswith("trade:") else [linked[ch]] if linked[ch] else []
         b = _building(text)
         hit = [(st, fn) for bb, name, st, fn in acts if words and any(w in name for w in words) and (not b or bb == b)]
         if hit:
@@ -15559,12 +15578,16 @@ def skeleton_floors(hist, upto=None, marked=None):
     invoice number given (the last one by default), advances left out. One building without a number in the invoice is
     named ''. ({}, {}, pct) when the invoice does not break the skeleton down by floor."""
     last = hist["invoices"][-1][0] if upto is None else upto
-    pct = {}
+    nos = [no for no, _m in hist["invoices"]]
+    before = nos[nos.index(last) - 1] if last in nos[1:] else None
+    holds, pct = hist.get("holds") or (), {}
     for code, it in hist["items"].items():
         a = min(100.0, max(0.0, advance_pct(marked or {}, code, it["desc"])))
         if a >= 100:
             continue
-        pct[code] = max(0.0, it["pct"].get(last, 0) - a) * 100 / (100 - a)
+        # a jump the supervisor did not confirm: the floor stays where the invoice before had it
+        no = before if (last, code) in holds else last
+        pct[code] = max(0.0, it["pct"].get(no, 0) - a) * 100 / (100 - a)
     by_ch = {}
     for code in pct:
         by_ch.setdefault(hist["items"][code]["chapter"], []).append(code)
@@ -15868,6 +15891,229 @@ def _curve_svg(pvp, w=1000, h=280, pad=36):
     years = [(x(i), m[:4]) for i, m in enumerate(pvp["months"]) if m.endswith("-01")]
     return {"w": w, "h": h, "pad": pad, "plan": pts(pvp["plan"]), "paid": pts(pvp["paid"]), "years": years,
             "now_x": x(pvp["now"]), "top": top, "top_y": y(top)}
+
+
+# The refinement after an invoice is taken in (option ב, 21.12.2026): one page with the questions, the system's
+# suggestion already chosen, beside what changed since the month before.
+REFINE_JUMP = 50        # points a floor's skeleton gains in one invoice for the jump to be confirmed
+REFINE_ADVANCE = (10, 60)  # a first payment in this range, in round fives, may be an advance
+_PART_WORDS = {"קירות", "קיר", "תקרה", "תקרות", "רצפה", "דירות", "לוביים", "לובי", "ציבורי", "פנים", "חוץ", "קומה", "קומות", "מרתף",
+               "מרתפים", "גגות", "עבודות", "התקנת", "הרכבת", "הכנות", "לפי", "התקדמות", "כולל", "דקורטיביות", "אישור", "גמר"}
+
+
+def schedule_names(site_id):
+    """The schedule's activities without their floor, with how many there are of each: the choices for a chapter."""
+    c = Counter()
+    for r in db().execute("SELECT name FROM schedule_acts WHERE site_id=?", (site_id,)):
+        n = re.sub(r"\s*(?:קומ[הת]|קומות|מרתף|גג(?![א-ת])).*$", "", r[0] or "").strip(" -–,+")
+        if len(n) >= 3:
+            c[n] += 1
+    return c
+
+
+def suggest_schedule_word(site_id, items):
+    """The word of a chapter's items that names work in the schedule ('גבס'), by the money of the items that use it.
+    Words of building parts (קירות, תקרות) say nothing of the trade and are not suggested. '' when no word covers half
+    of the chapter's money: a chapter of extras mixes trades, and one of them does not speak for the rest."""
+    names = [r[0] or "" for r in db().execute("SELECT name FROM schedule_acts WHERE site_id=?", (site_id,))]
+    score = Counter()
+    for it in items:
+        for w in {x for x in re.findall(r"[א-ת]{3,}", it["desc"]) if x not in _PART_WORDS}:
+            if sum(1 for n in names if re.search(rf"(?<![א-ת]){w}(?![א-ת])", n)) >= 2:
+                score[w] += it["amount"] or 0
+    best = max(score, key=lambda w: (score[w], w)) if score else ""
+    return best if best and score[best] * 2 >= sum(it["amount"] or 0 for it in items) else ""
+
+
+def refine_questions(site_id, hist):
+    """The questions the latest invoice raises, each with its options and the answer chosen now (the supervisor's, or the
+    suggestion): a chapter being paid that follows nothing in the schedule, a first payment that may be an advance, and
+    a floor that jumped in one month."""
+    no = hist["invoices"][-1][0]
+    prev = hist["invoices"][-2][0] if len(hist["invoices"]) > 1 else None
+    out, items = [], hist["items"]
+    reviewed = db().execute("SELECT 1 FROM invoice_reviews WHERE site_id=? AND invoice_no=?", (site_id, no)).fetchone()
+    links = {r["chapter"]: r for r in db().execute("SELECT * FROM chapter_schedule_links WHERE site_id=?", (site_id,))}
+    names = schedule_names(site_id)
+    if names:
+        sched, by_ch = chapter_schedule(site_id, hist), {}
+        for code, it in items.items():
+            by_ch.setdefault(it["chapter"], []).append(it)
+        for ch, its in sorted(by_ch.items()):
+            mine = links.get(ch)
+            if (ch in sched and not mine) or (mine and mine["invoice_no"] != no) or not any(i["pct"].get(no, 0) for i in its):
+                continue
+            word = suggest_schedule_word(site_id, its)
+            current = mine["link"] if mine else word
+            paid = [i for i in its if i["pct"].get(no, 0)]
+            opts = ([{"v": word, "t": f"פעילויות {word} בלוח", "s": "ההצעה, לפי הנוסח של הסעיפים"}] if word else []) + [
+                {"v": "", "t": "לא מופיע בלוח", "s": "יישאר מחוץ לחישוב המצב מול הלוח" if word else
+                 "ההצעה: הסעיפים לא מצביעים על פעילות אחת בלוח"}]
+            out.append({"kind": "link", "key": ch, "title": f'לאיזה חלק בלוח הזמנים שייך הפרק "{its[0].get("label", ch) or "ללא פרק"}"?',
+                        "why": "הפרק משולם, ואין בלוח פעילות בשם הזה, ולכן הוא לא נספר במצב מול הלוח. שולמו: "
+                               + ", ".join(f"{i['desc']} {i['pct'][no]:g}%" for i in paid[:3]) + ".",
+                        "opts": opts, "value": current, "other": current not in [o["v"] for o in opts],
+                        "trades": sorted(k for k, ws in _SCHEDULE_TRADES.items() if any(w in n for n in names for w in ws)),
+                        "names": [n for n, k in names.most_common(80)]})
+    if prev is None:
+        return out  # nothing to compare the first invoice with
+    marked, skel = advance_pcts(site_id), {c for v in skeleton_floors(hist)[1].values() for c in v}
+    for code, it in sorted(items.items()):
+        a, b = it["pct"].get(prev, 0), it["pct"].get(no, 0)
+        text = f"{it.get('label', it['chapter'])} {it['desc']}"
+        if it["chapter"] in skel and _floor_key(it["desc"]):
+            if b - a >= REFINE_JUMP:
+                bld = _building(it.get("label", "")) or _building(it["chapter"])
+                floor = FLOOR_LABEL(_floor_key(it["desc"]))
+                name = f"{floor} בבניין {bld}" if bld else floor
+                out.append({"kind": "jump", "key": code, "title": f"{name}: השלד קפץ מ-{a:g}% ל-{b:g}% בחודש אחד. נכון?",
+                            "why": "מהאחוז הזה נקבע איזו קומה בביצוע ואיזו הבאה, ומה עולה לדף הראשי.",
+                            "opts": [{"v": "ok", "t": "נכון", "s": "הקומה מתקדמת לפי החשבון"},
+                                     {"v": "hold", "t": "לא מדויק", "s": "הקומה תישאר כמו בחשבון הקודם, עד החשבון הבא"}],
+                            "value": "hold" if (no, code) in (hist.get("holds") or ()) else "ok"})
+            continue
+        lift = "מעלי" in text
+        if a or not b or (is_advance_item(it["desc"]) and code not in marked):
+            continue
+        if not (lift or (REFINE_ADVANCE[0] <= b <= REFINE_ADVANCE[1] and b % 5 == 0)):
+            continue
+        # known on every site: elevators are paid a full advance, aluminium a half
+        usual = lift or ("אלומיני" in text and b == 50)
+        value = ("adv" if marked[code] > 0 else "work") if code in marked else ("adv" if usual else "work")
+        out.append({"kind": "adv", "key": code, "title": f'"{it["desc"]}": תשלום ראשון של {b:g}%. זו מקדמה או עבודה?',
+                    "why": f"{it.get('label', it['chapter'])}. " + ("מעליות משולמות בדרך כלל במקדמה מלאה, ואלומיניום בחצי. " if usual else
+                           "תשלום ראשון במספר עגול הוא לפעמים מקדמה. ") + "מקדמה לא נספרת כהתקדמות.",
+                    "opts": [{"v": "work", "t": "עבודה שבוצעה", "s": "תיספר כהתקדמות"},
+                             {"v": "adv", "t": f"מקדמה של {b:g}%", "s": "לא תיספר, החודש ובהמשך"}], "value": value, "pct": b})
+    for q in out:
+        q["answered"] = bool(reviewed)
+    return out
+
+
+def refine_waiting(site_id):
+    """(invoice number, month) of the latest invoice when its refinement was not done yet; None otherwise."""
+    hist = approved_history(site_id)
+    if not hist:
+        return None
+    no, month = hist["invoices"][-1]
+    done = db().execute("SELECT 1 FROM invoice_reviews WHERE site_id=? AND invoice_no=?", (site_id, no)).fetchone()
+    return None if done else (no, f"{month[5:]}/{month[:4]}")
+
+
+def invoice_changes(site_id, hist):
+    """What the latest invoice changed since the one before: the position against the schedule, the chapters that are
+    behind or moved, and the items that progressed most. None for a first invoice."""
+    if len(hist["invoices"]) < 2:
+        return None
+    no, prev = hist["invoices"][-1][0], hist["invoices"][-2][0]
+
+    def pos(h):
+        try:
+            return plan_vs_paid(site_id, h)
+        except ValueError:
+            return None
+    now, was = pos(hist), pos(dict(hist, invoices=hist["invoices"][:-1]))
+
+    def words(n):
+        return "לפי הלוח" if not n else f"{months_words(n)} לפני הלוח" if n > 0 else f"{months_words(-n)} בפיגור"
+    rows = []
+    if now and was and now["ahead"] is not None and was["ahead"] is not None:
+        rows.append({"name": "בסך הכל", "now": now["ahead"], "was": was["ahead"]})
+        old = {r["chapter"]: r["ahead"] for r in was["rows"]}
+        ch = [{"name": _short_trade(r["label"]), "now": r["ahead"], "was": old.get(r["chapter"])} for r in now["rows"]
+              if r["ahead"] is not None and (r["ahead"] < 0 or (old.get(r["chapter"]) not in (None, r["ahead"])))]
+        rows += sorted(ch, key=lambda x: x["now"])[:7]
+    for x in rows:
+        x["txt"], d = words(x["now"]), None if x["was"] is None else x["now"] - x["was"]
+        x["d"] = d
+        x["note"] = "" if d is None else "ללא שינוי" if d == 0 else f"בחודש הקודם: {words(x['was'])}"
+    moved = [(it["amount"] * (it["pct"].get(no, 0) - it["pct"].get(prev, 0)), it) for it in hist["items"].values()
+             if it["pct"].get(no, 0) != it["pct"].get(prev, 0)]
+    moved.sort(key=lambda x: -x[0])
+    return {"rows": rows, "n": len(moved), "moved": [
+        {"name": f"{_short_trade(it.get('label', it['chapter']))} · {it['desc']}", "a": round(it["pct"].get(prev, 0)),
+         "b": round(it["pct"].get(no, 0))} for _w, it in moved[:6]]}
+
+
+@app.route("/sites/<int:site_id>/payments/refine", methods=["GET", "POST"])
+def invoice_refine(site_id):
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), site_id):
+        abort(403)
+    hist = approved_history(site_id)
+    if not hist:
+        return redirect(url_for("site_payments", site_id=site_id))
+    no, month = hist["invoices"][-1]
+    qs = refine_questions(site_id, hist)
+    if request.method == "POST":
+        if request.form.get("invoice", type=int) != no:
+            flash("בינתיים נקלט חשבון חדש. אלה השאלות שלו.")
+            return redirect(url_for("invoice_refine", site_id=site_id))
+        said, names = [], schedule_names(site_id)
+        for i, q in enumerate(qs):
+            v = request.form.get(f"q{i}")
+            if v is None or request.form.get(f"k{i}") != q["key"]:
+                continue
+            if q["kind"] == "link":
+                v = request.form.get(f"o{i}", "") if v == "__other" else v
+                if v and v not in [o["v"] for o in q["opts"]] and v not in names and v[6:] not in q["trades"]:
+                    abort(400)
+                db().execute("INSERT OR REPLACE INTO chapter_schedule_links(site_id, chapter, link, invoice_no) VALUES (?,?,?,?)",
+                             (site_id, q["key"], v, no))
+            elif v not in [o["v"] for o in q["opts"]]:
+                abort(400)
+            elif q["kind"] == "adv":
+                db().execute("INSERT OR REPLACE INTO item_advances(site_id, code, pct) VALUES (?,?,?)",
+                             (site_id, q["key"], q["pct"] if v == "adv" else 0))
+            elif v == "hold":
+                db().execute("INSERT OR IGNORE INTO floor_holds(site_id, invoice_no, code) VALUES (?,?,?)", (site_id, no, q["key"]))
+            else:
+                db().execute("DELETE FROM floor_holds WHERE site_id=? AND invoice_no=? AND code=?", (site_id, no, q["key"]))
+            said.append(f"{q['title']} {v or 'לא מופיע בלוח'}")
+        me = current_contact()
+        db().execute("INSERT OR REPLACE INTO invoice_reviews(site_id, invoice_no, done_at, done_by) VALUES (?,?,?,?)",
+                     (site_id, no, dt.datetime.now().isoformat(timespec="minutes"),
+                      f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]))
+        audit(site_id, "דיוק אחרי קליטת חשבון", f"חשבון {no}: " + ("; ".join(said) or "אין שאלות"))
+        db().commit()
+        pos = schedule_position(site_id)
+        flash(f"✓ חשבון {no} דויק." + (f" המצב עכשיו: {pos['words']}." if pos else ""))
+        return redirect(url_for("site_today", site_id=site_id))
+    row = next((x for x in invoice_check(site_id)["rows"] if x["no"] == no), None)
+    done = db().execute("SELECT * FROM invoice_reviews WHERE site_id=? AND invoice_no=?", (site_id, no)).fetchone()
+    return page(f"דיוק חשבון {no}", REFINE_TPL, s=s, no=no, month=f"{month[5:]}/{month[:4]}", qs=qs, row=row, done=done,
+                ch=invoice_changes(site_id, hist), pending=len(pending_chapters(site_id)))
+
+
+REFINE_TPL = """
+<style>
+.rf{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);align-items:start}@media (min-width:1000px){.rf{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}}
+.rf .bx{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-width:0}.rf h2{margin:0;font-size:1.1875rem}
+.rf fieldset{border:0;border-top:1px solid #EEF0F3;margin:14px 0 0;padding:14px 0 0;min-width:0}.rf legend{float:inline-start;width:100%;padding:0;font-weight:700;font-size:1.0625rem;line-height:1.4}.rf legend+*{clear:both}
+.rf .op{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:8px;margin-top:10px}
+.rf .op label{display:flex;gap:12px;align-items:center;min-height:52px;padding:8px 14px;border:1px solid var(--line);border-radius:12px;cursor:pointer}.rf .op label:has(input:checked){outline:2px solid var(--brand);background:var(--brand-light)}
+.rf .op input{margin:0;width:20px;height:20px;flex:none;accent-color:var(--brand)}.rf .op small{display:block;color:var(--gray);font-size:.8125rem}.rf .op select{width:100%;margin-top:4px}
+.rf .ln{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:9px 0;border-top:1px solid #EEF0F3}.rf .ln small{grid-column:1/-1;color:var(--gray)}.rf .bad{color:var(--red)}.rf .good{color:#1E7A46}
+.rf .ok{display:block;border-radius:12px;padding:10px 14px;background:#E7F4EC;color:#1E7A46;font-weight:600;grid-column:1/-1}.rf .ok.no{background:#FEF0E6;color:#8A3D05}
+@media (max-width:999px){.rf .ok,.rf .chg{order:-1}}
+.rf .go{display:flex;gap:10px;flex-wrap:wrap;align-items:center;border-top:1px solid #EEF0F3;margin-top:16px;padding-top:14px}
+</style>
+<div class="rf">
+<div class="ok{{ ' no' if row and row.issues }}">{% if row and row.issues %}חשבון {{ no }} ({{ month }}) נקלט, וכדאי לבדוק: {{ row.issues|join(' · ') }}{% else %}✓ חשבון {{ no }} ({{ month }}) נקלט.{% if row and row.match %} סכום הסעיפים מתאים לסיכום החשבון.{% endif %}{% endif %}</div>
+<form method="post" class="bx"><input type="hidden" name="invoice" value="{{ no }}">
+<h2>{% if qs|length > 1 %}{{ qs|length }} שאלות לדיוק{% elif qs %}שאלה אחת לדיוק{% else %}אין שאלות החודש{% endif %}</h2>
+<p class="note" style="margin:2px 0 0">{% if done %}נבדק {{ done['done_at'][:10]|ddmmyy }} על ידי {{ done['done_by'] }}. אפשר לשנות תשובה ולשמור שוב.{% elif qs %}ההצעה של המערכת כבר מסומנת. משנים רק מה שלא נכון.{% else %}כל הפרקים המשולמים קשורים ללוח, ואין תשלום או קפיצה שדורשים בירור.{% endif %}</p>
+{% if pending %}<p class="note">יש פרקים חדשים בחשבון שמחכים לאישור, ועד אז אינם נכללים כאן. <a href="{{ url_for('site_payments', site_id=s['id']) }}">לאישור הפרקים</a></p>{% endif %}
+{% for q in qs %}{% set i = loop.index0 %}<fieldset><legend>{{ loop.index }}. {{ q.title }}</legend><input type="hidden" name="k{{ i }}" value="{{ q.key }}"><p class="note" style="margin:4px 0 0">{{ q.why }}</p>
+<div class="op">{% for o in q.opts %}<label><input type="radio" name="q{{ i }}" value="{{ o.v }}"{% if o.v == q.value and not q.other %} checked{% endif %}><span><b>{{ o.t }}</b><small>{{ o.s }}</small></span></label>{% endfor %}
+{% if q.kind == 'link' %}<label><input type="radio" name="q{{ i }}" value="__other"{% if q.other %} checked{% endif %}><span style="flex:1;min-width:0"><b>פעילות אחרת בלוח</b><select name="o{{ i }}" aria-label="פעילות אחרת בלוח" onchange="this.closest('label').querySelector('input').checked=true"><optgroup label="לפי מקצוע">{% for t in q.trades %}<option value="trade:{{ t }}"{% if q.value == 'trade:' ~ t %} selected{% endif %}>{{ t }}</option>{% endfor %}</optgroup><optgroup label="לפי שם הפעילות">{% for n in q.names %}<option{% if q.value == n %} selected{% endif %}>{{ n }}</option>{% endfor %}</optgroup></select></span></label>{% endif %}</div></fieldset>{% endfor %}
+<div class="go"><button>{{ 'שמירה' if done else 'אישור הכל' if qs else 'אישור' }}</button><a href="{{ url_for('site_today', site_id=s['id']) }}">{{ 'חזרה לדף היום' if done else 'אחר כך' }}</a></div></form>
+<section class="bx chg"><h2>מה השתנה מהחודש הקודם</h2>
+{% if ch %}<p class="note" style="margin:2px 0 6px">{{ 'סעיף אחד התקדם' if ch.n == 1 else ch.n ~ ' סעיפים התקדמו' }} · <a href="{{ url_for('site_payments', site_id=s['id']) }}">לחשבונות</a> · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">מול הלוח</a></p>
+{% for x in ch.rows %}<div class="ln"><b>{{ x.name }}</b><b class="{{ 'bad' if x.now < 0 else 'good' }}">{{ x.txt }}</b>{% if x.note %}<small class="{{ '' if not x.d else 'good' if x.d > 0 else 'bad' }}">{{ x.note }}{{ '' if not x.d else ' · משתפר' if x.d > 0 else ' · מחמיר' }}</small>{% endif %}</div>{% endfor %}
+{% if ch.moved %}<h2 style="margin-top:16px;font-size:1.0625rem">ההתקדמות הבולטת</h2>{% for m in ch.moved %}<div class="ln"><span>{{ m.name }}</span><b>{{ 'התחיל, ' ~ m.b ~ '%' if not m.a else 'מ-' ~ m.a ~ '% ל-' ~ m.b ~ '%' }}</b></div>{% endfor %}{% endif %}
+{% else %}<p class="note">זה החשבון הראשון של האתר, ואין עדיין למה להשוות.</p>{% endif %}</section>
+</div>"""
 
 
 @app.route("/sites/<int:site_id>/plan-vs-paid")
@@ -16495,8 +16741,10 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    "sure": sum(1 for _t, b, _pl in blk if b == "yes"), "more_url": url_for("task_desk", site_id=site_id)})
     approve_rows = [row(by_id[i], "ירדה מהפרוטוקול: לסגור או להשאיר") for i in pending]
     waiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
+    refine = refine_waiting(site_id) if is_task_manager(me, site_id) else None
     groups.append({"key": "approve", "title": "לאשר", "why": "פרוטוקולים שהגיעו ומשימות שירדו מהפרוטוקול",
-                   "rows": approve_rows, "n": len(approve_rows) + waiting, "waiting": waiting,
+                   "rows": approve_rows, "n": len(approve_rows) + waiting + (1 if refine else 0), "waiting": waiting,
+                   "refine": refine and {"no": refine[0], "month": refine[1], "url": url_for("invoice_refine", site_id=site_id)},
                    "more_url": "" if not is_task_manager(me, site_id) else
                    url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
     groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
@@ -16566,6 +16814,7 @@ TODAY_TPL = """
 <h2>{{ g.title }}{% if not g.plain %} <span class="n">{{ g.n }}</span>{% endif %}{% if g.n and g.more_url %}<a class="all" href="{{ g.more_url }}">{{ g.more_label or 'הכל' }}</a>{% endif %}</h2>
 <p class="why">{{ g.why }}</p>
 {% if g.waiting %}<a class="proto" href="{{ g.more_url }}">{{ 'פרוטוקול חדש ממתין לאישורך' if g.waiting == 1 else g.waiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span>לאישור</span></a>{% endif %}
+{% if g.refine %}<a class="proto" href="{{ g.refine.url }}">חשבון {{ g.refine.no }} ({{ g.refine.month }}) מחכה לדיוק<span>לדיוק</span></a>{% endif %}
 {% if g.topics %}{% for x in g.topics[:shown] %}<a class="tr" href="{{ x.url }}"><span class="no">ציון {{ x.score }}</span><span class="tx"><p><b>{{ x.name }}</b></p><span class="chips">{% for r in x.reasons %}<span class="c warm">{{ r }}</span>{% endfor %}</span></span></a>{% endfor %}{% endif %}
 {% for x in g.links or [] %}<a class="lk"{% if x.url %} href="{{ x.url }}"{% endif %}><span>{{ x.name }}</span>{% if x.hot %}<span class="c hot">{{ x.hot }}</span>{% endif %}{% if x.n is defined %}<b>{{ x.n }}</b>{% endif %}</a>{% endfor %}
 {% for r in g.rows[:shown] %}<a class="tr" href="{{ r.url }}"><span class="no">{{ r.t|pubno }}</span><span class="tx"><p>{{ r.t['text'] }}</p>
