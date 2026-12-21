@@ -1984,7 +1984,7 @@ def site_manage(site_id):
     body = TOOLS_TPL + """
 {% if can_settings %}<h2>הגדרות אתר</h2>{% endif %}
 {% if is_admin %}<form method="post" action="{{ url_for('site_guest_link', site_id=s['id']) }}" style="margin:6px 0"><button>קישור צפייה במשימות, ללא סיסמה, לשעה</button>
-<label style="display:inline-flex;gap:6px;align-items:center;min-height:44px"><input type="checkbox" name="full" value="1"> לפתוח את כל האתר לצפייה, כולל תשלומים, מפת בניינים ופרוטוקולים</label></form>{% endif %}
+<label style="display:inline-flex;gap:6px;align-items:center;min-height:44px"><input type="checkbox" name="full" value="1" aria-label="לפתוח את כל האתר לצפייה, כולל תשלומים, מפת בניינים ופרוטוקולים"> לפתוח את כל האתר לצפייה, כולל תשלומים, מפת בניינים ופרוטוקולים</label></form>{% endif %}
 <form method="post" action="{{ url_for('site_schedule', site_id=s['id']) }}">
 שעת שליחה לסיכומים (ברירת מחדל לכל האתר) <input name="digest_time" value="{{ s['digest_time'] }}" size="5">
 יום לסיכום שבועי <select name="weekly_day">{% for d in weekdays %}<option {% if d == s['weekly_day'] %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
