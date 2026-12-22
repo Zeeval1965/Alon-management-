@@ -4439,7 +4439,7 @@ def task_recipients(site_id):
 # Main topics of a building site (the trades): each task of the decision index falls under one, by its topic first and
 # its wording second. A task none of them fits stays under its own (cleaned) topic name.
 MAIN_TOPICS = [
-    ("אלומיניום", ("אלומיניום", "חלון", "חלונות", "ויטרינ", "קיר מסך", "תריס", "זיגוג", "זכוכית", "פרופיל")),
+    ("אלומיניום", ("אלומיניום", "חלון", "חלונות", "ויטרינ", "קיר מסך", "תריס", "זיגוג", "זכוכית")),  # not 'פרופיל': steel profiles (UPN, RHS) are skeleton
     ("חשמל ותקשורת", ("חשמל", "תאורה", "לוח חשמל", "תקשורת", "אינטרקום", "מתח נמוך", "גופי תאורה", "שקעים")),
     ("אינסטלציה", ("אינסטלציה", "אינסטלצ", "אנסטלצ", "ביוב", "צנרת", "ניקוז", "מרזב", "סניטרי", "מים חמים", "ברזים", "כיור", "אסלה")),
     ("מיזוג ואוורור", ("מיזוג", "מזגן", "מזגנים", "vrf", "אוורור", "יניקה", "נידוף")),
@@ -15526,7 +15526,7 @@ def next_processes(site_id, pvp=None, fc=None):
     out = []
     for code, r in sorted(state.items(), key=lambda x: x[0]):
         if r["state"] == "next":
-            out.append({"title": f"{label.get(r['chapter'], r['chapter'])}, {r['desc']}",
+            out.append({"title": f"{label.get(r['chapter'], r['chapter'])}, {r['desc']}", "chapter": label.get(r["chapter"], r["chapter"]),
                         "why": f"הבא בסדר העבודות אחרי {r.get('after', '')}, שמשולם עכשיו", "codes": {code}})
     if pvp:
         rows = pvp["rows"]
@@ -15535,7 +15535,7 @@ def next_processes(site_id, pvp=None, fc=None):
                 before = rows[i - 1]["label"]
                 codes = {c for c, it in hist["items"].items() if it["chapter"] == row["chapter"]}
                 late = row["plan"] >= PAY_MIN_STEP
-                out.append({"title": row["label"],
+                out.append({"title": row["label"], "chapter": row["label"],
                             "why": (f"לפי הלוח היה אמור להתחיל ({row['plan']}% מתוכנן), ועוד לא שולם" if late
                                     else f"הבא בסדר הלוח אחרי {before}"), "codes": codes})
     records = [t for t in tasks if is_record(t)]
@@ -15547,7 +15547,9 @@ def next_processes(site_id, pvp=None, fc=None):
         ts = sorted((t for t in open_t if topic_of.get(t["id"]) in topics), key=lambda t: t["id"])
         # decisions and for-information items of the same trade: by the protocol topic linked to the chapter, or by
         # the main topic of the decision index that the chapter's name or its topics name
-        p_mains = {m for m in [main_topic_guess(p["title"], "")] + [main_topic_guess(t, "") for t in topics] if m}
+        # the chapter's own name decides (an item's wording, 'קידחים בפרופיל UPN', must not); without one, its topics
+        by_chapter = main_topic_guess(p.get("chapter") or p["title"], "")
+        p_mains = {by_chapter} if by_chapter else {m for m in (main_topic_guess(t, "") for t in topics) if m}
         rs = sorted((t for t in records if topic_of.get(t["id"]) in topics or mains[t["id"]] in p_mains),
                     key=lambda t: (t["closed_at"] or t["created_at"] or "", t["id"]), reverse=True)
         p.update(topics=topics, tasks=ts[:PROCESS_TASKS], n_tasks=len(ts), mains=sorted(p_mains),
