@@ -6986,7 +6986,7 @@ def highlight(value, terms):
     text = str(value or "")
     if not terms:
         return escape(text)
-    pattern = "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True))
+    pattern = "|".join(re.escape(t) for t in sorted({v for t in terms for v in search_engine.variants(t)}, key=len, reverse=True))
     out, last = [], 0
     for m in re.finditer(pattern, text, flags=re.IGNORECASE):
         out.append(escape(text[last:m.start()]))
@@ -7755,7 +7755,7 @@ def site_protocol_search(site_id):
         for m in db().execute("SELECT * FROM meetings WHERE site_id=? ORDER BY id", (site_id,)).fetchall():
             for r in json.loads(m["staged_rows"] or "[]"):
                 text = " ".join(str(r.get(k) or "") for k in ("number", "topic", "task", "target", "meeting_date", "subject"))
-                if all(term in text.lower() for term in terms):
+                if all(search_engine.term_in(term, text.lower()) for term in terms):
                     hits.append({"kind": m["kind"], "meeting": m["id"], "row": r, "skip": bool(r.get("skip"))})
     return page("חיפוש בפרוטוקולים - " + s["name"], """
 <p><a href="{{ url_for('site_search', site_id=s['id']) }}">חזרה לחיפוש</a></p>
