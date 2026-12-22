@@ -103,3 +103,14 @@ class HomeBuildings(AppTestCase):
         for who, url in (("cons@test", "/desk"), ("admin@test", "/")):
             bar = self._bar(self.login(who).get(url).get_data(as_text=True))
             self.assertRegex(bar, "(מקדימים|מאחרים|לפי לוח הזמנים).* לפי חשבון 11/2026")
+
+    def test_two_columns_building_under_building(self):
+        """Approved 22.12.2026: tasks beside the drawing, each building with its own ground, empty groups a line each."""
+        h = self._home("sup@test")
+        scene = h[h.index('id="scene"'):h.index('id="near-h"')]
+        self.assertEqual((scene.count('class="bd"'), scene.count('class="grass"')), (2, 2))
+        self.assertLess(scene.index('id="fl-44-raft"'), scene.index('id="fl-46-g"'))  # all of 44, then 46
+        acts = h[h.index('class="td acts"'):h.index('class="td cols"')]
+        self.assertIn('id="g-late"', acts)
+        self.assertNotIn('id="g-docs"', acts)
+        self.assertRegex(h, r'<li id="g-returned"[^>]*>חוזרים לטיפול: אין כרגע</li>')

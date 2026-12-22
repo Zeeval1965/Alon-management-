@@ -63,7 +63,7 @@ class TodayTests(AppTestCase):
 
     def test_admin_home_shows_today_over_all_sites(self):
         h = self.login("admin@test").get("/").get_data(as_text=True)
-        self.assertIn("קליטה שנתקעה", h)
+        self.assertIn("קליטה שנכשלה: 0", h)  # nothing stuck: one quiet line, not a card
         self.assertIn("היום בכל האתרים", h)
         self.assertIn("להזמין לוח חשמל ראשי", h)
         self.assertIn("איטום גג באתר השני", h)

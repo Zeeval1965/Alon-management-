@@ -556,7 +556,11 @@ class MonthsAheadTests(PlanVsPaidTests):
         self.assertIsNone(rows["עבודות צבע"]["ahead"])  # nothing paid: no lead to tell
         self.assertIsNotNone(pvp["ahead"])
         h = self.login("sup@test").get("/sites/1/plan-vs-paid").get_data(as_text=True)
-        self.assertIn("בזמן", h)
+        self.assertEqual(pvp["ahead"], 0)
+        self.assertIn("<h1>הפרויקט מתקדם לפי הלוח</h1>", h)  # the finding is the page's title
+        for n, want in ((5, "מקדים את הלוח ב-5 חודשים"), (-1, "מאחר אחרי הלוח בחודש"), (2, "מקדים את הלוח בחודשיים")):
+            self.assertEqual(A.plan_headline({"ahead": n}), "הפרויקט " + want)
+        self.assertEqual(A.plan_headline(None), "")
 
 
 class AdvanceItemsTests(unittest.TestCase):
