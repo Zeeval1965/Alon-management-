@@ -119,6 +119,13 @@ CREATE TABLE IF NOT EXISTS task_status_log (
 CREATE TABLE IF NOT EXISTS task_closure_pending (
   task_id INTEGER PRIMARY KEY, meeting_id INTEGER, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS task_reminders (  -- a reminder set by hand; its date is tasks.follow_up_date
+  task_id INTEGER PRIMARY KEY, basket INTEGER DEFAULT 0, words TEXT, grow INTEGER DEFAULT 0, upto_id INTEGER,
+  whole_topic INTEGER DEFAULT 0, set_by TEXT, set_at TEXT
+);
+CREATE TABLE IF NOT EXISTS task_reminder_waits (  -- the basket: the reminder comes up when all of these are closed
+  task_id INTEGER NOT NULL, wait_task_id INTEGER NOT NULL, PRIMARY KEY (task_id, wait_task_id)
+);
 CREATE TABLE IF NOT EXISTS closure_kept (
   task_id INTEGER PRIMARY KEY, meeting_id INTEGER, kept_at TEXT
 );
@@ -2650,7 +2657,7 @@ def duplicate_pairs(site_id):
 
 TASK_TABLES = ("task_status_log", "task_comments", "task_docs", "task_links", "task_assignments", "task_images",
                "task_attachments", "task_closure_pending", "task_targets", "task_occurrences", "task_subitems",
-               "task_keywords")
+               "task_keywords", "task_reminders", "task_reminder_waits")
 
 
 def delete_task_rows(task_id):
@@ -2662,6 +2669,7 @@ def delete_task_rows(task_id):
         d.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
     d.execute("UPDATE tasks SET parent_task_id=NULL WHERE parent_task_id=?", (task_id,))
     d.execute("UPDATE tasks SET merged_into=NULL WHERE merged_into=?", (task_id,))
+    d.execute("DELETE FROM task_reminder_waits WHERE wait_task_id=?", (task_id,))
     d.execute("DELETE FROM tasks WHERE id=?", (task_id,))
 
 
@@ -2685,6 +2693,24 @@ def move_task_records(head, member):
             head_has_responsible = True
     d.execute("DELETE FROM task_assignments WHERE task_id=?", (member,))  # a cancelled task sends no reminders
     d.execute("DELETE FROM task_closure_pending WHERE task_id=?", (member,))
+    move_reminder(head, member)
+
+
+def move_reminder(head, member):
+    """A merged task's reminder goes on from the task that stays, unless that one has a reminder of its own.
+    A basket that waited for the merged task now waits for the task it lives on in."""
+    d = db()
+    has = "SELECT 1 FROM tasks t LEFT JOIN task_reminders r ON r.task_id = t.id " \
+          "WHERE t.id=? AND (r.task_id IS NOT NULL OR t.follow_up_date IS NOT NULL)"
+    if d.execute(has, (member,)).fetchone() and not d.execute(has, (head,)).fetchone():
+        d.execute("UPDATE tasks SET follow_up_date=(SELECT follow_up_date FROM tasks WHERE id=?) WHERE id=?", (member, head))
+        d.execute("UPDATE task_reminders SET task_id=? WHERE task_id=?", (head, member))
+        d.execute("UPDATE task_reminder_waits SET task_id=? WHERE task_id=?", (head, member))
+    d.execute("DELETE FROM task_reminders WHERE task_id=?", (member,))
+    d.execute("DELETE FROM task_reminder_waits WHERE task_id=?", (member,))
+    d.execute("UPDATE tasks SET follow_up_date=NULL WHERE id=?", (member,))
+    d.execute("UPDATE OR IGNORE task_reminder_waits SET wait_task_id=? WHERE wait_task_id=?", (head, member))
+    d.execute("DELETE FROM task_reminder_waits WHERE wait_task_id=? OR task_id=wait_task_id", (member,))
 
 
 def merge_tasks(head, members, note):
@@ -3366,7 +3392,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
-    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -3719,7 +3745,7 @@ def log_task_status(task_id, status, handled_by=""):
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
-                 "task_edit", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
+                 "task_edit", "task_reminder", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view"}
 
 
@@ -5527,6 +5553,174 @@ def task_defer(task_id):
                        message=f"המשימה סומנה לטיפול בהמשך ({defer_label(until, stage)}).")
 
 
+# ---------- תזכורת: a task, or its whole topic, comes up again on a date or when a basket of tasks is closed ----------
+
+def related_tasks(site_id, words, min_id=0):
+    """The site's tasks that a search for the words finds ('היתר שינויים'), open and closed, merged ones left out."""
+    terms = search_terms(words)
+    if not terms:
+        return []
+    same, history = approved_equivalents(site_id, kind="word"), _task_history(site_id)
+    return [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND id>? ORDER BY topic, id",
+                                    (site_id, min_id)).fetchall()
+            if search_engine.matches(terms, search_engine.haystack(task_search_parts(t, history), same), same)]
+
+
+def reminder_waits_done(t):
+    """A task no longer holds a reminder once it is closed or kept for information only."""
+    return t["status"] in CLOSED_STATUSES + INFO_STATUSES
+
+
+def reminder_basket(site_id, rem):
+    """The tasks a reminder waits for: those chosen, and, when asked, related tasks recorded after it was set."""
+    if not rem["basket"]:
+        return []
+    out = {t["id"]: t for t in db().execute(
+        "SELECT t.* FROM task_reminder_waits w JOIN tasks t ON t.id = w.wait_task_id WHERE w.task_id=? ORDER BY t.topic, t.id",
+        (rem["task_id"],)).fetchall()}
+    if rem["grow"]:
+        for words in (rem["words"] or "").split("\n"):
+            for t in related_tasks(site_id, words, rem["upto_id"] or 0):
+                if t["id"] != rem["task_id"]:
+                    out.setdefault(t["id"], t)
+    return list(out.values())
+
+
+def reminder_words(rem):
+    return ", ".join(w for w in (rem["words"] or "").split("\n") if w)
+
+
+def due_reminders(site_id, today=None):
+    """Reminders whose time has come: [{t, why, topic}]. By date, or once every task of the basket is closed, whichever
+    first. A closed task is quiet, unless its reminder speaks for the whole topic."""
+    today = today or dt.date.today().isoformat()
+    open_names = set(task_status_names("open"))
+    rems = {r["task_id"]: r for r in db().execute(
+        "SELECT r.* FROM task_reminders r JOIN tasks t ON t.id = r.task_id WHERE t.site_id=?", (site_id,)).fetchall()}
+    out = []
+    for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND (follow_up_date IS NOT NULL OR id IN "
+                          "(SELECT task_id FROM task_reminders)) ORDER BY COALESCE(follow_up_date, ''), id", (site_id,)).fetchall():
+        rem = rems.get(t["id"])
+        topic = clean_topic(t["topic"]) if rem and rem["whole_topic"] else ""
+        if not topic and (t["status"] in ("בוצע", "בוטלה") if rem else t["status"] not in open_names):
+            continue
+        why = ""
+        if rem and rem["basket"]:
+            basket = reminder_basket(site_id, rem)
+            if all(reminder_waits_done(b) for b in basket):
+                name = reminder_words(rem)
+                why = f"נסגר כל מה שקשור ל: {name}" if name else "נסגרו המשימות שהתזכורת חיכתה להן"
+        if not why and t["follow_up_date"] and t["follow_up_date"] <= today:
+            why = f"תזכורת ל-{_ddmmyy(t['follow_up_date'])}"
+        if why:
+            out.append({"t": t, "why": why, "topic": topic,
+                        "title": f"להעלות שוב את הנושא: {topic}" if topic else ""})
+    return out
+
+
+def reminder_state(t):
+    """What the task card says about the reminder: its date, whom it speaks for and how far the basket is."""
+    rem = db().execute("SELECT * FROM task_reminders WHERE task_id=?", (t["id"],)).fetchone()
+    basket = reminder_basket(t["site_id"], rem) if rem else []
+    return {"date": t["follow_up_date"], "set": bool(rem or t["follow_up_date"]), "basket": bool(rem and rem["basket"]),
+            "tasks": basket, "n": len(basket), "closed": sum(1 for b in basket if reminder_waits_done(b)),
+            "words": reminder_words(rem) if rem else "", "word_list": [w for w in ((rem["words"] if rem else "") or "").split("\n") if w],
+            "grow": bool(rem["grow"]) if rem and rem["basket"] else True, "whole_topic": bool(rem and rem["whole_topic"])}
+
+
+@app.route("/tasks/<int:task_id>/reminder", methods=["GET", "POST"])
+def task_reminder(task_id):
+    """Set, change or remove a task's reminder. action=search only fills the basket on the screen; nothing is saved."""
+    _guard_task(task_id)
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if t["merged_into"]:
+        return redirect(url_for("task_reminder", task_id=t["merged_into"]))
+    site_id, f = t["site_id"], request.form
+    card = url_for("task_view", task_id=task_id)
+    back = _safe_next(request.values.get("next"), card)
+    now = reminder_state(t)
+    listed, q, closed_n = [b for b in now["tasks"] if not reminder_waits_done(b)], "", 0
+    picked = {b["id"] for b in listed}
+    v = {"date": now["date"] or "", "whole_topic": now["whole_topic"], "grow": now["grow"], "words": now["word_list"] if listed else []}
+    if request.method == "POST":
+        action = f.get("action")
+        if action == "clear":
+            db().execute("DELETE FROM task_reminders WHERE task_id=?", (task_id,))
+            db().execute("DELETE FROM task_reminder_waits WHERE task_id=?", (task_id,))
+            db().execute("UPDATE tasks SET follow_up_date=NULL WHERE id=?", (task_id,))
+            log_task_status(task_id, t["status"], "התזכורת הוסרה")
+            db().commit()
+            flash("התזכורת הוסרה.")
+            return redirect(back)
+        if action not in ("save", "search"):
+            abort(400)
+        day = (f.get("remind_on") or "").strip()
+        if day:
+            try:
+                day = dt.date.fromisoformat(day).isoformat()
+            except ValueError:
+                abort(400)
+        ids = list(dict.fromkeys(f.getlist("pick", type=int)))
+        chosen = [db().execute("SELECT * FROM tasks WHERE id=? AND site_id=?", (i, site_id)).fetchone() for i in ids]
+        if any(c is None or c["id"] == task_id for c in chosen):
+            abort(400)
+        words = list(dict.fromkeys(" ".join(w.split())[:100] for w in f.getlist("words") if w.strip()))
+        v = {"date": day, "whole_topic": bool(f.get("whole_topic")), "words": words,
+             "grow": bool(f.get("grow")) or (action == "search" and not words)}  # the choice is offered once there is a basket
+        if action == "save":
+            if day or chosen:
+                me = current_contact()
+                upto = db().execute("SELECT COALESCE(MAX(id), 0) FROM tasks").fetchone()[0]
+                db().execute("DELETE FROM task_reminder_waits WHERE task_id=?", (task_id,))
+                db().execute("INSERT OR REPLACE INTO task_reminders(task_id, basket, words, grow, upto_id, whole_topic, set_by, set_at) "
+                             "VALUES (?,?,?,?,?,?,?,?)",
+                             (task_id, int(bool(chosen)), "\n".join(words) if chosen else "", int(v["grow"] and bool(words)), upto,
+                              int(v["whole_topic"]), f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"],
+                              dt.datetime.now().isoformat(timespec="minutes")))
+                db().executemany("INSERT OR IGNORE INTO task_reminder_waits(task_id, wait_task_id) VALUES (?,?)",
+                                 [(task_id, c["merged_into"] or c["id"]) for c in chosen])
+                db().execute("UPDATE tasks SET follow_up_date=? WHERE id=?", (day or None, task_id))
+                log_task_status(task_id, t["status"], "תזכורת: " + " או ".join(x for x in (
+                    f"ב-{_ddmmyy(day)}" if day else "", f"כשייסגרו {len(chosen)} משימות" if chosen else "") if x))
+                db().commit()
+                flash("התזכורת נשמרה.")
+                return redirect(back)
+            flash("התזכורת לא נשמרה: צריך לבחור תאריך, או לפחות משימה אחת לסל.")
+        q = " ".join((f.get("q") or "").split())[:100]
+        listed, picked = chosen, {c["id"] for c in chosen}
+        if action == "search" and q:
+            found = [x for x in related_tasks(site_id, q) if x["id"] != task_id]
+            fresh = [x for x in found if not reminder_waits_done(x)]
+            closed_n = len(found) - len(fresh)
+            listed = chosen + [x for x in fresh if x["id"] not in picked]
+            picked |= {x["id"] for x in fresh}
+            if fresh and q not in v["words"]:
+                v["words"].append(q)
+    return page("תזכורת למשימה", """
+<style>.rm{max-width:46rem;display:grid;gap:14px}.rm section{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.rm h2{margin:0 0 6px;font-size:1.125rem}.rm .ln{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.rm .ln input[name=q]{flex:1 1 12rem;min-width:0}
+.rm .bk{max-height:26rem;overflow:auto;margin-top:10px}.rm label.ck{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid #EEF0F3;font-weight:400;overflow-wrap:anywhere}
+.rm label.ck input{flex:none;width:20px;height:20px;margin:2px 0 0}.rm label.ck small{display:block;color:var(--gray)}.rm .one{border:0!important}
+.rm .miss{color:#8A3F00;font-weight:600;margin:8px 0 0}</style>
+<p><a href="{{ back }}">→ חזרה</a></p>
+<form method="post" action="{{ url_for('task_reminder', task_id=t['id']) }}" class="rm"><input type="hidden" name="next" value="{{ back }}">
+<button name="action" value="search" hidden aria-hidden="true" tabindex="-1"></button>
+<section><h2>מה להזכיר</h2><p style="margin:0">{{ t['text'] }}</p>
+{% if topic %}<label class="ck one"><input type="checkbox" name="whole_topic" value="1"{% if v.whole_topic %} checked{% endif %}><span>להעלות שוב את כל הנושא: <b>{{ topic }}</b><small>התזכורת תעלה גם אם המשימה הזאת כבר נסגרה.</small></span></label>{% endif %}</section>
+<section><h2>בתאריך</h2><div class="ln"><input type="date" name="remind_on" value="{{ v.date }}" aria-label="תאריך תזכורת"></div></section>
+<section id="basket"><h2>או כשסל משימות נסגר</h2><p class="note" style="margin:0 0 8px">מחפשים נושא, למשל "היתר שינויים". כל המשימות הפתוחות שקשורות אליו נכנסות לסל, והתזכורת עולה כשכולן נסגרות.</p>
+<div class="ln"><input name="q" value="{{ q }}" maxlength="100" placeholder="נושא, מילים או מספר משימה" aria-label="חיפוש משימות לסל"><button name="action" value="search">חיפוש</button></div>
+{% for w in v.words %}<input type="hidden" name="words" value="{{ w }}">{% endfor %}
+{% if q and not found_n and searched %}<p class="miss">{% if closed_n %}כל מה שנמצא עבור "{{ q }}" כבר סגור ({{ closed_n }}), ולכן אין למה לחכות.{% else %}לא נמצאו משימות עבור "{{ q }}".{% endif %}</p>
+{% elif closed_n %}<p class="note">{{ 'משימה אחת כבר סגורה' if closed_n == 1 else closed_n ~ ' משימות כבר סגורות' }}, ולא נכנסו לסל.</p>{% endif %}
+{% if listed %}<div class="bk">{% for x in listed %}<label class="ck"><input type="checkbox" name="pick" value="{{ x['id'] }}"{% if x['id'] in picked %} checked{% endif %}><span>{{ x['text'] }}<small>{{ x['topic']|ctopic or 'בלי נושא' }} · {{ x['status'] }}{% if x['assignee_text'] %} · {{ x['assignee_text'] }}{% endif %}</small></span></label>{% endfor %}</div>
+{% if v.words %}<label class="ck"><input type="checkbox" name="grow" value="1"{% if v.grow %} checked{% endif %}><span>לצרף לסל גם משימות חדשות על {{ v.words|join(', ') }}<small>אם פרוטוקול הבא יוסיף משימה קשורה, התזכורת תחכה גם לה.</small></span></label>{% endif %}{% endif %}</section>
+<div class="ln"><button class="primary" name="action" value="save">שמירת התזכורת</button>{% if now.set %}<button class="secondary" name="action" value="clear">הסרת התזכורת</button>{% endif %}</div>
+<p class="note" style="margin:0">אם נבחרו גם תאריך וגם סל, התזכורת עולה לפי המוקדם. היא מופיעה במסך "היום" ובלוח הבקרה של האתר.</p>
+</form>""", t=t, s=db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone(), v=v, now=now, back=back, topic=clean_topic(t["topic"]), listed=listed, picked=picked, q=q, closed_n=closed_n,
+                searched=f.get("action") == "search", found_n=f.get("action") == "search" and q and q in v["words"])
+
+
 def defer_label(until, stage):
     """'חוזרת ב-dd.mm.yy או בשלב X' for a task set aside for later."""
     parts = []
@@ -5743,9 +5937,11 @@ def task_edit(task_id):
             db().execute("UPDATE tasks SET closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
         elif status not in CLOSED_STATUSES:
             db().execute("UPDATE tasks SET closed_at=NULL WHERE id=?", (task_id,))  # reopened: no close date
+        if status in CLOSED_STATUSES + INFO_STATUSES:  # decided here: it no longer waits for a closing approval
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         log_task_status(task_id, status, "עריכה ידנית")
         db().commit()
-        return redirect(back)
+        return redirect(_after_close(task_id, back) if status != t["status"] else back)
     return page("עריכת משימה", """
 <style>.eform{display:grid;gap:14px;max-width:760px}.eform label{display:flex;flex-direction:column;gap:4px;font-weight:600}
 .eform .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(13.75rem,1fr));gap:14px}.eform .acts{display:flex;gap:10px;align-items:center}</style>
@@ -5839,7 +6035,7 @@ def task_card_data(t, me):
     place = task_place_of(t, floors)
     return {"floors": floors, "place": place, "place_label": place_label(place, floors), "near": bool(place_near(place, floors)),
             "block": block_state(t, place, floors), "floor_choices": floor_choices(floors),
-            "sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
+            "rem": reminder_state(t), "sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
             "seen": len(occ), "merged": merged, "subs": subs, "parent": parent, "same_topic": same_topic[:8],
             "same_topic_n": len(same_topic), "pending": pending, "target_words": tg[1], "kind": task_work_kinds(site_id).get(tid, "ביצוע")}
 
@@ -5853,7 +6049,7 @@ TASK_CARD_TPL = """
 <div class="tk-pills">{% if c.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif c.block and home %}<span class="pill blk-q">{{ 'אולי מעכבת: לבדיקתך' if manage else 'אולי מעכבת' }}</span>{% endif %}<span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
 {% if c.pending %}<span class="pill s-appr">ממתינה לאישור סגירה</span>{% endif %}
 {% if c.sched.state and c.sched.state != t['status'] %}<span class="pill {{ c.sched.css }}">{{ c.sched.state }}</span>{% endif %}
-{% if c.target_words and not c.target_words[:1].isdigit() and c.target_words not in (t['status'], c.sched.state) %}<span class="pill s-recheck">{{ c.target_words }}</span>{% endif %}</div>
+{% if live and c.target_words and not c.target_words[:1].isdigit() and c.target_words not in (t['status'], c.sched.state) %}<span class="pill s-recheck">{{ c.target_words }}</span>{% endif %}</div>
 </header>
 <div class="tk-grid">
 <section class="tk-main">
@@ -5864,6 +6060,7 @@ TASK_CARD_TPL = """
 <div><dt>נפתחה</dt><dd>{{ c.sched.opened or '' }}<br><small>{{ 'בפרוטוקול אחד' if c.seen == 1 else ('ב-' ~ c.seen ~ ' פרוטוקולים') if c.seen else 'לא מפרוטוקול' }}{% if c.merged %} · אוחדו אליה {{ c.merged }}{% endif %}</small></dd></div>
 {% if c.place_label %}<div><dt>מיקום</dt><dd>{{ c.place_label }}<br><small>{{ 'נקבע ידנית' if c.place.by == 'manual' else 'זוהה מהנוסח' }}{% if c.near %} · העבודה שם עכשיו או בקומה הבאה{% endif %}</small></dd></div>{% endif %}
 {% if t['status'] == defer_status %}<div><dt>חוזרת לטיפול</dt><dd>{{ defer_label(t['defer_until'], t['defer_stage']) }}</dd></div>{% endif %}
+{% if c.rem.set %}<div><dt>תזכורת{% if c.rem.whole_topic %} לכל הנושא{% endif %}</dt><dd>{% if c.rem.date %}{{ c.rem.date|ddmmyy }}{% endif %}{% if c.rem.basket %}{% if c.rem.date %} או {% endif %}כשייסגר {{ c.rem.words or 'סל המשימות' }}<br><small>נסגרו {{ c.rem.closed }} מתוך {{ c.rem.n }}</small>{% endif %}</dd></div>{% endif %}
 {% if t['info_for'] %}<div><dt>לידיעת</dt><dd>{{ t['info_for'] }}</dd></div>{% endif %}
 {% for p in c.people if p.cc %}{% if loop.first %}<div><dt>מכותבים</dt><dd>{% endif %}{{ p.name }}{% if not loop.last %}, {% endif %}{% if loop.last %}</dd></div>{% endif %}{% endfor %}
 </dl>
@@ -5884,6 +6081,7 @@ TASK_CARD_TPL = """
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
 <label class="sr" for="tk-st">סטטוס</label><select id="tk-st" name="status">{% for o in statuses %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select><button>שנה סטטוס</button></form>
 <p class="tk-row"><a class="btn" href="{{ url_for('task_edit', task_id=t['id'], next=here) }}">עריכת נוסח, יעד ואחראי</a></p>
+<p class="tk-row"><a class="btn" href="{{ url_for('task_reminder', task_id=t['id'], next=here) }}">{{ 'עדכון תזכורת' if c.rem.set else 'קביעת תזכורת' }}</a></p>
 {% if live %}<h2 class="tk-h">עלולה לעכב את העבודה?</h2>
 {% if c.block == 'suggest' %}<p class="note">המשימה פתוחה וקשורה לקומה שבעבודה או לבאה אחריה. כדאי לבדוק.</p>{% endif %}
 <form method="post" action="{{ url_for('task_blocks', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
@@ -5940,11 +6138,11 @@ def task_view(task_id):
     """כרטיס משימה: everything about one task on one page, and the supervisor's actions on it."""
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
     if t["merged_into"]:
-        return redirect(url_for("task_view", task_id=t["merged_into"]))  # merged: the task it lives on in
+        return redirect(url_for("task_view", task_id=t["merged_into"], next=request.args.get("next")))  # merged: the task it lives on in
     me = current_contact()
     s = db().execute("SELECT * FROM sites WHERE id=?", (t["site_id"],)).fetchone()
-    here = url_for("task_view", task_id=task_id)
-    back = _safe_next(request.args.get("next"), url_for("site_view", site_id=t["site_id"]))
+    back = _card_back(t)
+    here = url_for("task_view", task_id=task_id, next=back)  # what is saved on the card keeps the way back
     return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, s=s, c=task_card_data(t, me),
                 manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
                 live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(),
@@ -6424,10 +6622,49 @@ def _wants_json():
     return request.headers.get("X-Requested-With") == "fetch"
 
 
+def _card_next(path):
+    """The list a task card was opened from, as its own address keeps it (?next=...); None when it keeps none."""
+    from urllib.parse import parse_qs, urlsplit
+    u = urlsplit(path or "")
+    return _safe_next((parse_qs(u.query).get("next") or [""])[0], None) if u.path.startswith("/tasks/") else None
+
+
+def _card_back(t):
+    """Where "חזרה" on the task card leads: the address it was given, else the page of this site it was opened
+    from (through another task's card: the list that one was opened from), else the site's page."""
+    from urllib.parse import urlsplit
+    home = url_for("site_view", site_id=t["site_id"])
+    given = _safe_next(request.args.get("next"), None)
+    if given:
+        return given
+    ours, site = _app_page_site(request.referrer)
+    u = urlsplit(request.referrer or "")
+    if not ours or site not in (None, t["site_id"]) or u.path == url_for("switch_site"):
+        return home
+    path = u.path + (f"?{u.query}" if u.query else "")
+    return (_card_next(path) or home) if u.path.startswith("/tasks/") else _safe_next(path, home)
+
+
+def _after_close(task_id, to):
+    """A task closed on its own card leaves the screen: back to the list the card was opened from, with a line
+    that says so (22.12.2026: the closed task stayed on the screen and looked as if nothing was saved)."""
+    from urllib.parse import urlsplit
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    back = _card_next(to)
+    if t is None or not back or urlsplit(to).path != url_for("task_view", task_id=task_id) \
+            or t["status"] not in CLOSED_STATUSES + INFO_STATUSES:
+        return to
+    flash(f"משימה {task_label(t)} סומנה \"{t['status']}\" וירדה מהמשימות הפתוחות.")
+    return back
+
+
 def _task_reply(task_id, redirect_to, message="", hide=False, **extra):
     """Browser forms keep the usual redirect. Script forms get the new state so the row updates in place."""
     if not _wants_json():
-        return redirect(redirect_to)
+        to = _after_close(task_id, redirect_to)
+        if to == redirect_to and message:
+            flash(message)
+        return redirect(to)
     row = db().execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
     st = row["status"] if row else None
     hide = hide or st is None or st in CLOSED_STATUSES + INFO_STATUSES
@@ -6981,6 +7218,18 @@ def _task_history(site_id):
     return out
 
 
+def task_search_parts(t, history):
+    """Everything a search reads about a task: its fields, the wording of the tasks merged into it, its running
+    number, and each wording the protocols recorded (history = _task_history)."""
+    parts = [t[k] for k in ("public_no", "topic", "text", "assignee_text", "status", "target_text")]
+    parts += merged_texts(t["id"])
+    if t["seq"] is not None:
+        parts += [f"#{t['seq']}", str(t["seq"])]
+    for old_topic, old_text in history.get(t["id"], []):
+        parts += [old_topic, old_text]
+    return parts
+
+
 def highlight(value, terms):
     text = str(value or "")
     if not terms:
@@ -7111,12 +7360,7 @@ def site_search(site_id, embed=False):
                 continue
             if contact_id and t["id"] not in linked:
                 continue
-            parts = [t[k] for k in ("public_no", "topic", "text", "assignee_text", "status", "target_text")]
-            parts += merged_texts(t["id"])  # the wording of the tasks merged into it finds it too
-            if t["seq"] is not None:
-                parts += [f"#{t['seq']}", str(t["seq"])]  # the running number finds its task
-            for old_topic, old_text in history.get(t["id"], []):
-                parts += [old_topic, old_text]
+            parts = task_search_parts(t, history)
             if search_engine.matches(terms, search_engine.haystack(parts, words), words):
                 tasks.append(t)
     if kind in ("החלטות", "הכל"):
@@ -8687,7 +8931,19 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 {% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
 {{ body|safe }}</main></div>
 <script>
-(function(){
+{% if request.method == 'GET' %}(function(){
+  // The phone's back button shows a page as it was before a task was saved. After a save, such a page loads again.
+  try {
+    document.addEventListener('submit', function(e){
+      if (/post/i.test(e.target.method) && /\\/tasks\\//.test(e.target.getAttribute('action') || '')) { sessionStorage.setItem('taskSaved', '1'); }
+    }, true);
+    window.addEventListener('pageshow', function(e){
+      var nav = performance.getEntriesByType('navigation')[0];
+      if (sessionStorage.getItem('taskSaved') && (e.persisted || (nav && nav.type === 'back_forward'))) { location.reload(); }
+    });
+  } catch (err) {}
+})();
+{% endif %}(function(){
   // File pickers speak Hebrew: the browser's own button text follows its language, so a label stands in for it.
   document.querySelectorAll('input[type=file]').forEach(function(inp, i){
     var w = document.createElement('span'); w.className = 'filepick';
@@ -9249,7 +9505,7 @@ def sites():
 <td data-label="עלייה לקרקע">{{ s['land_shown'] or '—' }}</td><td data-label="מסירה">{{ s['delivery_shown'] or '—' }}</td>
 <td><a href="{{ url_for('site_manage', site_id=s['id']) }}">ניהול אתר</a></td></tr>{% endfor %}</table>
 </div>
-""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("blocks", "approve", "late", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE,
+""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("blocks", "approve", "reminders", "late", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE,
                 summary=f"{act} דברים לטפל בהם באתרים" if act else "אין דברים דחופים באתרים")
 
 
@@ -10614,7 +10870,7 @@ def site_view(site_id):
 <p class="note live-strip"><span class="live-dot"></span> עודכן <span id="live-time">{{ now_txt }}</span></p>
 </aside></div>
 <p class="subnav"><a href="{{ url_for('task_desk', site_id=s['id']) }}">לוח טיפול במשימות הפתוחות</a><a href="{{ url_for('site_search', site_id=s['id']) }}">סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות</a></p>
-{% if followups %}<h3>למעקב: הגיע תאריך המעקב</h3><table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th>מעקב עד</th><th>סטטוס</th></tr>{% for t in followups %}<tr><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] or '' }}</td><td data-label="משימה">{{ t['text'] }}</td><td data-label="מעקב עד">{{ t['follow_up_date'] }}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>{% endif %}
+{% if followups %}<h3 id="reminders">תזכורות שהגיע זמנן</h3><table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th>למה עכשיו</th><th>סטטוס</th></tr>{% for r in followups %}{% set t = r.t %}<tr><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] or '' }}</td><td data-label="משימה">{% if r.title %}<b>{{ r.title }}</b><br>{% endif %}{{ t['text'] }}</td><td data-label="למה עכשיו">{{ r.why }}{% if can_manage %}<br><a href="{{ url_for('task_reminder', task_id=t['id'], next=request.full_path) }}">עדכון תזכורת</a>{% endif %}</td><td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span></td></tr>{% endfor %}</table>{% endif %}
 <style>
 .urgent-list{display:grid;gap:10px;margin:10px 0}
 .ucard{background:#fff;border:1px solid #F0C2C2;border-inline-start:5px solid #C62828;border-radius:10px;padding:10px 14px;max-width:100%;overflow-wrap:anywhere}
@@ -10918,7 +11174,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
 </style>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
         s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
-        followups=[t for t in open_now if t["follow_up_date"] and t["follow_up_date"] <= dt.date.today().isoformat()], site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, sched=sched, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=linked_map, mine_ids=mine_ids, people=site_people(site_id) if can_manage else [], fast_main=FAST_STATUSES, rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(urgency(t), ""),
+        followups=due_reminders(site_id), site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, sched=sched, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=linked_map, mine_ids=mine_ids, people=site_people(site_id) if can_manage else [], fast_main=FAST_STATUSES, rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(urgency(t), ""),
         untreated=untreated, returned_ids=returned_ids, untreated_n=untreated_n, defer_label=defer_label,
         site_stages=site_levels_stages(s)[1],
         land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
@@ -13022,7 +13278,8 @@ def reset_site_protocols(site_id):
     d = db()
     task_ids = [r[0] for r in d.execute("SELECT id FROM tasks WHERE site_id=?", (site_id,)).fetchall()]
     for table in ("task_status_log", "task_comments", "task_docs", "task_links", "task_assignments",
-                  "task_closure_pending", "task_targets", "task_occurrences", "task_images"):
+                  "task_closure_pending", "task_targets", "task_occurrences", "task_images", "task_reminders",
+                  "task_reminder_waits"):
         for tid in task_ids:
             d.execute(f"DELETE FROM {table} WHERE task_id=?", (tid,))
     d.execute("DELETE FROM admin_queue WHERE site_id=?", (site_id,))
@@ -16907,6 +17164,10 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
     groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
                    "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
+    rems = due_reminders(site_id, today)
+    groups.append({"key": "reminders", "title": "תזכורות", "why": "הגיע התאריך, או שנסגרו המשימות שהתזכורת חיכתה להן",
+                   "rows": [dict(row(r["t"], r["why"]), title=r["title"]) for r in rems], "n": len(rems),
+                   "more_url": url_for("site_view", site_id=site_id) + "#reminders"})
     ret = [t for t in open_t if t["id"] in returned]
     groups.append({"key": "returned", "title": "חוזרים לטיפול", "why": "נדחו להמשך, והגיע התאריך או השלב",
                    "rows": [row(t, "חזרה לטיפול") for t in ret], "n": len(ret), "more_url": sv("returned")})
@@ -16975,16 +17236,17 @@ TODAY_TPL = """
 {% if g.refine %}<a class="proto" href="{{ g.refine.url }}">חשבון {{ g.refine.no }} ({{ g.refine.month }}) מחכה לדיוק<span>לדיוק</span></a>{% endif %}
 {% if g.topics %}{% for x in g.topics[:shown] %}<a class="tr" href="{{ x.url }}"><span class="no">ציון {{ x.score }}</span><span class="tx"><p><b>{{ x.name }}</b></p><span class="chips">{% for r in x.reasons %}<span class="c warm">{{ r }}</span>{% endfor %}</span></span></a>{% endfor %}{% endif %}
 {% for x in g.links or [] %}<a class="lk"{% if x.url %} href="{{ x.url }}"{% endif %}><span>{{ x.name }}</span>{% if x.hot %}<span class="c hot">{{ x.hot }}</span>{% endif %}{% if x.n is defined %}<b>{{ x.n }}</b>{% endif %}</a>{% endfor %}
-{% for r in g.rows[:shown] %}<a class="tr" href="{{ r.url }}"><span class="tx"><p>{{ r.t['text'] }}</p>
-<span class="mt">{% if r.block == 'yes' %}<span class="pill blk">עלולה לעכב</span> {% elif r.block %}<span class="pill blk-q">אולי מעכבת</span> {% endif %}{{ r.t|pubno }}{% if r.note %} · <span class="{{ 'hot' if g.key in ('late','untreated') else ('warm' if g.key in ('approve','returned') else '') }}">{{ r.note }}</span>{% endif %}{% if r.site %} · <i class="dot" style="background:{{ r.color }}"></i>{{ r.site }}{% endif %}{% if r.t['topic'] %} · {{ r.t['topic']|ctopic }}{% endif %}{% if r.seen >= 3 %} · {{ r.seen }} פרוטוקולים{% endif %}</span></span>
+{% for r in g.rows[:shown] %}<a class="tr" href="{{ r.url }}"><span class="tx"><p>{{ r.title or r.t['text'] }}</p>
+<span class="mt">{% if r.block == 'yes' %}<span class="pill blk">עלולה לעכב</span> {% elif r.block %}<span class="pill blk-q">אולי מעכבת</span> {% endif %}{{ r.t|pubno }}{% if r.note %} · <span class="{{ 'hot' if g.key in ('late','untreated') else ('warm' if g.key in ('approve','returned','reminders') else '') }}">{{ r.note }}</span>{% endif %}{% if r.site %} · <i class="dot" style="background:{{ r.color }}"></i>{{ r.site }}{% endif %}{% if r.t['topic'] %} · {{ r.t['topic']|ctopic }}{% endif %}{% if r.seen >= 3 %} · {{ r.seen }} פרוטוקולים{% endif %}</span></span>
 {% if r.who %}<span class="wh">{{ r.who }}{% if r.held and r.who != noone %}<small>{{ r.held }} ימים אצלו</small>{% endif %}</span>{% endif %}</a>
-{% if r.block == 'suggest' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_blocks', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-blocks"><button name="value" value="1">כן, עלולה לעכב</button><button class="secondary" name="value" value="0">לא מעכבת</button></form>{% endif %}{% endfor %}
+{% if r.block == 'suggest' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_blocks', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-blocks"><button name="value" value="1">כן, עלולה לעכב</button><button class="secondary" name="value" value="0">לא מעכבת</button></form>{% endif %}
+{% if g.key == 'reminders' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_reminder', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-reminders"><button name="action" value="clear">טופל, להסיר</button><a class="btn" href="{{ url_for('task_reminder', task_id=r.t['id'], next=request.path) }}">תזכורת חדשה</a></form>{% endif %}{% endfor %}
 {% if g.rows|length > shown and not g.waiting and g.more_url %}<a class="more" href="{{ g.more_url }}">ועוד {{ g.rows|length - shown }} ←</a>{% endif %}
 </section>{% endmacro %}
 {% macro quiet(gs, extra=()) %}{% if gs or extra %}<section class="tg"><ul class="quiet">{% for g in gs %}<li id="g-{{ g.key }}" title="{{ g.why }}">{{ g.title }}: אין כרגע</li>{% endfor %}{% for a in extra %}<li><a href="{{ a.url }}">{{ a.label }}: {{ a.n }}</a></li>{% endfor %}</ul></section>{% endif %}{% endmacro %}
 {% set full = groups|selectattr('busy')|list %}{% set empty = groups|rejectattr('busy')|list %}
 """
-TODAY_FIRST = ("blocks", "approve", "late", "returned", "untreated")  # what to act on: beside the drawing, before the rest
+TODAY_FIRST = ("blocks", "approve", "reminders", "late", "returned", "untreated")  # what to act on: beside the drawing, before the rest
 TODAY_UNDER_SCENE = ("behind", "ball", "docs")  # short lists: they go on under the drawing, so its column has no hole
 
 
@@ -17114,7 +17376,7 @@ def site_today(site_id):
             {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"]}
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
         scene, near = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
-    act = sum(g["n"] for g in groups if g["key"] in ("approve", "late", "returned", "untreated"))
+    act = sum(g["n"] for g in groups if g["key"] in ("approve", "reminders", "late", "returned", "untreated"))
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
     return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
                 scene_html=scene, near_html=near, beside=TODAY_UNDER_SCENE, can_mark=manage and not me["is_guest"],
@@ -17137,7 +17399,7 @@ def admin_today_groups(me, today=None):
             if g["n"]:
                 m["sites"].append({"name": x["name"], "n": g["n"], "url": g["more_url"]})
     out = []
-    for key in ("blocks", "approve", "late", "returned", "untreated", "week"):
+    for key in ("blocks", "approve", "reminders", "late", "returned", "untreated", "week"):
         g = merged.get(key)
         if g:
             if key == "late":
