@@ -539,6 +539,20 @@ class PlanVsPaidTests(AppTestCase):
         self.assertIn("אושר גוון צבע RAL 9010", h)
 
 
+    def test_steel_profile_is_not_aluminium(self):
+        """'פרופיל' in a skeleton item or topic must not bring aluminium decisions to a concrete stage."""
+        self.assertEqual(A.main_topic_guess("קונסטרוקציה הנחיות קידחים בפרופיל UPN", ""), "שלד ובטון")
+        self.assertEqual(A.main_topic_guess("עבודות בטון התבור 44, קידחים בפרופיל UPN 200", ""), "שלד ובטון")
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) "
+                      "VALUES (1,'2026-02-01#7','אלומיניום','אושר גוון פרופיל החלונות','החלטה')")
+            d.commit()
+            paint = next(p for p in A.next_processes(1) if p["title"] == "עבודות צבע")
+            self.assertNotIn("אלומיניום", paint["mains"])
+            self.assertNotIn("אושר גוון פרופיל החלונות", [t["text"] for t in paint["records"]])
+
+
 class SkeletonSynonymTests(unittest.TestCase):
     def test_concrete_chapter_matches_structure_words(self):
         ws = A._chapter_words("עבודות בטון התבור 44")
