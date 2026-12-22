@@ -3364,7 +3364,7 @@ SECTION_OF = {
     "dedupe_hub": "tasks",
     "site_view": "tasks", "site_manage": "tasks", "site_updates": "tasks", "site_live": "tasks", "task_status": "tasks", "task_attach": "tasks", "task_attachment_file": "tasks", "task_attachment_caption": "tasks", "assignments": "tasks", "confirm_assignee": "tasks",
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
-    "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "closure_bulk": "tasks",
+    "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
@@ -4476,6 +4476,14 @@ def main_topic_guess(topic, text):
     return best
 
 
+def task_main_topic(t, fallback=None):
+    """The main topic of a task: the one chosen by hand, else the guess from its topic and wording."""
+    keys = t.keys() if hasattr(t, "keys") else t
+    if "main_topic_set" in keys and t["main_topic_set"] in MAIN_TOPIC_NAMES:
+        return t["main_topic_set"]
+    return main_topic(t["topic"], t["text"], fallback)
+
+
 def main_topic(topic, text, fallback=None):
     """The main topic (trade) a task belongs to: the one whose words its topic names (counted three times) and its
     wording names most; a tie goes to the earlier in MAIN_TOPICS. None fits: the task's own topic, as the search
@@ -4521,8 +4529,8 @@ def recipient_files(site_id):
         for side, people in sides.items():
             roles = sorted({x["role"] for x in people if x["role"]})
             item = {"id": t["id"], "no": t["public_no"], "topic": clean_topic(t["topic"]) or "", "text": t["text"] or "",
-                    "main": (t["main_topic_set"] if t["main_topic_set"] in MAIN_TOPIC_NAMES
-                             else main_topic(t["topic"], t["text"], groups)),
+                    "main": task_main_topic(t, groups),
+                    "unsure": t["main_topic_set"] not in MAIN_TOPIC_NAMES and not main_topic_guess(t["topic"], t["text"]),
                     "date": t["meeting_date"] or (t["closed_at"] or "")[:10], "meeting": t["meeting_kind"] or "",
                     "roles": roles, "contacts": {x["contact_id"] for x in people if x["contact_id"]},
                     "orgs": {x["org"] for x in people if x["org"]}}
@@ -4583,6 +4591,22 @@ def _index_files(site_id, me):
     return files if is_task_manager(me, site_id) else _mine_only(files, me)
 
 
+@app.route("/tasks/<int:task_id>/main-topic", methods=["POST"])
+def task_main_topic_set(task_id):
+    """A manager picks the main topic of a decision or for-information item the words did not tell."""
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
+    if not is_task_manager(current_contact(), t["site_id"]):
+        abort(403)
+    main = request.form.get("main", "")
+    if main not in MAIN_TOPIC_NAMES:
+        abort(400)
+    db().execute("UPDATE tasks SET main_topic_set=? WHERE id=?", (main, task_id))
+    audit(t["site_id"], "נושא ראשי", f"משימה {t['public_no']}: {main}")
+    db().commit()
+    flash(f"נשמר: {main}.")
+    return redirect(_safe_next(request.form.get("next") or request.referrer, url_for("recipient_file", site_id=t["site_id"])))
+
+
 @app.route("/sites/<int:site_id>/recipients")
 def recipient_file(site_id):
     """Option ג: one side at a time (קבלן, יזם, אדריכל... chips at the top), then the roles under it (מהנדס ביצוע,
@@ -4634,7 +4658,7 @@ def recipient_file(site_id):
 {% for g in topic_groups %}<details class="dxg"{% if loop.index <= 3 %} open{% endif %}><summary><h2>{{ g.name }}</h2><span>{{ g.rows|length + g.docs|length }}</span></summary>
 {% for d in g.docs %}<div class="dxdoc"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}"><b>סיכום: {{ d.title }}</b></a><div class="note">{{ d.date|ddmmyy }} · {{ he_count(d.count, 'סעיף אחד', 'סעיפים') }} · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></div></div>{% endfor %}
 {% for i in g.rows %}<div class="dxi"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.topic and i.topic != g.name %} · נושא בפרוטוקול: {{ i.topic }}{% endif %}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details>
-<div class="dxm"><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span>{% if i.date %} · {{ i.date|ddmmyy }}{% endif %}{% if i.roles %} · {{ i.roles|join(', ') }}{% endif %}</div></div>{% endfor %}
+<div class="dxm"><span class="dxchip {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span>{% if i.date %} · {{ i.date|ddmmyy }}{% endif %}{% if i.roles %} · {{ i.roles|join(', ') }}{% endif %}{% if i.unsure %} <span class="dxchip u">נושא ראשי לא זוהה</span>{% if manager %}<form method="post" class="dxfix" action="{{ url_for('task_main_topic_set', task_id=i.id) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><select name="main" aria-label="נושא ראשי" required><option value="">לבחור…</option>{% for n in main_topics %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select><button class="secondary">שמור</button></form>{% endif %}{% endif %}</div></div>{% endfor %}
 </details>{% else %}<p class="note">אין כאן פריטים.</p>{% endfor %}
 {% if people %}<details class="dxpeople"><summary>מי נמצא תחת {{ who }} ({{ people|length }}) · שינוי צד</summary>
 <p class="note">הצד נקבע בכרטיס איש הקשר (שדה "צד") או בקובץ אנשי הקשר (עמודה "צד"). בלי צד הוא נקבע לפי התפקיד.</p>
@@ -4646,7 +4670,8 @@ def recipient_file(site_id):
 .dxt td{padding:6px 5px;border-top:1px solid #EEF1F5;vertical-align:top}.dxt td:first-child{white-space:nowrap}
 .dxtx{width:100%}.dxtx summary{list-style:none;cursor:pointer;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dxtx summary::-webkit-details-marker{display:none}.dxtx details[open] summary{display:block}
-.dxchip{display:inline-block;border-radius:999px;padding:0 7px;font-size:0.8125rem;white-space:nowrap}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}
+.dxchip{display:inline-block;border-radius:999px;padding:0 7px;font-size:0.8125rem;white-space:nowrap}.dxchip.d{background:#EDE9FE;color:#5B21B6}.dxchip.i{background:#E0F2FE;color:#075985}.dxchip.u{background:#FFF6D1;color:#7A5A00;border:1px solid #C99A00}
+.dxfix{display:inline-flex;gap:4px;margin:0 6px;align-items:center}.dxfix select{min-height:32px}
 .dxpeople{margin-top:14px}.dxpeople summary{cursor:pointer;color:#1A56B8}
 .dxg{background:#fff;border-radius:14px;box-shadow:var(--shadow);margin:10px 0;overflow:hidden}
 .dxg>summary{list-style:none;cursor:pointer;min-height:44px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}
@@ -4667,6 +4692,7 @@ column-gap:8px;row-gap:6px;align-items:center;background:#fff;border:1px solid #
 .dxcards .dxtx .note{margin-top:6px;font-size:0.8125rem;line-height:1.5}
 .dxcards td[colspan]{grid-column:1/-1}}</style>
 """, s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people,
+        main_topics=[n for n, _ in MAIN_TOPICS],
                 topic_groups=topic_groups, may_open=may_open, me=me)
 
 
@@ -4689,7 +4715,8 @@ def recipient_file_pdf(site_id):
     title = f"{who} · {role}" if role else who
 
     def row(i, status):
-        return {"no": f"{_ddmmyy_dot(i['date'])} · {i['no']}" if i["date"] else (i["no"] or ""), "topic": i["main"],
+        return {"no": f"{_ddmmyy_dot(i['date'])} · {i['no']}" if i["date"] else (i["no"] or ""),
+                "topic": i["main"] + (" (נושא ראשי לא זוהה)" if i.get("unsure") else ""),
                 "text": i["text"], "people": ", ".join(i["roles"]) or who, "target": "", "status": status}
 
     by_topic = lambda i: (i["main"], -int((i["date"] or "0").replace("-", "") or 0))
@@ -15477,6 +15504,7 @@ def plan_vs_paid(site_id, hist=None):
 
 PROCESS_SHOWN = 6  # next processes on the page and in the reminder
 PROCESS_TASKS = 3  # tasks named per process
+PROCESS_RECORDS = 5  # decisions / for-information items named per process
 
 
 def next_processes(site_id, pvp=None, fc=None):
@@ -15510,12 +15538,29 @@ def next_processes(site_id, pvp=None, fc=None):
                 out.append({"title": row["label"],
                             "why": (f"לפי הלוח היה אמור להתחיל ({row['plan']}% מתוכנן), ועוד לא שולם" if late
                                     else f"הבא בסדר הלוח אחרי {before}"), "codes": codes})
-    open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES]
+    records = [t for t in tasks if is_record(t)]
+    record_ids = {t["id"] for t in records}
+    mains = {t["id"]: task_main_topic(t) for t in records}
+    open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES and t["id"] not in record_ids]
     for p in out:
         topics = sorted(t for t, cs in topic_codes.items() if set(cs) & p["codes"])
         ts = sorted((t for t in open_t if topic_of.get(t["id"]) in topics), key=lambda t: t["id"])
-        p.update(topics=topics, tasks=ts[:PROCESS_TASKS], n_tasks=len(ts))
+        # decisions and for-information items of the same trade: by the protocol topic linked to the chapter, or by
+        # the main topic of the decision index that the chapter's name or its topics name
+        p_mains = {m for m in [main_topic_guess(p["title"], "")] + [main_topic_guess(t, "") for t in topics] if m}
+        rs = sorted((t for t in records if topic_of.get(t["id"]) in topics or mains[t["id"]] in p_mains),
+                    key=lambda t: (t["closed_at"] or t["created_at"] or "", t["id"]), reverse=True)
+        p.update(topics=topics, tasks=ts[:PROCESS_TASKS], n_tasks=len(ts), mains=sorted(p_mains),
+                 records=rs[:PROCESS_RECORDS], n_records=len(rs))
     return out[:PROCESS_SHOWN]
+
+
+def is_record(t):
+    """A decision or for-information item (what the decision index lists), not a task to carry out."""
+    status, target = t["status"] or "", t["target_text"] or ""
+    if status in ("בוטלה",) or ("merged_into" in t.keys() and t["merged_into"]):
+        return False
+    return status in ("החלטה", "לידיעה") or "החלטה" in target or "לידיעה" in target
 
 
 def send_process_reminder(site_id, today=None):
@@ -15531,8 +15576,15 @@ def send_process_reminder(site_id, today=None):
     if not procs:
         return False
     s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
-    lines = [f"- {p['title']}: {p['why']}" + (f" · {p['n_tasks'] if p['n_tasks'] > 1 else 'משימה'} {'משימות פתוחות' if p['n_tasks'] > 1 else 'פתוחה אחת'} בנושא {', '.join(p['topics'])}"
-                                              if p["n_tasks"] else "") for p in procs]
+    lines = []
+    for p in procs:
+        line = f"- {p['title']}: {p['why']}" + (f" · {p['n_tasks'] if p['n_tasks'] > 1 else 'משימה'} {'משימות פתוחות' if p['n_tasks'] > 1 else 'פתוחה אחת'} בנושא {', '.join(p['topics'])}"
+                                                if p["n_tasks"] else "")
+        lines.append(line)
+        if p.get("n_records"):
+            lines.append(f"  לפני הביצוע, {he_count(p['n_records'], 'החלטה או פריט לידיעה אחד', 'החלטות ופריטים לידיעה')}:")
+            lines += [f"  · {t['status'] if t['status'] in ('החלטה', 'לידיעה') else ('החלטה' if 'החלטה' in (t['target_text'] or '') else 'לידיעה')}"
+                      f" {_ddmmyy_dot((t['closed_at'] or t['created_at'] or '')[:10])}: {(t['text'] or '')[:120]}" for t in p["records"]]
     text = (f"התהליכים הבאים באתר {s['name'] if s else ''}, לפי החשבון האחרון וסדר לוח הזמנים. כדאי לעבור על המשימות "
             f"שלהם לפני שהעבודה מגיעה אליהם:\n" + "\n".join(lines) + "\n(לוח בקרה מפקח > לוח זמנים מול תשלומים)")
     for contact, mode in recipients_for_event(site_id):
@@ -16227,7 +16279,8 @@ def plan_vs_paid_page(site_id):
 </div>
 <div class="box"><h2 id="next-h" style="margin:0 0 6px;font-size:1.125rem">התהליכים הבאים</h2>
 {% for p in procs %}<div class="nx"><b>{{ p.title }}</b><span class="note">{{ p.why }}</span>
-<div class="rem">{% if p.n_tasks %}{{ p.n_tasks ~ ' משימות פתוחות' if p.n_tasks > 1 else 'משימה פתוחה אחת' }} בנושא {{ p.topics|join(', ') }}:<ul>{% for t in p.tasks %}<li>{{ t['text'] }}{% if t['status'] in ('לידיעה', 'למעקב') %} <span class="c2">{{ t['status'] }}</span>{% endif %}</li>{% endfor %}</ul>{% elif p.topics %}אין משימות פתוחות בנושא {{ p.topics|join(', ') }}.{% else %}לא נמצא נושא בפרוטוקולים שמקושר לפרק הזה.{% endif %}</div></div>
+<div class="rem">{% if p.n_tasks %}{{ p.n_tasks ~ ' משימות פתוחות' if p.n_tasks > 1 else 'משימה פתוחה אחת' }} בנושא {{ p.topics|join(', ') }}:<ul>{% for t in p.tasks %}<li>{{ t['text'] }}{% if t['status'] in ('לידיעה', 'למעקב') %} <span class="c2">{{ t['status'] }}</span>{% endif %}</li>{% endfor %}</ul>{% elif p.topics %}אין משימות פתוחות בנושא {{ p.topics|join(', ') }}.{% else %}לא נמצא נושא בפרוטוקולים שמקושר לפרק הזה.{% endif %}
+{% if p.n_records %}<div class="rec"><b>לפני הביצוע, החלטות ולידיעה{% if p.mains %} ({{ p.mains|join(', ') }}){% endif %}: {{ p.n_records }}</b><ul>{% for t in p.records %}<li><span class="c2">{{ t['status'] if t['status'] in ('החלטה', 'לידיעה') else 'החלטה' }}</span> {{ (t['closed_at'] or t['created_at'] or '')[:10]|ddmmyy }} {{ t['text'] }}</li>{% endfor %}</ul>{% if p.n_records > p.records|length %}<a href="{{ url_for('recipient_file', site_id=s['id']) }}">כל ההחלטות באינדקס</a>{% endif %}</div>{% endif %}</div></div>
 {% else %}<p class="note">אין תהליך שמתקרב לפי החשבון האחרון.</p>{% endfor %}
 <p class="note" style="margin:8px 0 0">ב-10 בכל חודש, אחרי שהחשבון של החודש הקודם הועלה, הרשימה הזאת נשלחת כתזכורת למפקח.</p></div></div>
 <h2 id="rows-h">לפי פרק <span class="note" style="font-weight:400">בסדר הלוח</span></h2>

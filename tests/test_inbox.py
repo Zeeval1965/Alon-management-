@@ -346,3 +346,20 @@ class MainTopicTests(InboxSeed):
             items = [i for f in files.values() for i in f["decisions"] if i["id"] == tid]
             self.assertTrue(items)
             self.assertEqual(items[0]["main"], "היתרים ורשויות")
+
+
+class IndexUnsureTests(InboxSeed):
+    def test_unsure_main_topic_is_marked_in_the_index_and_fixed_there(self):
+        with A.app.app_context():
+            tid = A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status, assignee_text) "
+                                 "VALUES (1,'2026-05-24#9','ביצוע','אושר לוח הזמנים המעודכן של הקבלן','החלטה','קבלן')").lastrowid
+            A.db().commit()
+        c = self.login("sup@test")
+        h = c.get("/sites/1/recipients?who=" + "קבלן").get_data(as_text=True)
+        if "נושא ראשי לא זוהה" not in h:
+            h = c.get("/sites/1/recipients").get_data(as_text=True)
+        self.assertIn("נושא ראשי לא זוהה", h)
+        c.post(f"/tasks/{tid}/main-topic", data={"main": "היתרים ורשויות", "next": "/sites/1/recipients"})
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT main_topic_set FROM tasks WHERE id=?", (tid,)).fetchone()[0], "היתרים ורשויות")
+        self.assertEqual(self.login("cons@test").post(f"/tasks/{tid}/main-topic", data={"main": "איטום"}).status_code, 403)
