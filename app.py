@@ -5937,9 +5937,11 @@ def task_edit(task_id):
             db().execute("UPDATE tasks SET closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
         elif status not in CLOSED_STATUSES:
             db().execute("UPDATE tasks SET closed_at=NULL WHERE id=?", (task_id,))  # reopened: no close date
+        if status in CLOSED_STATUSES + INFO_STATUSES:  # decided here: it no longer waits for a closing approval
+            db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
         log_task_status(task_id, status, "עריכה ידנית")
         db().commit()
-        return redirect(back)
+        return redirect(_after_close(task_id, back) if status != t["status"] else back)
     return page("עריכת משימה", """
 <style>.eform{display:grid;gap:14px;max-width:760px}.eform label{display:flex;flex-direction:column;gap:4px;font-weight:600}
 .eform .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(13.75rem,1fr));gap:14px}.eform .acts{display:flex;gap:10px;align-items:center}</style>
@@ -6047,7 +6049,7 @@ TASK_CARD_TPL = """
 <div class="tk-pills">{% if c.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif c.block and home %}<span class="pill blk-q">{{ 'אולי מעכבת: לבדיקתך' if manage else 'אולי מעכבת' }}</span>{% endif %}<span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
 {% if c.pending %}<span class="pill s-appr">ממתינה לאישור סגירה</span>{% endif %}
 {% if c.sched.state and c.sched.state != t['status'] %}<span class="pill {{ c.sched.css }}">{{ c.sched.state }}</span>{% endif %}
-{% if c.target_words and not c.target_words[:1].isdigit() and c.target_words not in (t['status'], c.sched.state) %}<span class="pill s-recheck">{{ c.target_words }}</span>{% endif %}</div>
+{% if live and c.target_words and not c.target_words[:1].isdigit() and c.target_words not in (t['status'], c.sched.state) %}<span class="pill s-recheck">{{ c.target_words }}</span>{% endif %}</div>
 </header>
 <div class="tk-grid">
 <section class="tk-main">
@@ -6079,7 +6081,7 @@ TASK_CARD_TPL = """
 <form method="post" action="{{ url_for('task_status', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
 <label class="sr" for="tk-st">סטטוס</label><select id="tk-st" name="status">{% for o in statuses %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select><button>שנה סטטוס</button></form>
 <p class="tk-row"><a class="btn" href="{{ url_for('task_edit', task_id=t['id'], next=here) }}">עריכת נוסח, יעד ואחראי</a></p>
-<p class="tk-row"><a class="btn" href="{{ url_for('task_reminder', task_id=t['id']) }}">{{ 'עדכון תזכורת' if c.rem.set else 'קביעת תזכורת' }}</a></p>
+<p class="tk-row"><a class="btn" href="{{ url_for('task_reminder', task_id=t['id'], next=here) }}">{{ 'עדכון תזכורת' if c.rem.set else 'קביעת תזכורת' }}</a></p>
 {% if live %}<h2 class="tk-h">עלולה לעכב את העבודה?</h2>
 {% if c.block == 'suggest' %}<p class="note">המשימה פתוחה וקשורה לקומה שבעבודה או לבאה אחריה. כדאי לבדוק.</p>{% endif %}
 <form method="post" action="{{ url_for('task_blocks', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
@@ -6136,11 +6138,11 @@ def task_view(task_id):
     """כרטיס משימה: everything about one task on one page, and the supervisor's actions on it."""
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
     if t["merged_into"]:
-        return redirect(url_for("task_view", task_id=t["merged_into"]))  # merged: the task it lives on in
+        return redirect(url_for("task_view", task_id=t["merged_into"], next=request.args.get("next")))  # merged: the task it lives on in
     me = current_contact()
     s = db().execute("SELECT * FROM sites WHERE id=?", (t["site_id"],)).fetchone()
-    here = url_for("task_view", task_id=task_id)
-    back = _safe_next(request.args.get("next"), url_for("site_view", site_id=t["site_id"]))
+    back = _card_back(t)
+    here = url_for("task_view", task_id=task_id, next=back)  # what is saved on the card keeps the way back
     return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, s=s, c=task_card_data(t, me),
                 manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
                 live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(),
@@ -6620,10 +6622,49 @@ def _wants_json():
     return request.headers.get("X-Requested-With") == "fetch"
 
 
+def _card_next(path):
+    """The list a task card was opened from, as its own address keeps it (?next=...); None when it keeps none."""
+    from urllib.parse import parse_qs, urlsplit
+    u = urlsplit(path or "")
+    return _safe_next((parse_qs(u.query).get("next") or [""])[0], None) if u.path.startswith("/tasks/") else None
+
+
+def _card_back(t):
+    """Where "חזרה" on the task card leads: the address it was given, else the page of this site it was opened
+    from (through another task's card: the list that one was opened from), else the site's page."""
+    from urllib.parse import urlsplit
+    home = url_for("site_view", site_id=t["site_id"])
+    given = _safe_next(request.args.get("next"), None)
+    if given:
+        return given
+    ours, site = _app_page_site(request.referrer)
+    u = urlsplit(request.referrer or "")
+    if not ours or site not in (None, t["site_id"]) or u.path == url_for("switch_site"):
+        return home
+    path = u.path + (f"?{u.query}" if u.query else "")
+    return (_card_next(path) or home) if u.path.startswith("/tasks/") else _safe_next(path, home)
+
+
+def _after_close(task_id, to):
+    """A task closed on its own card leaves the screen: back to the list the card was opened from, with a line
+    that says so (22.12.2026: the closed task stayed on the screen and looked as if nothing was saved)."""
+    from urllib.parse import urlsplit
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    back = _card_next(to)
+    if t is None or not back or urlsplit(to).path != url_for("task_view", task_id=task_id) \
+            or t["status"] not in CLOSED_STATUSES + INFO_STATUSES:
+        return to
+    flash(f"משימה {task_label(t)} סומנה \"{t['status']}\" וירדה מהמשימות הפתוחות.")
+    return back
+
+
 def _task_reply(task_id, redirect_to, message="", hide=False, **extra):
     """Browser forms keep the usual redirect. Script forms get the new state so the row updates in place."""
     if not _wants_json():
-        return redirect(redirect_to)
+        to = _after_close(task_id, redirect_to)
+        if to == redirect_to and message:
+            flash(message)
+        return redirect(to)
     row = db().execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
     st = row["status"] if row else None
     hide = hide or st is None or st in CLOSED_STATUSES + INFO_STATUSES
@@ -8888,7 +8929,19 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 {% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
 {{ body|safe }}</main></div>
 <script>
-(function(){
+{% if request.method == 'GET' %}(function(){
+  // The phone's back button shows a page as it was before a task was saved. After a save, such a page loads again.
+  try {
+    document.addEventListener('submit', function(e){
+      if (/post/i.test(e.target.method) && /\\/tasks\\//.test(e.target.getAttribute('action') || '')) { sessionStorage.setItem('taskSaved', '1'); }
+    }, true);
+    window.addEventListener('pageshow', function(e){
+      var nav = performance.getEntriesByType('navigation')[0];
+      if (sessionStorage.getItem('taskSaved') && (e.persisted || (nav && nav.type === 'back_forward'))) { location.reload(); }
+    });
+  } catch (err) {}
+})();
+{% endif %}(function(){
   // File pickers speak Hebrew: the browser's own button text follows its language, so a label stands in for it.
   document.querySelectorAll('input[type=file]').forEach(function(inp, i){
     var w = document.createElement('span'); w.className = 'filepick';
