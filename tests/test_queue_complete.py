@@ -74,7 +74,7 @@ class QueueCompleteTests(AppTestCase):
             A.db().commit()
         c = self.login("admin@test")
         html = c.get("/sites/1").get_data(as_text=True)
-        self.assertIn("למעקב: הגיע תאריך המעקב", html)
+        self.assertIn("תזכורות שהגיע זמנן", html)
         self.assertIn("לבדוק חיבור חשמל לתנור", html)
 
     def test_status_choice_lists_every_existing_status(self):
