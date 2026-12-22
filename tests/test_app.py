@@ -979,14 +979,14 @@ class StatusLogTests(AppTestCase):
 class EmailVisibilityTests(AppTestCase):
     def test_owner_does_not_see_participant_emails(self):
         c = self.login("owner@test")
-        self.assertNotIn('<th>דוא"ל</th>', c.get("/sites/1/contacts").get_data(as_text=True))
+        self.assertNotIn('<th class="cx">דוא"ל</th>', c.get("/sites/1/contacts").get_data(as_text=True))
         with A.app.app_context():
             cid = A.db().execute("SELECT id FROM contacts WHERE email='sup@test'").fetchone()[0]
         self.assertNotIn('דוא"ל</th>', c.get(f"/sites/1/contacts/{cid}").get_data(as_text=True))
 
     def test_supervisor_sees_participant_emails(self):
         html = self.login("sup@test").get("/sites/1/contacts").get_data(as_text=True)
-        self.assertIn('<th>דוא"ל</th>', html)
+        self.assertIn('<th class="cx">דוא"ל</th>', html)
         self.assertIn("<bdi>owner@test</bdi>", html)
 
 

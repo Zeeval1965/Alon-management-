@@ -2069,7 +2069,6 @@ def site_updates(site_id):
         nav.append((group, row))
     body = """
 <style>
-main:has(.upd){max-width:none}
 .upd{display:flex;flex-direction:column;gap:10px;width:100%}
 .upd nav{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding-bottom:6px;border-bottom:1px solid #E0E0E0}
 .upd nav > div{display:contents}
@@ -3173,7 +3172,7 @@ def decisions_view(site_id):
     return page("החלטות לפי נושא", SECTION_NAV + """
 <p class="note">{{ rows|length }} רשומות: כל החלטה נרשמת כאן פעם אחת, כשהיא נקלטת מפרוטוקול או נכתבת ידנית למטה. למי הופנתה כל החלטה, יחד עם הסעיפים לידיעה, רואים ב<a href="{{ url_for('recipient_file', site_id=site_id) }}">אינדקס החלטות</a>, ולכן המספרים בשני הדפים שונים.</p>
 <table><tr><th>נושא</th><th>החלטה</th><th>תאריך</th><th>מקור</th></tr>
-{% for r in rows %}<tr><td>{{ r['topic'] }}</td><td>{{ r['text'] }}</td><td>{{ r['decided_on'] }}</td><td>{{ r['source'] }}</td></tr>
+{% for r in rows %}<tr><td>{{ r['topic'] }}</td><td>{{ r['text'] }}</td><td style="white-space:nowrap">{{ r['decided_on'] }}</td><td>{{ r['source'] }}</td></tr>
 {% else %}<tr><td colspan="4">אין החלטות עדיין</td></tr>{% endfor %}</table>
 <h2>החלטה חדשה</h2>
 <form method="post"><input name="topic" placeholder="נושא (למשל חשמל)" required>
@@ -7277,6 +7276,7 @@ def site_search(site_id, embed=False):
 .sform input,.sform select{width:100%;box-sizing:border-box;min-height:44px;padding:8px 10px;font-size:1rem;border:1px solid #cbd5e1;border-radius:8px;background:#fff}
 .sform button{grid-column:1/-1;justify-self:start;min-width:160px;min-height:44px;font-size:1rem;font-weight:700}
 @media (max-width:600px){.sform{grid-template-columns:1fr 1fr}}
+@media (min-width:1000px){.sform button{grid-column:auto}}
 </style>
 <div class="slinks">
 <a href="{{ url_for('site_search', site_id=s['id'], view='open') }}">משימות פתוחות</a>
@@ -7342,9 +7342,9 @@ def site_search(site_id, embed=False):
 <table><tr><th>פרוטוקול</th><th>נושא</th><th>רישום</th></tr>
 {% for e in g.history[1:] %}<tr><td>{{ e.date.strftime('%d.%m.%y') if e.date else '-' }}</td><td>{{ hl(e.topic, terms) }}</td><td>{{ hl(e.text, terms) }}</td></tr>{% endfor %}</table></details>{% endif %}
 {{ merged_tree(g.id) }}
-<p class="acts"><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a>{% if can_manage %} · <a href="{{ url_for('task_edit', task_id=g.id, next=request.full_path) }}">עריכה</a>
+<div class="acts"><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a>{% if can_manage %} · <a href="{{ url_for('task_edit', task_id=g.id, next=request.full_path) }}">עריכה</a>
  · <form method="post" action="{{ url_for('task_cancel', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button onclick="return confirm('למחוק את המשימה מהרשימה? אפשר לשחזר מהמסד.')" style="background:none;border:none;color:#B00020;cursor:pointer;padding:0;font:inherit">מחק</button></form>
-{% if g.parent and is_supervisor %} · <form method="post" action="{{ url_for('task_release', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#5B2C91;cursor:pointer;padding:0;font:inherit">שחרר מהמשימה הראשית</button></form>{% endif %}{% endif %}</p>
+{% if g.parent and is_supervisor %} · <form method="post" action="{{ url_for('task_release', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#5B2C91;cursor:pointer;padding:0;font:inherit">שחרר מהמשימה הראשית</button></form>{% endif %}{% endif %}</div>
 {% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=g.id) }}" style="margin:0 0 8px"><input type="hidden" name="next" value="{{ request.full_path }}"><label><input type="checkbox" {% if g.dash %}checked{% endif %} onchange="this.form.submit()"> הצג בלוח הבקרה (דחוף)</label></form>{% endif %}
 </div>
 <hr style="border:0;border-top:4px solid #E2E8F0;margin:22px 0">
@@ -8084,6 +8084,8 @@ def site_contacts(site_id):
 <span class="note">מסמנים בתיבות ולוחצים. מי שכבר נכנס למערכת לא יוזמן שוב.</span></p>{% endif %}
 <style>
 .cwrap{display:flex;gap:16px;align-items:flex-start}.cwrap>.ctab{flex:1;min-width:0}
+@media (min-width:901px){.cwrap:has(#pp-none.on){flex-direction:column-reverse;align-items:stretch;gap:8px}.cwrap:has(#pp-none.on)>.pside{width:auto;flex:none;position:static;padding:8px 14px;box-shadow:none}
+.cwrap:has(.pp.on:not(#pp-none)) .ct .cx{display:none}}
 .ct td{vertical-align:middle}.ct tr.pick-row{cursor:pointer}.ct tr.pick-row:hover td{background:#F3F8FC}.ct tr.sel td{background:#E7F1F8}
 .ct .who{background:none;border:0;padding:0;color:var(--brand-dark);font:inherit;font-weight:700;text-decoration:underline;cursor:pointer;border-radius:0}
 .ct .who:hover{background:none;color:var(--graphite)}
@@ -8099,14 +8101,14 @@ def site_contacts(site_id):
 </style>
 <div class="cwrap"><div class="ctab">
 <table class="ct"><tr>{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(function(c){c.checked=this.checked}, this)" title="בחירת כל הרשומות" aria-label="בחירת כל הרשומות"></th>{% endif %}
-<th>שם</th><th>ארגון</th><th>{{ 'תפקיד במערכת' if is_admin else 'תפקיד באתר' }}</th>{% if is_admin %}<th>הזמנה</th>{% endif %}{% if show_email %}<th>דוא"ל</th>{% endif %}{% if show_phone %}<th>טלפון</th>{% endif %}</tr>
+<th>שם</th><th>ארגון</th><th>{{ 'תפקיד במערכת' if is_admin else 'תפקיד באתר' }}</th>{% if is_admin %}<th>הזמנה</th>{% endif %}{% if show_email %}<th class="cx">דוא"ל</th>{% endif %}{% if show_phone %}<th class="cx">טלפון</th>{% endif %}</tr>
 {% for r in rows %}{% set noemail = not r['email'] or r['email'].endswith('@contact.invalid') %}<tr{% if can_edit %} class="pick-row" data-pid="{{ r['id'] }}"{% endif %}>{% if is_admin %}<td><input type="checkbox" class="pick" name="ids" value="{{ r['id'] }}" aria-label="בחירת {{ r['first_name'] }}"></td>{% endif %}
 <td>{% if can_edit %}<button type="button" class="who" data-pid="{{ r['id'] }}">{{ r['first_name'] }} {{ r['last_name'] or '' }}</button>{% else %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=r['id']) }}">{{ r['first_name'] }} {{ r['last_name'] or '' }}</a>{% endif %}{% if open_by.get(r['id']) %} <span class="note">· {{ he_count(open_by[r['id']], 'פתוחה אחת', 'פתוחות') }}</span>{% endif %}</td>
 <td>{{ r['org'] or '' }}</td>
 <td>{% if r['is_admin'] %}מנהל מערכת{% else %}{% set cur = (r['site_roles'] or '').split(', ') %}{% if is_admin and cur|length == 1 and cur[0] in sys_roles %}{{ sys_roles[cur[0]] }}{% else %}{{ r['site_roles'] }}{% endif %}{% endif %}</td>
 {% if is_admin %}<td>{% if r['is_admin'] %}<span class="chip a">מנהל מערכת</span>{% elif not r['has_login'] %}<span class="chip n">לא הוזמן</span>{% elif r['no_access'] %}<span class="chip x">אין גישה לאתר</span>{% elif r['pw_temp'] %}<span class="chip w">הוזמן · טרם נכנס</span>{% else %}<span class="chip a">פעיל</span>{% endif %}</td>{% endif %}
-{% if show_email %}<td style="font-size:0.875rem">{% if not noemail %}<bdi>{{ r['email'] }}</bdi>{% endif %}</td>{% endif %}
-{% if show_phone %}<td style="font-size:0.875rem"><bdi>{{ r['mobile'] or r['phone'] or '' }}</bdi></td>{% endif %}</tr>{% endfor %}</table>
+{% if show_email %}<td class="cx" style="font-size:0.875rem">{% if not noemail %}<bdi>{{ r['email'] }}</bdi>{% endif %}</td>{% endif %}
+{% if show_phone %}<td class="cx" style="font-size:0.875rem;white-space:nowrap"><bdi>{{ r['mobile'] or r['phone'] or '' }}</bdi></td>{% endif %}</tr>{% endfor %}</table>
 </div>
 {% if can_edit %}<aside class="pside" id="pside" aria-live="polite">
 <p class="note pp on" id="pp-none" style="margin:0">לחיצה על אדם בטבלה פותחת כאן את התפקיד, ההזמנה למערכת וכל הפעולות.</p>
@@ -8525,7 +8527,7 @@ header.top .who b,header.top .who small{overflow:hidden;text-overflow:ellipsis;w
 .side a.on{color:var(--red);border-bottom-color:var(--red);font-weight:700}
 .navcnt{display:inline-block;min-width:22px;text-align:center;background:var(--accent);color:var(--accent-ink);border-radius:11px;font-size:0.8125rem;font-weight:700;padding:0 6px;margin-inline-start:6px;line-height:20px}
 .shell{display:block}
-main{padding:20px 24px 40px;max-width:none;margin:0 auto;width:100%;box-sizing:border-box}
+main{padding:20px 24px 40px;max-width:67rem;margin:0 auto;width:100%;box-sizing:border-box}
 .crumbs{font-size:0.875rem;color:var(--gray);margin:0 0 4px}.crumbs a{color:var(--gray)}
 h1{font-size:1.625rem;line-height:1.25;margin:4px 0 16px;color:var(--ink)}
 h2{font-size:1.3125rem;margin:24px 0 8px;color:var(--ink)}
@@ -8649,9 +8651,10 @@ td,th{border-color:var(--line)}th{background:var(--gray-light)}
 dialog{border-radius:18px;border-color:transparent}
 button.danger:hover{background:var(--red-light)}
 /* the two-column pages (22.12.2026): content centred at a readable width, growing with the text size */
-main:has(.cw){max-width:67rem}
 .cwg{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}.cwg>*{min-width:0}
-@media (min-width:1000px){.cwg{align-items:start}.cwg.side-s{grid-template-columns:minmax(0,1fr) 21rem}.cwg.side-m{grid-template-columns:minmax(0,1.75fr) minmax(0,1fr)}
+@media (min-width:1000px){.lform{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px;max-width:46rem}.lform p{display:grid;grid-template-columns:15rem minmax(0,1fr);gap:4px 14px;align-items:center;margin:0 0 10px}.lform p label{display:contents}.lform input,.lform select{width:100%;box-sizing:border-box}
+.fgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:12px}.fgrid fieldset{margin:0!important;background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 14px}
+.cwg{align-items:start}.cwg.side-s{grid-template-columns:minmax(0,1fr) 21rem}.cwg.side-m{grid-template-columns:minmax(0,1.75fr) minmax(0,1fr)}
 .side a:not(.on):not(:hover){background:transparent}.side{gap:2px}
 /* the top bar on a computer: as wide as the centred content; site, position and user above, the menu below */
 header.top{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;grid-template-rows:minmax(4.25rem,auto);align-items:center;column-gap:14px;padding-inline:max(24px,calc((100% - 67rem)/2 + 24px))}
@@ -9259,7 +9262,7 @@ def site_new():
         db().commit()
         return redirect(url_for("sites"))
     return page("אתר חדש", """
-<form method="post">
+<form method="post" class="lform">
 <p>שם פרויקט <input name="name" required></p><p>כתובת <input name="address"></p>
 <p>תאריך עלייה לקרקע (לפי החוזה, dd.mm.yy) <input name="land_date"></p>
 <p>תאריך מסירה (לפי החוזה) <input name="delivery_date"></p>
@@ -9432,7 +9435,7 @@ def contact_edit(contact_id):
         """SELECT m.site_id, m.site_role, s.name FROM memberships m JOIN sites s ON s.id = m.site_id
            WHERE m.contact_id=? ORDER BY s.id, m.site_role""", (contact_id,)).fetchall()
     return page("עריכת איש קשר", """
-<form method="post">
+<form method="post" class="lform">
 {% for key, label in fields %}<p>{{ label }} <input name="{{ key }}" value="{{ values[key] }}" size="30"></p>{% endfor %}
 <p><label>צד (תחת מי יושב, לאינדקס ההחלטות) <select name="party_side"><option value="">אוטומטי לפי התפקיד{% if auto_side %}: {{ auto_side }}{% endif %}</option>
 {% for x in sides %}<option{% if x == side %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label></p>
@@ -10659,7 +10662,7 @@ def site_view(site_id):
 <input type="hidden" name="next" value="{{ request.full_path }}">
 <b>איחוד תחת משימה ראשית:</b> בחרו מבין המסומנות את המשימה הראשית, והשאר יהפכו לתת-משימות שלה. <select name="main" aria-label="המשימה הראשית">{% for h in page_t %}<option value="{{ h['id'] }}">{{ h['public_no']|pubno }} · {{ (h['text'] or '')[:40] }}</option>{% endfor %}</select>
 <button>הפוך לתת-משימות</button></form>{% endif %}
-{% if page_t %}<table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th><th>יעד</th><th style="min-width:230px">לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
+{% if page_t %}<table class="cards ot"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th>לטיפול</th><th>יעד</th><th>לוח זמנים</th><th>סטטוס</th><th>הדפסה</th></tr>
 {% for t in page_t %}{% if loop.changed(t['topic']|ctopic) %}<tr><td colspan="8" style="background:#EEEEEE;font-weight:700">{{ t['topic']|ctopic or 'ללא נושא' }}</td></tr>{% endif %}<tr class="{{ rowclass(t) }}" data-task="{{ t['id'] }}" data-status="{{ t['status'] }}" data-no="{{ t['public_no']|pubno }}"{% if t['id'] in open_attachable %} data-attach="1"{% endif %}><td data-label="פתיחה">{% if can_manage %}<input type="checkbox" class="pick" form="subitems-form" name="member" value="{{ t['id'] }}" aria-label="בחירה">{% endif %}<a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td>
 <td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}{% for b in bundles.get(t['id'], []) %}<div class="note">📁 במקבץ: <a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=b.id) }}">{{ b.title }}</a></div>{% endfor %}{% for m in comments.get(t['id'], []) %}<div class="note tcomment">💬 {{ m.who }} · {{ m.at }}: {{ m.text }}</div>{% endfor %}{% if t['id'] in untreated %}<div class="note raised">לא טופלה: לא הוזכרה ב-{{ untreated[t['id']] }} הפרוטוקולים האחרונים</div>{% endif %}{% if t['status'] == 'לטיפול בהמשך' %}<div class="note{% if t['id'] in returned_ids %} raised{% endif %}">{% if t['id'] in returned_ids %}חזרה לטיפול · {% endif %}לטיפול בהמשך: {{ defer_label(t['defer_until'], t['defer_stage']) }}</div>{% endif %}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה {{ 'בפרוטוקול אחד' if a.count == 1 else 'ב-' ~ a.count ~ ' פרוטוקולים' }}{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}{% for c in sub_of.get(t['id'], []) %}<div class="subrow" style="margin-top:6px;padding-right:10px;border-right:3px solid #E0E0E0;font-size:0.8125rem">↳ {{ c['public_no']|pubno }} · {{ c['text'] }} · <span class="pill {{ sclass.get(c['status'], '') }}">{{ c['status'] }}</span>{% if c['assignee_text'] %} · {{ c['assignee_text'] }}{% endif %}{% if can_manage %}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px"><form method="post" action="{{ url_for('task_status', task_id=c['id']) }}" data-ajax style="margin:0"><select name="status" aria-label="סטטוס">{% for o in status_options %}<option{% if o == c['status'] %} selected{% endif %}>{{ o }}</option>{% endfor %}</select> <button>עדכון</button></form><form method="post" action="{{ url_for('task_release', task_id=c['id']) }}" data-ajax style="margin:0"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary" title="להפוך למשימה עצמאית">שחרור ממשימה זו</button></form></div>{% endif %}</div>{% endfor %}{% for a in open_attachments.get(t['id'], []) %}<div style="margin-top:4px"><a href="{{ url_for('task_attachment_file', task_id=t['id'], att_id=a['id']) }}">📎 {{ a['original_name'] }}</a>{% if a['caption'] %} — {{ a['caption'] }}{% endif %}{% if t['id'] in open_attachable %}<form method="post" action="{{ url_for('task_attachment_caption', task_id=t['id'], att_id=a['id']) }}" style="margin-top:2px"><input type="hidden" name="next" value="{{ request.full_path }}"><input name="caption" value="{{ a['caption'] or '' }}" placeholder="כיתוב לקובץ" maxlength="200" style="width:70%"><button>שמור כיתוב</button></form>{% endif %}</div>{% endfor %}</td><td data-label="לטיפול" class="who" style="min-width:220px;white-space:normal">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}{% if held.get(t['id']) %}<span class="note held">{{ held[t['id']] }} ימים אצלו</span>{% endif %}</td>{% set tg = target_shown(t) %}<td data-label="יעד" class="tgt">{{ tg[0] }}</td><td data-label="לוח זמנים" class="sched">{% set z = sched.get(t['id']) %}{% if z %}<span class="pill {{ 'late-pill' if z.css == 'late' else z.css }}">{{ z.state }}</span><div class="zgrid"><span><small>נפתחה</small>{{ z.opened or '–' }}</span><span><small>יעד ראשון</small>{{ z.first or '–' }}</span><span><small>יעד נוכחי</small>{{ z.current or '–' }}</span><span{% if z.moves >= 2 %} class="zmoved"{% endif %}><small>דחיות</small>{{ z.moves }}</span></div>{% endif %}</td><td data-label="סטטוס" class="st" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if tg[1] and tg[1] != t['status'] %} <span class="note">· {{ tg[1] }}</span>{% endif %}{% if t['follow_up_date'] %}<br><span class="note">למעקב עד: {{ t['follow_up_date'] }}</span>{% endif %}{% if t['id'] in closure_ids %}<br><span class="note">לבדיקה: לא הופיעה בפרוטוקול האחרון</span>{% endif %}{% if t['id'] in last %}<br><span class="note">עודכן ע"י <bdi>{{ last[t['id']]['changed_by'] }}</bdi>, {{ last[t['id']]['changed_at']|ddmmyy_hm }}</span>{% endif %}
 {% if can_manage %}<form class="seg" method="post" action="{{ url_for('task_status', task_id=t['id']) }}" data-fast data-ids="{{ t['id'] }}" aria-label="עדכון סטטוס">{% for o in fast_main %}<button name="status" value="{{ o }}"{% if o == t['status'] %} class="on" aria-pressed="true"{% endif %}>{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="{{ t['id'] }}" title="סטטוס אחר, אחראי, יעד, קובץ">עוד…</button></form>{% elif t['id'] in mine_ids %}<details class="upd"><summary>הוספת הערה</summary><form method="post" action="{{ url_for('task_comment_add', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><textarea name="text" rows="3" maxlength="1000" required style="width:100%" placeholder="מה נעשה, מה חסר, מתי יסתיים"></textarea><button>שליחה למפקח</button></form></details>{% endif %}</td>
@@ -10881,10 +10884,13 @@ def site_view(site_id):
 .kpi.open{border-color:#FFE0A3;background:#FFFBF0}.kpi.open b{color:#8A4B00}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:0.9375rem;color:#444;margin:6px 0 10px}
 .led{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:4px;vertical-align:middle}
-main:has(.dash){max-width:none}
 .dash{display:grid;grid-template-columns:1fr;gap:14px;align-items:start;width:100%}
 .dash-latest,.dash-rest{min-width:0;width:100%;overflow-x:auto}
 .dash table.cards{width:100%}
+.ot th:nth-child(4){min-width:220px}.ot th:nth-child(6){min-width:230px}
+/* the row above each group names the topic, so on a computer its column goes to the task's wording */
+@media (min-width:1000px){.ot th:nth-child(2),.ot td:nth-child(2){display:none}.ot th:nth-child(4){min-width:9.5rem}.ot th:nth-child(6){min-width:11.5rem}}
+@media (min-width:1000px) and (max-width:1199px){.ot th:nth-child(5),.ot td:nth-child(5){display:none}} /* the target is in the schedule column too */
 @media (max-width:760px){.dash{grid-template-columns:1fr}}
 table.cards td,table.cards th,.dash td,.dash th{font-size:1rem!important}
 table.cards td .pill,.dash td .pill{font-size:0.875rem!important}
@@ -11706,10 +11712,12 @@ def site_role_permissions(site_id):
 <p class="note">מה כל תפקיד רואה ומשנה באתר הזה. תפקיד שלא נשמר לו שינוי מקבל את ברירת המחדל.</p>
 <p class="note">בשלב הזה רק המפקח (ומנהל המערכת) עורכים. כל השאר רואים ומקבלים דוחות, ומי שמשימה מוטלת עליו יכול להוסיף לה הערה.</p>
 <form method="post">
+<div class="fgrid">
 {% for role in roles %}<fieldset style="margin:8px 0"><legend><b>{{ role }}</b></legend>
 {% for key, label in sections %}<div>{{ label }}: <label><input type="checkbox" name="read|{{ role }}|{{ key }}" {% if checked(role, 'read', key) %}checked{% endif %}> ראייה</label>
 <label{% if role not in edit_roles %} title="כרגע רק המפקח עורך"{% endif %}><input type="checkbox" name="write|{{ role }}|{{ key }}" {% if checked(role, 'write', key) and role in edit_roles %}checked{% endif %}{% if role not in edit_roles %} disabled{% endif %}> עריכה</label></div>{% endfor %}
 </fieldset>{% endfor %}
+</div>
 <button>שמירה</button>
 </form>
 """, s=s, roles=roles, sections=SECTION_LABELS, checked=checked, edit_roles=EDIT_ROLES)
@@ -13208,6 +13216,7 @@ def protocol_desk(site_id):
 .dstate{border-radius:12px;padding:2px 10px;font-size:0.8125rem;font-weight:700;white-space:nowrap}
 .dbtn{display:block;text-align:center;background:var(--brand);color:#fff;border-radius:10px;padding:11px;min-height:44px;box-sizing:border-box;font-weight:700;text-decoration:none;cursor:pointer;list-style:none}
 .dbtn::-webkit-details-marker{display:none}
+@media (min-width:1000px){.dbtn{width:fit-content;min-width:11rem;padding:9px 18px;margin-inline-start:auto}}
 details.dact[open] > summary.dbtn{background:#fff;color:var(--ink);border:1px solid #DADDE3}
 .desk-item.far{display:none}
 </style>
@@ -16651,6 +16660,7 @@ def supervisor_board(site_id):
 .sb .score{display:flex;gap:16px;flex-wrap:wrap;margin:4px 0 8px}.sb .score div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 14px}
 .sb .score b{font-size:1.5rem;display:block}
 @media (min-width:700px){.sb .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (min-width:1000px){.sb .tiles{grid-template-columns:repeat(auto-fit,minmax(11rem,1fr))}}
 </style>
 <div class="sb">
 <p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('site_view', site_id=s['id']) }}">ללוח הבקרה של האתר</a></p>

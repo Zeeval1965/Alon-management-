@@ -103,7 +103,7 @@ class SitePageTests(AppTestCase):
         c = self.login("sup@test")
         first = c.get("/sites/1").get_data(as_text=True)
         self.assertIn("עמוד 1 מתוך 2", first)
-        table = first[first.index("<table class=\"cards\"><tr><th>פתיחה"):first.index("</table>", first.index("<table class=\"cards\"><tr><th>פתיחה"))]
+        table = first[first.index("<table class=\"cards ot\"><tr><th>פתיחה"):first.index("</table>", first.index("<table class=\"cards ot\"><tr><th>פתיחה"))]
         self.assertEqual(table.count("משימה מספר "), 25)
         second = c.get("/sites/1?page=2").get_data(as_text=True)
         self.assertIn("עמוד 2 מתוך 2", second)
@@ -115,7 +115,7 @@ class SitePageTests(AppTestCase):
                            "VALUES (1, 'L1', 'גמר', 'משימה רחוקה בזמן', 'פתוחה', '01.01.30', '2026-11-01')")
             A.db().commit()
         html = self.login("sup@test").get("/sites/1?f=late").get_data(as_text=True)
-        table = html[html.index('<table class="cards"><tr><th>פתיחה'):html.index('class="dash"')]
+        table = html[html.index('<table class="cards ot"><tr><th>פתיחה'):html.index('class="dash"')]
         self.assertIn("משימה מספר 0", table)
         self.assertNotIn("משימה רחוקה בזמן", table)
 
@@ -221,7 +221,7 @@ class TopicCardTests(AppTestCase):
 
     def test_a_card_filters_the_open_list(self):
         html = self.login("sup@test").get("/sites/1?topic=מפרטים").get_data(as_text=True)
-        table = html[html.index('<table class="cards"><tr><th>פתיחה'):html.index('class="dash"')]
+        table = html[html.index('<table class="cards ot"><tr><th>פתיחה'):html.index('class="dash"')]
         self.assertIn("מפרט מטבח", table)
         self.assertNotIn("הגשת היתר", table)
         self.assertIn("הצגת כל הנושאים", html)

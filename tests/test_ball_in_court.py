@@ -77,7 +77,7 @@ class BallInCourtTests(AppTestCase):
 
     def test_filter_by_party_and_days_on_row(self):
         h = self.c.get("/sites/1", query_string={"f": "all", "who": "ש.ב. קבלנות"}).get_data(as_text=True)
-        rows = h[h.index('<table class="cards">'):h.index("</table>", h.index('<table class="cards">'))]
+        rows = h[h.index('<table class="cards ot">'):h.index("</table>", h.index('<table class="cards ot">'))]
         self.assertIn("אצל: <b>ש.ב. קבלנות</b>", h)
         self.assertIn("אישור ספק חלונות", rows)
         self.assertNotIn("פרט מעקה", rows)
