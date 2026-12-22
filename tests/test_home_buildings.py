@@ -63,7 +63,7 @@ class HomeBuildings(AppTestCase):
     def test_project_manager_sees_the_same_and_changes_nothing(self):
         sup, pm = self._home("sup@test"), self._home("pm@test")
         self.assertEqual(self._bar(sup), self._bar(pm))
-        cut = lambda h: re.sub(r"\s+", " ", h[h.index('id="scene"'):h.index("<template")])
+        cut = lambda h: re.sub(r"\s+", " ", h[h.index('id="scene"'):h.index("</section>")] + h[h.index('id="near-h"'):h.index("<template")])
         self.assertEqual(cut(sup), cut(pm))
         self.assertIn("כן, עלולה לעכב", sup)
         self.assertNotIn("כן, עלולה לעכב", pm)
@@ -107,10 +107,13 @@ class HomeBuildings(AppTestCase):
     def test_two_columns_building_under_building(self):
         """Approved 22.12.2026: tasks beside the drawing, each building with its own ground, empty groups a line each."""
         h = self._home("sup@test")
-        scene = h[h.index('id="scene"'):h.index('id="near-h"')]
+        side = h[h.index('id="scene"'):h.index('id="near-h"')]
+        scene = side[:side.index("</section>")]
         self.assertEqual((scene.count('class="bd"'), scene.count('class="grass"')), (2, 2))
         self.assertLess(scene.index('id="fl-44-raft"'), scene.index('id="fl-46-g"'))  # all of 44, then 46
-        acts = h[h.index('class="td acts"'):h.index('class="td cols"')]
+        acts = h[h.index('class="td acts"'):h.index('class="td rest"', h.index('class="td acts"'))]
         self.assertIn('id="g-late"', acts)
+        self.assertIn('id="g-ball"', side)  # the short lists go on under the drawing
         self.assertNotIn('id="g-docs"', acts)
         self.assertRegex(h, r'<li id="g-returned"[^>]*>חוזרים לטיפול: אין כרגע</li>')
+        self.assertIn("b,strong{font-weight:700}", h)  # "bolder" shows a serif Hebrew font on Windows

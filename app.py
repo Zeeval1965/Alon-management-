@@ -8548,6 +8548,8 @@ button:hover{background:#1F2833}
 button.primary{background:var(--brand);border-color:var(--brand)}button.primary:hover{background:var(--brand-dark)}
 button.secondary{background:var(--white);color:var(--ink);border-color:var(--gray-line)}button.secondary:hover{background:var(--gray-light)}
 button.danger{background:var(--white);color:#A61B1B;border-color:#E3A3A3}
+/* never "bolder": inside semi-bold text it asks for Segoe UI Black, which has no Hebrew, and Windows shows a serif font */
+b,strong{font-weight:700}
 input,select,textarea{border:1px solid var(--gray-line);padding:6px 8px;border-radius:6px;font-family:inherit;font-size:1rem;background:#fff;color:var(--ink)}
 textarea{width:100%;max-width:900px}
 .note{color:#4A5260;font-size:0.9375rem}
@@ -16983,6 +16985,7 @@ TODAY_TPL = """
 {% set full = groups|selectattr('busy')|list %}{% set empty = groups|rejectattr('busy')|list %}
 """
 TODAY_FIRST = ("blocks", "approve", "late", "returned", "untreated")  # what to act on: beside the drawing, before the rest
+TODAY_UNDER_SCENE = ("behind", "ball", "docs")  # short lists: they go on under the drawing, so its column has no hole
 
 
 def with_busy(groups):
@@ -16994,9 +16997,12 @@ def with_busy(groups):
 
 SITE_TODAY_TPL = TODAY_TPL + """<div class="cw">
 <div class="td-head"><span class="sum">{{ summary }}</span>{% if board_url %}<a href="{{ board_url }}" style="margin-inline-start:auto">לוח בקרה מפקח (ניבוי ובדיקתו)</a>{% endif %}</div>
-{% if scene_html %}<div class="cwg side-s home">{{ scene_html }}
-<div class="td acts">{% for g in full if g.key in first %}{{ tg(g) }}{% endfor %}</div></div>
-<div class="td cols" style="margin-top:16px">{% for g in full if g.key not in first %}{{ tg(g) }}{% endfor %}{{ quiet(empty) }}</div>
+{% if scene_html %}<style>@media (max-width:999px){.home .hs,.home .hm,.home .rest{display:contents}.home .sc{order:0}.home .scp{order:1}.home .acts{order:2}.home .rest>.tg{order:9}
+{% for g in full if g.key not in first %}.home #g-{{ g.key }}{order:{{ loop.index + 2 }}}{% endfor %}}</style>
+<div class="cwg side-s home"><div class="hs">{{ scene_html }}
+<div class="td rest">{% for g in full if g.key in beside %}{{ tg(g) }}{% endfor %}{{ quiet(empty) }}</div></div>
+<div class="hm">{{ near_html }}<div class="td acts">{% for g in full if g.key in first %}{{ tg(g) }}{% endfor %}</div>
+<div class="td rest">{% for g in full if g.key not in first and g.key not in beside %}{{ tg(g) }}{% endfor %}</div></div></div>
 {% else %}<div class="td cols">{% for g in full %}{{ tg(g) }}{% endfor %}{{ quiet(empty) }}</div>{% endif %}
 </div>"""
 
@@ -17014,9 +17020,9 @@ SCENE_TPL = """
 .sc .grass{grid-row:2;height:8px;background:#5C8A3A}.sc .soil{grid-row:3;background:#C6AB87;padding:0 8% 18px}
 @media (min-width:1000px){.sc .bs{display:block}.sc .bd{display:block}.sc .bd+.bd{border-top:10px solid #fff}.sc .bd .cr.m,.sc .bd .cr.a{display:block}.sc .bd .cr.w,.sc .bd .cr.h{display:none}
 .sc .sky{padding:16px 9% 0 19%}.sc .soil{padding:0 9% 16px 19%}.sc .cr.m,.sc.one .cr.m{left:9%}.sc .cr.a,.sc.one .cr.a{top:14px;left:4%;right:auto;width:19%;height:6px}.sc .bs button.f{height:1.75rem}
-.home{align-items:start}.home>.sc{grid-column:2;grid-row:1/4}.home>.acts{grid-column:1;grid-row:1}.home>.scp{grid-column:1;grid-row:2}.home>.acts:empty{display:none}
-.home{grid-template-rows:auto auto 1fr}.home>.scp{grid-template-columns:minmax(0,1fr)}
-.home>.scp.picked{grid-row:1;position:sticky;top:12px;z-index:5}.home>.scp.picked~.acts{grid-row:2}.scp.picked section{box-shadow:0 6px 24px rgba(15,46,70,.28);max-height:calc(100vh - 24px);overflow:auto}}
+.home .hs,.home .hm{display:flex;flex-direction:column;gap:16px;min-width:0}.home .hs{grid-column:2;grid-row:1}.home .hm{grid-column:1;grid-row:1}
+.home .td{gap:16px}.home .scp{order:1;grid-template-columns:minmax(0,1fr)}.home .rest{order:2}.home .acts:empty{display:none}
+.home .scp.picked{order:-1;position:sticky;top:12px;z-index:5}.scp.picked section{box-shadow:0 6px 24px rgba(15,46,70,.28);max-height:calc(100vh - 24px);overflow:auto}}
 .sc button.f{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;height:2.75rem;box-sizing:border-box;padding:0 .625rem;margin:0;border-radius:0;font-family:inherit;font-size:1rem;font-weight:700;cursor:pointer;color:#0F2233}
 .sc .f.done{background:#22766B;border:2px solid #17584F;color:#fff}.sc .f.now{background:repeating-linear-gradient(90deg,#fff 0 9px,#D9C7B2 9px 11px);border:2px solid #B4560A}
 .sc .f.next{background:#fff;border:2px dashed #0F2E46}.sc .f.later{background:#EDF6FC;border:1px dashed #7F9BB0}.sc .f.low.later{background:#E3D5C2;border-color:#8A7355}
@@ -17046,6 +17052,7 @@ SCENE_TPL = """
 {% if sc.months|length > 1 %}<input type="range" id="sc-r" min="0" max="{{ sc.months|length - 1 }}" step="1" value="{{ sc.months|length - 1 }}" aria-label="חודש החשבון" aria-valuetext="{{ sc.months[-1] }}">{% endif %}</div>
 <div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span><span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div>
 </section>
+<!--near-->
 <div class="scp" id="near-h">{% for b in sc.buildings %}<section class="near"><h2>{{ b.label }}: לשלב הקרוב</h2><span class="s">{{ b.sub or 'השלד הושלם' }}</span>
 {% for i in b.near[:near_shown] %}{{ item(i) }}{% else %}<span>אין החלטות, משימות או סעיפים לידיעה שנוקבים בקומות האלה.</span>{% endfor %}
 {% if b.near|length > near_shown %}<details><summary>ועוד {{ b.near|length - near_shown }}</summary>{% for i in b.near[near_shown:] %}{{ item(i) }}{% endfor %}</details>{% endif %}</section>{% endfor %}
@@ -17101,16 +17108,16 @@ def site_today(site_id):
     groups.append({"key": "docs", "title": "ישיבות, דוחות ותוכניות", "why": f"הפרוטוקול האחרון: {_ddmmyy_dot(last)}" if last else "",
                    "rows": [], "links": links, "n": 0, "more_url": "", "plain": True})
     sc = home_scene(site_id)
-    scene = ""
+    scene = near = ""
     if sc:
         js = {"months": sc["months"], "done": MAP_DONE, "step": PAY_MIN_STEP, "b": [
             {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"]}
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
-        scene = Markup(render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN))
+        scene, near = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
     act = sum(g["n"] for g in groups if g["key"] in ("approve", "late", "returned", "untreated"))
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
     return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
-                scene_html=scene, can_mark=manage and not me["is_guest"],
+                scene_html=scene, near_html=near, beside=TODAY_UNDER_SCENE, can_mark=manage and not me["is_guest"],
                 board_url=url_for("supervisor_board", site_id=site_id) if manage else "")
 
 
