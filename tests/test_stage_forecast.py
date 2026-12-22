@@ -517,6 +517,28 @@ class PlanVsPaidTests(AppTestCase):
         self.assertIn("דוגמת גוון", h)
         self.assertIn("<polyline", h)
         self.assertIn("לוח זמנים מול תשלומים", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+    def test_decisions_come_before_their_stage(self):
+        """A decision of the trade (by its protocol topic or its main topic) is named with the next process."""
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, closed_at) "
+                      "VALUES (1,'2026-02-01#5','ביצוע','אושר גוון צבע RAL 9010 לחדרי המדרגות','החלטה','2026-02-01')")
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) "
+                      "VALUES (1,'2026-02-01#6','ביצוע','אושר חריג תעליות','החלטה')")
+            d.commit()
+            paint = next(p for p in A.next_processes(1) if p["title"] == "עבודות צבע")
+            texts = [t["text"] for t in paint["records"]]
+            self.assertIn("אושר גוון צבע RAL 9010 לחדרי המדרגות", texts)
+            self.assertNotIn("אושר חריג תעליות", texts)
+            self.assertNotIn("אושר גוון צבע RAL 9010 לחדרי המדרגות", [t["text"] for t in paint["tasks"]])
+            self.assertTrue(A.send_process_reminder(1, dt.date(2026, 3, 12)))
+            body = " ".join(r[0] for r in d.execute("SELECT body FROM outbox").fetchall())
+            self.assertIn("אושר גוון צבע RAL 9010", body)
+        h = self.login("sup@test").get("/sites/1/plan-vs-paid").get_data(as_text=True)
+        self.assertIn("לפני הביצוע, החלטות ולידיעה", h)
+        self.assertIn("אושר גוון צבע RAL 9010", h)
+
+
 class SkeletonSynonymTests(unittest.TestCase):
     def test_concrete_chapter_matches_structure_words(self):
         ws = A._chapter_words("עבודות בטון התבור 44")
