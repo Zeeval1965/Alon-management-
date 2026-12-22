@@ -26,7 +26,7 @@ class TaskKindTests(AppTestCase):
             return {no: k[tid] for tid, no in A.db().execute("SELECT id, public_no FROM tasks").fetchall()}
 
     def rows(self, h):
-        i = h.index('<table class="cards">')
+        i = h.index('<table class="cards ot">')
         return h[i:h.index("</table>", i)]
 
     def test_kind_by_first_protocol(self):

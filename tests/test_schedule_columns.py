@@ -50,7 +50,7 @@ class ScheduleColumnTests(AppTestCase):
     def test_site_page_shows_columns_sorts_and_filters(self):
         c = self.login("admin@test")
         html = c.get("/sites/1").get_data(as_text=True)
-        self.assertIn("<th style=\"min-width:230px\">לוח זמנים</th>", html)
+        self.assertIn("<th>לוח זמנים</th>", html)
         self.assertIn("באיחור 5 ימים", html)
         html = c.get("/sites/1?f=moved").get_data(as_text=True)
         self.assertIn('style="width:100%">איטום מרפסות', html)

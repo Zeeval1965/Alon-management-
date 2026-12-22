@@ -22,7 +22,7 @@ class SmallUiTests(AppTestCase):
             A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'1','חשמל','בדיקת לוח','פתוחה')")
             A.db().commit()
         html = self.login("admin@test").get("/sites/1/search?q=לוח&kind=הכל").get_data(as_text=True)
-        self.assertIn('<p class="acts">', html)
+        self.assertIn('<div class="acts">', html)
         for rule in (".acts a{", "main .chips a,main .slinks a{min-height:44px}", "input[type=checkbox],input[type=radio]{width:24px;height:24px"):
             self.assertIn(rule, html)
 
