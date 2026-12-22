@@ -6,7 +6,19 @@ import re
 
 from protocol_parser import looks_like_heading
 
-OPEN_EXCLUDED = ("בוצע", "לידיעה", "בוטלה")
+OPEN_EXCLUDED = ("בוצע", "לידיעה", "בוטלה", "החלטה")  # a decision is a closed record, it needs no one responsible
+# a row that reports something already approved or decided ('אושר חריג', 'הקונסטרוקטור אישר'), with a prefix letter
+_APPROVAL = re.compile(r"(?<![א-ת])[ושהכלב]?(אושר|אושרה|אושרו|אישר|אישרה|אישרו|מאושר|מאושרת|מאושרים|מאושרות|נדחה|נדחתה|נדחו|הוחלט)(?![א-ת])")
+
+
+def record_kind(text, target):
+    """'decision' or 'info' when the row records rather than asks for work, else None."""
+    target = target or ""
+    if "לידיעה" in target:
+        return "info"
+    if "החלטה" in target or _APPROVAL.search(text or ""):
+        return "decision"
+    return None
 GONE_KEEP_STATUSES = ("מעקב", "שוטף", "לטיפול בהמשך")  # as app.GONE_KEEP_STATUSES
 
 
@@ -47,9 +59,13 @@ def _all_rows(db, site_id, queue_items, heading_tasks):
     new, gone, who = [], [], []
     for q in queue_items(site_id):
         f = q["found"]
+        kind = record_kind(q["task"], q.get("target"))
         if looks_like_heading(q["task"]):
             s = {"action": "drop", "label": "לא משימה", "value": None}
             hint = "נראית ככותרת של פרק"
+        elif kind:
+            s = {"action": kind, "label": "החלטה" if kind == "decision" else "לידיעה", "value": None}
+            hint = ("מתעדת אישור או החלטה שכבר ניתנו" if kind == "decision" else "כתוב בה לידיעה") + ": תישמר סגורה תחת הנושא"
         elif f and f["sure"]:
             s = {"action": "same", "label": "זו הקיימת", "value": f["task_id"]}
             hint = f'דומה ל־{_ddmmyy(f["day"]) or f["public_no"]} "{f["text"][:70]}" ({f["share"]}%)'

@@ -744,6 +744,8 @@ def init_db():
                  "ALTER TABLE meetings ADD COLUMN approved_at TEXT",
                  # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
                  "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
+                 # the main topic (trade) chosen by hand for the decision index, over the guess from the wording
+                 "ALTER TABLE tasks ADD COLUMN main_topic_set TEXT",
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
                  # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
@@ -4439,14 +4441,14 @@ def task_recipients(site_id):
 MAIN_TOPICS = [
     ("אלומיניום", ("אלומיניום", "חלון", "חלונות", "ויטרינ", "קיר מסך", "תריס", "זיגוג", "זכוכית", "פרופיל")),
     ("חשמל ותקשורת", ("חשמל", "תאורה", "לוח חשמל", "תקשורת", "אינטרקום", "מתח נמוך", "גופי תאורה", "שקעים")),
-    ("אינסטלציה", ("אינסטלציה", "אינסטלצ", "אנסטלצ", "ביוב", "צנרת", "ניקוז", "מרזב", "סניטרי", "מים חמים")),
+    ("אינסטלציה", ("אינסטלציה", "אינסטלצ", "אנסטלצ", "ביוב", "צנרת", "ניקוז", "מרזב", "סניטרי", "מים חמים", "ברזים", "כיור", "אסלה")),
     ("מיזוג ואוורור", ("מיזוג", "מזגן", "מזגנים", "vrf", "אוורור", "יניקה", "נידוף")),
     ("כיבוי אש ובטיחות", ("ספרינקלר", "גילוי אש", "כיבוי", "בטיחות", "מטפים", "עשן")),
     ("איטום", ("איטום", "רטיבות", "יריעות", "ביטומן", "הצפה")),
     ("נגרות ודלתות", ("נגרות", "דלת", "דלתות", "ארון", "ארונות", "מטבח", "משקופ")),
     ("מסגרות ומעקות", ("מסגרות", "מעקה", "מעקות", "פרגולה", "סורג")),
     ("מעליות", ("מעלית", "מעליות")),
-    ("שלד ובטון", ("שלד", "בטון", "יציקה", "יציקות", "ברזל", "תקרה", "תקרות", "קורה", "קורות", "רפסודה", "כלונס", "ממ\"ד", "ממד", "קירות")),
+    ("שלד ובטון", ("שלד", "בטון", "יציקה", "יציקות", "ברזל", "תקרה", "תקרות", "קורה", "קורות", "רפסודה", "כלונס", "ממ\"ד", "ממד", "קירות", "פלדה", "rhs", "קונסטרוק")),
     ("ריצוף וחיפוי", ("ריצוף", "אריח", "אריחים", "חיפוי", "אבן", "שיש", "קרמיקה")),
     ("טיח, צבע וגבס", ("טיח", "צבע", "צביעה", "שפכטל", "גבס")),
     ("פיתוח וחניה", ("פיתוח", "גינון", "חניה", "חניון", "כביש", "גדר", "מדרכה", "השקיה")),
@@ -4464,15 +4466,21 @@ def _topic_hits(text, words):
     return sum(1 for w in words if re.search(r"\s[והבלמשכ]{0,2}" + re.escape(w), t))
 
 
-def main_topic(topic, text, fallback=None):
-    """The main topic (trade) a task belongs to: the one whose words its topic names (counted three times) and its
-    wording names most; a tie goes to the earlier in MAIN_TOPICS. None fits: the task's own topic, as the search
-    groups its spellings (fallback), else 'כללי'."""
+def main_topic_guess(topic, text):
+    """The main topic whose words the topic (counted three times) and the wording name most, or None when no word fits."""
     best, score = None, 0
     for name, words in MAIN_TOPICS:
         n = 3 * _topic_hits(topic, words) + _topic_hits(text, words)
         if n > score:
             best, score = name, n
+    return best
+
+
+def main_topic(topic, text, fallback=None):
+    """The main topic (trade) a task belongs to: the one whose words its topic names (counted three times) and its
+    wording names most; a tie goes to the earlier in MAIN_TOPICS. None fits: the task's own topic, as the search
+    groups its spellings (fallback), else 'כללי'."""
+    best = main_topic_guess(topic, text)
     if best:
         return best
     own = clean_topic(topic)
@@ -4501,7 +4509,8 @@ def recipient_files(site_id):
                  AND (t.status IN ('החלטה', 'לידיעה') OR t.target_text LIKE '%החלטה%' OR t.target_text LIKE '%לידיעה%')""",
             (site_id,)).fetchall():
         kind = "decisions" if t["status"] == "החלטה" or (t["status"] != "לידיעה" and "החלטה" in (t["target_text"] or "")) else "info"
-        who = list(recips.get(t["id"], [])) or [x for x in [_written_recipient(t["assignee_text"])] if x]
+        who = (list(recips.get(t["id"], [])) or [x for x in [_written_recipient(t["assignee_text"])] if x]
+               or [{"side": "אחר", "role": "", "contact_id": None, "org": ""}])  # a decision with no one named still counts
         if kind == "info" and t["info_for"]:
             extra = _written_recipient(t["info_for"])
             if extra and not any(x["side"] == extra["side"] for x in who):
@@ -4512,7 +4521,8 @@ def recipient_files(site_id):
         for side, people in sides.items():
             roles = sorted({x["role"] for x in people if x["role"]})
             item = {"id": t["id"], "no": t["public_no"], "topic": clean_topic(t["topic"]) or "", "text": t["text"] or "",
-                    "main": main_topic(t["topic"], t["text"], groups),
+                    "main": (t["main_topic_set"] if t["main_topic_set"] in MAIN_TOPIC_NAMES
+                             else main_topic(t["topic"], t["text"], groups)),
                     "date": t["meeting_date"] or (t["closed_at"] or "")[:10], "meeting": t["meeting_kind"] or "",
                     "roles": roles, "contacts": {x["contact_id"] for x in people if x["contact_id"]},
                     "orgs": {x["org"] for x in people if x["org"]}}
@@ -5001,6 +5011,41 @@ def admin_queue_complete(qid):
 
 
 INBOX_QUEUE_STATUS = {"same": "נסגר: קיימת כמשימה", "drop": "נסגר: לא משימה"}
+QUEUE_RECORDED = "נרשם כהחלטה"
+
+
+def queue_to_record(q, status, main=None):
+    """A queued row that records something already decided (an approval, 'אושר חריג') or given for information:
+    kept as a closed item ('החלטה' or 'לידיעה') under its own topic, dated by its protocol, so the decision index
+    shows it under its main topic. The same line from other protocols of the site becomes the same item."""
+    row = json.loads(q["item_json"] or "{}")
+    day = (db().execute("SELECT meeting_date FROM meetings WHERE id=?", (q["meeting_id"],)).fetchone() or [None])[0] or ""
+    iso = (parse_date(day) or (day[:10] if re.match(r"\d{4}-\d{2}-\d{2}", day) else None) or dt.date.today().isoformat())
+    base = f"{day or iso}#{row.get('number') or q['id']}"
+    public, n = base, 2
+    while db().execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (q["site_id"], public)).fetchone():
+        public, n = f"{base}-{n}", n + 1
+    topic, text, target = (row.get("topic") or "").strip(), (row.get("task") or "").strip(), row.get("target") or ""
+    tid = db().execute(
+        """INSERT INTO tasks(site_id, public_no, topic_no, topic, text, assignee_text, status, target_text,
+               last_meeting_id, created_at, closed_at, main_topic_set) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (q["site_id"], public, row.get("number"), topic, text, (row.get("assignee") or "").strip(), status, target,
+         q["meeting_id"], iso, iso, main if main in MAIN_TOPIC_NAMES else None)).lastrowid
+    if q["meeting_id"]:
+        db().execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at) "
+                     "VALUES (?,?,?,?,?,?,?)", (tid, q["meeting_id"], row.get("number"), topic, text, target,
+                                                dt.datetime.now().isoformat(timespec="minutes")))
+    if status == "החלטה" and not db().execute("SELECT 1 FROM decisions WHERE site_id=? AND text=? AND decided_on=?",
+                                             (q["site_id"], text, iso)).fetchone():
+        db().execute("INSERT INTO decisions(site_id, topic, text, decided_on, source, created) VALUES (?,?,?,?,?,?)",
+                     (q["site_id"], topic or "כללי", text, iso, "פרוטוקול", dt.datetime.now().isoformat(timespec="minutes")))
+    log_task_status(tid, status, "נרשם מתיבת ההחלטות: שורה שמתעדת " + ("החלטה או אישור" if status == "החלטה" else "מידע"))
+    for r in [q] + _queue_twins(q):
+        if r["id"] == q["id"]:
+            db().execute("UPDATE admin_queue SET status=?, task_id=? WHERE id=?", (QUEUE_RECORDED, tid, r["id"]))
+        else:
+            queue_attach(r, tid)
+    return tid
 
 
 def _inbox_queue_row(site_id, qid):
@@ -5017,11 +5062,17 @@ def inbox_queue_action(site_id, qid, action):
     q = _inbox_queue_row(site_id, qid)
     if action == "new":
         return redirect(url_for("inbox_queue_complete", site_id=site_id, qid=qid))
-    if action not in INBOX_QUEUE_STATUS:
+    if action in ("decision", "info"):
+        status = "החלטה" if action == "decision" else "לידיעה"
+        queue_to_record(q, status, request.form.get("main"))
+        db().commit()
+        message = f"נשמרה כ{status} תחת הנושא שלה."
+    elif action not in INBOX_QUEUE_STATUS:
         abort(400)
-    queue_close(q, action, INBOX_QUEUE_STATUS["drop"])
-    db().commit()
-    message = "השורה קושרה למשימה הקיימת." if action == "same" else "השורה סומנה: לא משימה."
+    else:
+        queue_close(q, action, INBOX_QUEUE_STATUS["drop"])
+        db().commit()
+        message = "השורה קושרה למשימה הקיימת." if action == "same" else "השורה סומנה: לא משימה."
     if _wants_json():
         return jsonify(ok=True, hide=True, message=message)
     flash(message)
@@ -5043,7 +5094,7 @@ def inbox_count(site_id):
     rest = d.execute(
         """SELECT COUNT(*) FROM tasks t WHERE t.site_id=? AND (
                t.id IN (SELECT task_id FROM task_closure_pending)
-               OR (t.status NOT IN ('בוצע', 'לידיעה', 'בוטלה')
+               OR (t.status NOT IN ('בוצע', 'לידיעה', 'בוטלה', 'החלטה')
                    AND NOT EXISTS (SELECT 1 FROM task_assignments a WHERE a.task_id=t.id AND a.confirmed=1)))""",
         (site_id,)).fetchone()[0]
     return queue + rest
@@ -5071,6 +5122,7 @@ INBOX_PAGE = """
 .iacts{display:flex;gap:6px;flex:none;align-items:center;flex-wrap:wrap;justify-content:flex-end}.iacts form{margin:0;display:flex;gap:4px}.iacts button{padding:6px 12px;min-height:36px}
 button.igo{background:#2E7D32;border-color:#2E7D32;color:#fff}button.igo:hover{background:#245F27}
 .iacts select{max-width:170px;min-height:36px}
+.iacts select.imain-unsure{background:#FFF6D1;border-color:#C99A00}
 .clmenu{position:relative}.clmenu>summary{list-style:none;cursor:pointer;border:1px solid var(--gray-line);border-radius:6px;padding:6px 12px;min-height:36px;display:flex;align-items:center;background:#fff;font-size:0.9375rem}
 .clmenu>summary::-webkit-details-marker{display:none}
 .clpop{position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:8;background:#fff;border:1px solid var(--gray-line);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);padding:8px;min-width:220px}
@@ -5095,8 +5147,8 @@ button.igo{background:#2E7D32;border-color:#2E7D32;color:#fff}button.igo:hover{b
 <div class="itx">{% if r.date %}<span class="idate">{{ r.date }}</span>{% endif %}{% if r.topic %}<b>{{ r.topic }}:</b> {% endif %}{{ r.text }}{% if r.tags|length > 1 %}<span class="itags">{% for t in r.tags %}<span class="itag t-who">{{ t }}</span>{% endfor %}</span>{% endif %}{% if r.hint %}<span class="ihint">{{ r.hint }}</span>{% endif %}</div>
 <div class="iacts">
 {% if r.kind == 'queue' %}
-{% for act, lbl in [('same', 'זו הקיימת'), ('new', 'משימה חדשה'), ('drop', 'לא משימה')] %}{% if act != 'same' or r.suggest.action == 'same' %}
-<form method="post" {% if act != 'new' %}data-ajax {% endif %}action="{{ url_for('inbox_queue_action', site_id=s['id'], qid=r.id, action=act) }}"><button class="{{ 'igo' if r.suggest.action == act else 'secondary' }}">{{ '✓ ' if r.suggest.action == act }}{{ lbl }}</button></form>{% endif %}{% endfor %}
+{% for act, lbl in [('same', 'זו הקיימת'), ('decision', 'החלטה'), ('info', 'לידיעה'), ('new', 'משימה חדשה'), ('drop', 'לא משימה')] %}{% if (act != 'same' or r.suggest.action == 'same') and (act != 'info' or r.suggest.action == 'info') %}
+<form method="post" {% if act != 'new' %}data-ajax {% endif %}action="{{ url_for('inbox_queue_action', site_id=s['id'], qid=r.id, action=act) }}">{% if act == 'decision' %}<select name="main" aria-label="נושא ראשי" class="{{ '' if r.main else 'imain-unsure' }}" title="{{ 'נושא ראשי לפי מילים בשורה' if r.main else 'לא זוהה נושא ראשי: לבחור' }}"><option value="">{{ 'נושא ראשי: לבחור' if not r.main else 'נושא: ' ~ (r.topic or 'כללי') }}</option>{% for n in main_topics %}<option value="{{ n }}" {% if n == r.main %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>{% endif %}<button class="{{ 'igo' if r.suggest.action == act else 'secondary' }}">{{ '✓ ' if r.suggest.action == act }}{{ lbl }}</button></form>{% endif %}{% endfor %}
 {% elif r.kind == 'heading' %}
 <form method="post" data-ajax action="{{ url_for('task_triage', task_id=r.task_id) }}"><button class="igo" name="action" value="delete">✓ לא משימה</button></form>
 {% elif r.kind == 'gone' %}
@@ -5154,6 +5206,7 @@ def _accept_text(rows):
     for r in rows:
         n[r["suggest"]["action"]] = n.get(r["suggest"]["action"], 0) + 1
     parts = [(n.get("same", 0), "יקושרו למשימה הקיימת"), (n.get("drop", 0) + n.get("heading", 0), "יסומנו: לא משימה"),
+             (n.get("decision", 0), "יישמרו כהחלטה תחת הנושא"), (n.get("info", 0), "יישמרו לידיעה תחת הנושא"),
              (n.get("done", 0), "ייסגרו כבוצע"), (n.get("keep", 0), f"יישארו פתוחות ({KEEP_QUIET_DAYS} יום בלי שאלה)"),
              (n.get("assign", 0), "ישויכו לאחראי המוצע")]
     return "לבצע? " + ", ".join(f"{k} {w}" for k, w in parts if k)
@@ -5170,9 +5223,13 @@ def site_inbox(site_id):
     latest_id = inbox.default_meeting(db(), site_id, _queue_items, heading_tasks)
     meeting_id = None if want == "all" else (int(want) if want.isdigit() else latest_id)
     box = inbox.build_inbox(db(), site_id, meeting_id, _queue_items, heading_tasks)
+    for r in box["new"]:
+        if r["kind"] == "queue":
+            r["main"] = main_topic_guess(r["topic"], r["text"])
     latest = next((m for m in box["meetings"] if m["id"] == latest_id), None)
     return page("החלטות שנשארו", INBOX_PAGE.replace("<!--INFO_MENU-->", INFO_MENU), s=s, box=box, latest=latest, groups=INBOX_GROUPS,
-                people=site_people(site_id), info_names=info_names_of(site_id), accept_text=_accept_text, keep_days=KEEP_QUIET_DAYS)
+                people=site_people(site_id), info_names=info_names_of(site_id), accept_text=_accept_text, keep_days=KEEP_QUIET_DAYS,
+                main_topics=[n for n, _ in MAIN_TOPICS])
 
 
 @app.route("/sites/<int:site_id>/inbox/accept", methods=["POST"])
@@ -5193,7 +5250,11 @@ def inbox_accept(site_id):
         s = r["suggest"]
         if f"{r['kind']}:{r['id']}" not in shown or not s:
             continue
-        if s["action"] in INBOX_QUEUE_STATUS and r["kind"] == "queue":
+        if s["action"] in ("decision", "info") and r["kind"] == "queue":
+            q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (r["id"],)).fetchone()
+            if q is not None:
+                queue_to_record(q, "החלטה" if s["action"] == "decision" else "לידיעה", r.get("main"))
+        elif s["action"] in INBOX_QUEUE_STATUS and r["kind"] == "queue":
             q = db().execute("SELECT * FROM admin_queue WHERE id=? AND status='פתוח'", (r["id"],)).fetchone()
             if q is not None:
                 queue_close(q, s["action"], INBOX_QUEUE_STATUS["drop"])

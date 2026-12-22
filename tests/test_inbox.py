@@ -272,3 +272,77 @@ class GoneKeptTests(InboxSeed):
             A.inbox.GONE_KEEP_STATUSES = orig
         with A.app.app_context():
             self.assertEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (self.gone,)).fetchone()[0], "מעקב")
+
+
+class QueueRecordTests(InboxSeed):
+    """A queued row that records an approval is kept as a closed decision under its own topic."""
+
+    def add_row(self, topic, text, target=""):
+        with A.app.app_context():
+            qid = A.db().execute(
+                "INSERT INTO admin_queue(site_id, meeting_id, reason, item_json, status) VALUES (1,?,'התאמה מרובה',?,'פתוח')",
+                (self.m, json.dumps({"task": text, "topic": topic, "number": "7", "target": target}, ensure_ascii=False))).lastrowid
+            A.db().commit()
+            return qid
+
+    def test_approval_wording_is_suggested_as_decision(self):
+        a = self.add_row("מעלית", "09.03.26 - אושר חריג תעליות")
+        e = self.add_row("מעלית", "לפי הנחיות הנציגות מאושרים לביצוע סעיפים 4+1 בהתאמה לסעיף מתוך חוזה קבלן ראשי")
+        b = self.add_row("RHS", "הקונסטרוקטור אישר שינוי פרופיל RHS 250 בקומת מרתף")
+        c = self.add_row("איטום", "פרט איטום לרפסודה אושרה על ידי הפיקוח")
+        i = self.add_row("כללי", "הקבלן יעביר תכנית התארגנות מעודכנת למשרד הפיקוח בשבוע הבא", "לידיעה")
+        plain = self.add_row("כללי", "הקבלן יעביר תכנית התארגנות מעודכנת לאתר")
+        rows = {r["id"]: r["suggest"]["action"] for r in self.build(None)["new"] if r["kind"] == "queue"}
+        self.assertEqual(rows[e], "decision")
+        self.assertEqual((rows[a], rows[b], rows[c], rows[i], rows[plain]), ("decision", "decision", "decision", "info", "new"))
+
+    def test_decision_button_saves_closed_decision_under_topic(self):
+        qid = self.add_row("מעלית", "09.03.26 - אושר חריג תעליות")
+        c = self.login("sup@test")
+        c.post(f"/sites/1/inbox/queue/{qid}/decision")
+        with A.app.app_context():
+            d = A.db()
+            q = d.execute("SELECT status, task_id FROM admin_queue WHERE id=?", (qid,)).fetchone()
+            self.assertEqual(q["status"], A.QUEUE_RECORDED)
+            t = d.execute("SELECT * FROM tasks WHERE id=?", (q["task_id"],)).fetchone()
+            self.assertEqual((t["status"], t["topic"], t["created_at"]), ("החלטה", "מעלית", "2026-05-24"))
+            self.assertIsNotNone(d.execute("SELECT 1 FROM task_occurrences WHERE task_id=? AND meeting_id=?", (t["id"], self.m)).fetchone())
+            self.assertIsNotNone(d.execute("SELECT 1 FROM decisions WHERE site_id=1 AND topic='מעלית'").fetchone())
+            self.assertEqual(A.main_topic(t["topic"], t["text"]), "מעליות")
+        box = self.build(None)
+        self.assertNotIn(q["task_id"], [r["task_id"] for r in box["who"]])
+
+    def test_accept_all_records_decisions(self):
+        qid = self.add_row("מעלית", "09.03.26 - אושר חריג תעליות")
+        c = self.login("sup@test")
+        c.post("/sites/1/inbox/accept", data={"group": "new", "meeting": "all", "row": f"queue:{qid}"})
+        with A.app.app_context():
+            self.assertEqual(A.db().execute("SELECT status FROM admin_queue WHERE id=?", (qid,)).fetchone()[0], A.QUEUE_RECORDED)
+
+
+class MainTopicTests(InboxSeed):
+    def test_guesses_from_wording_under_a_general_heading(self):
+        self.assertEqual(A.main_topic_guess("ביצוע", "איטום : פרט איטום לרפסודה אושרה על ידי הפיקוח"), "איטום")
+        self.assertEqual(A.main_topic_guess("ביצוע", "RHS : הקונסטרוקטור אישר שינוי פרופיל RHS 250 בקומת מרתף"), "שלד ובטון")
+        self.assertEqual(A.main_topic_guess("מעלית", "09.03.26 - אושר חריג תעליות"), "מעליות")
+        self.assertIsNone(A.main_topic_guess("ביצוע", "אושר לוח הזמנים המעודכן"))
+
+    def test_chosen_main_topic_is_kept_and_used_by_the_index(self):
+        with A.app.app_context():
+            qid = A.db().execute(
+                "INSERT INTO admin_queue(site_id, meeting_id, reason, item_json, status) VALUES (1,?,'x',?,'פתוח')",
+                (self.m, json.dumps({"task": "אושר לוח הזמנים המעודכן של הקבלן", "topic": "ביצוע", "number": "9"},
+                                    ensure_ascii=False))).lastrowid
+            A.db().commit()
+        c = self.login("sup@test")
+        page = c.get("/sites/1/inbox?meeting=all").get_data(as_text=True)
+        self.assertIn("imain-unsure", page)
+        c.post(f"/sites/1/inbox/queue/{qid}/decision", data={"main": "היתרים ורשויות"})
+        with A.app.app_context():
+            tid = A.db().execute("SELECT task_id FROM admin_queue WHERE id=?", (qid,)).fetchone()[0]
+            self.assertEqual(A.db().execute("SELECT main_topic_set FROM tasks WHERE id=?", (tid,)).fetchone()[0], "היתרים ורשויות")
+            with A.app.test_request_context():
+                files = A.recipient_files(1)
+            items = [i for f in files.values() for i in f["decisions"] if i["id"] == tid]
+            self.assertTrue(items)
+            self.assertEqual(items[0]["main"], "היתרים ורשויות")
