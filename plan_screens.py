@@ -31,7 +31,7 @@ CSS = """<style>
 .pl-set{display:flex;flex-wrap:wrap;gap:.6rem}
 .pl-p{display:block;background:#fff;border:1px solid var(--gray-line);border-radius:12px;padding:.5rem .8rem;min-height:44px;box-sizing:border-box;text-decoration:none;color:var(--ink);line-height:1.35;max-width:100%}
 .pl-p:hover{border-color:var(--brand-dark);background:#F7FAFC}.pl-p b{display:block;overflow-wrap:anywhere}.pl-p small{color:#4A5260;font-size:.875rem}.pl-p .pill{margin-top:.25rem}
-.pl-warn{background:#FDECEA;color:#8E1B14;border-radius:.6rem;padding:.7rem .9rem}.pl-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1rem 1.2rem;margin-bottom:1rem}.pl-box h2:first-child,.pl-box h3:first-child{margin-top:0}
+.pl-long,.pl-warn{overflow-wrap:anywhere}.pl-warn{background:#FDECEA;color:#8E1B14;border-radius:.6rem;padding:.7rem .9rem}.pl-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1rem 1.2rem;margin-bottom:1rem}.pl-box h2:first-child,.pl-box h3:first-child{margin-top:0}
 .pl-row{display:flex;flex-wrap:wrap;gap:.5rem .9rem;align-items:center;padding:.65rem 0;border-top:1px solid #EEF0F3}.pl-row:first-of-type{border-top:0}.pl-row .g{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere}
 .in-num{font-size:1.0625rem;margin:0 0 .5rem}.in-num em{font-style:normal}.in-num strong{font-size:2.25rem;line-height:1}.in-num{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem}.in-num span{margin-inline-start:auto;font-weight:700;font-size:1.25rem}
 .in-bar{display:block;height:.6rem;border-radius:99px;background:#E1E9F0;overflow:hidden}.in-bar.big{height:1.1rem;margin-bottom:1rem}.in-bar i{display:block;height:100%;background:#1B8A7D;border-radius:99px}
@@ -148,15 +148,17 @@ SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', sit
 {% for a, k, d in links %}<div class="pl-row"><span class="g">כשמתחלפת תוכנית של {{ a }}, לבדוק התאמה: {{ k }}{{ ' של ' ~ d if d else ' מכל תחום' }}</span><form method="post"><input type="hidden" name="action" value="link_remove"><input type="hidden" name="i" value="{{ loop.index0 }}"><button class="secondary">הסרה</button></form></div>{% endfor %}
 <form method="post"><input type="hidden" name="action" value="link_add"><div class="pl-form"><label>כשמתחלפת תוכנית של<select name="src" required><option value="">לבחור</option>{% for d in discs %}<option>{{ d }}</option>{% endfor %}</select></label><label>לבדוק<select name="kind">{% for k in kinds %}<option>{{ k }}</option>{% endfor %}</select></label><label>בתחום<select name="dst"><option value="">כל התחומים</option>{% for d in discs %}<option>{{ d }}</option>{% endfor %}</select></label></div><div class="pl-acts"><button>הוספה</button></div></form></section>
 <section class="pl-box"><h2>משרדים שהפורמט שלהם אושר</h2>{% for o in offices %}<div class="pl-row"><span class="g"><b>{{ o['office'] }}</b> · {{ o['discipline'] }}<br><small class="note">אושר על ידי {{ o['confirmed_by'] }}</small></span><form method="post"><input type="hidden" name="action" value="office_remove"><input type="hidden" name="office" value="{{ o['office_key'] }}"><button class="secondary">לבדוק מחדש</button></form></div>{% else %}<p class="note">עדיין אין.</p>{% endfor %}</section>
-<section class="pl-box"><h2>תיקייה בדרייב</h2>{% if drive_ok %}{% if account[1] %}<p class="pl-warn"><b>המפתח של גוגל לא תקין, ולכן התיקייה לא תיסרק.</b> {{ account[1] }}. יש למחוק ב-Render את הערך של <bdi>GOOGLE_SERVICE_ACCOUNT_JSON</bdi>, להדביק מחדש את כל תוכן הקובץ ולשמור עם פריסה.</p>{% else %}<p class="note">יש לשתף את התיקייה בהרשאת צפייה עם <bdi>{{ account[0] }}</bdi>.</p>{% endif %}<p class="note">התיקייה נסרקת בערך פעם בשעה, ושום קובץ בה לא משתנה.</p>
+<section class="pl-box" id="drive"><h2>תיקייה בדרייב</h2>{% if drive_ok %}{% if account[1] %}<p class="pl-warn"><b>המפתח של גוגל לא תקין, ולכן התיקייה לא תיסרק.</b> {{ account[1] }}. יש למחוק ב-Render את הערך של <bdi>GOOGLE_SERVICE_ACCOUNT_JSON</bdi>, להדביק מחדש את כל תוכן הקובץ ולשמור עם פריסה.</p>{% else %}<p class="note">יש לשתף את התיקייה בהרשאת צפייה עם <bdi>{{ account[0] }}</bdi>.</p>{% endif %}<p class="note">התיקייה נסרקת בערך פעם בשעה, ושום קובץ בה לא משתנה.</p>
 <form method="post"><input type="hidden" name="action" value="drive"><div class="pl-form"><label>קישור לתיקיית האתר<input name="folder" value="{{ drive['folder_id'] if drive else '' }}" dir="ltr"></label></div><div class="pl-acts"><button>שמירה</button></div></form>
-{% if drive and drive['folder_id'] %}<p>סריקה אחרונה: {{ (drive['last_scan'] or 'עוד לא הייתה')|replace('T', ' ') }}{% if drive['last_result'] %} · {{ drive['last_result'] }}{% endif %}</p><form method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}"><button>סרוק עכשיו</button></form>{% endif %}{% for m in missing %}<br><small class="note">כבר לא בתיקייה: {{ m }}</small>{% endfor %}
+{% if drive and drive['folder_id'] %}<p class="pl-long">סריקה אחרונה: {{ scan.at or 'עוד לא הייתה' }}{% if scan.kind == 'running' %} · מתבצעת עכשיו{% elif scan.kind == 'cut' %} · נקטעה לפני שהסתיימה{% elif scan.words %} · {{ scan.words }}{% endif %}{% if api_page %} · <a href="{{ api_page }}" target="_blank" rel="noopener">להפעלה בגוגל</a>{% endif %}</p><form method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}"><button>סרוק עכשיו</button></form>{% endif %}{% for m in missing %}<br><small class="note">כבר לא בתיקייה: {{ m }}</small>{% endfor %}
 {% else %}<p class="note">החיבור לדרייב עוד לא הופעל. עד אז מעלים קבצים מדף התוכניות.</p>{% endif %}
 {% if not reader_ok %}<p class="note">קריאת תוכניות אוטומטית לא מופעלת בשרת. יש למלא את פרטי הקבצים ידנית.</p>{% endif %}</section></div>"""
 
 INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ (i.left if i else 0) or (1 if scanning else 0) }}">
 <div class="pl-top"><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a><a class="sp" href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a></div>
-{% if not i %}<section class="pl-box"><h2>{{ 'הסריקה התחילה' if scanning else 'עוד לא נקלטו קבצים' }}</h2><p class="note">{{ 'הדף יתעדכן לבד כשיימצאו קבצים.' if scanning else 'אחרי העלאה או סריקה של הדרייב יופיע כאן קצב הקליטה.' }}</p></section>{% else %}
+{% set again %}<form method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}"><button>סרוק עכשיו</button></form>{% endset %}
+{% if scan.kind == 'failed' or scan.kind == 'cut' %}<section class="pl-box"><p class="pl-warn"><b>{{ scan.words if scan.kind == 'failed' else 'הסריקה של הדרייב נקטעה לפני שהסתיימה' }}.</b> {{ scan.at }}{% if api_page %}<br><a href="{{ api_page }}" target="_blank" rel="noopener">להפעלה בגוגל: כניסה לדף ולחיצה על Enable</a>, ואז לחכות כמה דקות ולסרוק שוב{% endif %}</p>{% if manage and drive %}{{ again }}{% endif %}</section>{% endif %}
+{% if not i %}<section class="pl-box"><h2>{{ 'הסריקה התחילה' if scanning else 'עוד לא נקלטו קבצים' }}</h2><p class="note">{% if scanning %}מחפשים קבצים בדרייב. הדף יתעדכן לבד.{% elif scan.kind == 'none' %}לא הוגדרה לאתר תיקייה בדרייב. אפשר להדביק קישור ב<a href="{{ url_for('plan_settings', site_id=s['id']) }}#drive">הגדרות תוכניות</a>, או להעלות קבצים מדף התוכניות.{% elif scan.kind == 'waiting' %}הקישור לתיקייה נשמר, והיא עוד לא נסרקה.{% elif scan.kind == 'done' %}תוצאת הסריקה האחרונה ({{ scan.at }}): {{ scan.words }}.{% else %}אחרי סריקה מוצלחת יופיע כאן קצב הקליטה.{% endif %}</p>{% if manage and drive and scan.kind in ('waiting', 'done') and not scanning %}{{ again }}{% endif %}</section>{% else %}
 <section class="pl-box" aria-live="polite">
 <p class="in-num"><strong>{{ i.done }}</strong> <em>מתוך {{ i.total }} קבצים עברו קליטה</em> <span>{{ i.pct }}%</span></p>
 <div class="in-bar big" role="progressbar" aria-label="התקדמות הקליטה" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ i.pct }}"><i style="width:{{ i.pct }}%"></i></div>
@@ -478,7 +480,8 @@ def plan_intake_view(site_id):
     s = P._site(site_id)
     P.kick_reader()
     row = P.db().execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
-    return P.core.page("קליטת תוכניות - " + s["name"], INTAKE_TPL, s=s, i=I.progress(site_id), label=P.STATE_LABEL, css=STATE_CSS, scanning=P._scan_lock.locked(),
+    scan = P.scan_state(row)
+    return P.core.page("קליטת תוכניות - " + s["name"], INTAKE_TPL, s=s, scan=scan, api_page=drive_storage.api_page() if drive_storage.API_OFF in scan["words"] else "", i=I.progress(site_id), label=P.STATE_LABEL, css=STATE_CSS, scanning=P.scanning(),
                        manage=P.can_manage(P.core.current_contact(), site_id), reader_ok=plan_reader.available(),
                        drive=row if row and row["folder_id"] and drive_storage.can_read() else None)
 
@@ -498,8 +501,11 @@ def plan_settings(site_id):
     blds = P.buildings(site_id)
     if request.method == "POST":
         _guard(site_id)
-        _save_settings(site_id, blds)
+        scan = _save_settings(site_id, blds)
         d.commit()
+        if scan and drive_storage.can_read():
+            P.start_scan([site_id])
+            return redirect(url_for("plan_intake_view", site_id=site_id))
         return redirect(url_for("plan_settings", site_id=site_id))
     floors = []
     for b in blds:
@@ -510,12 +516,14 @@ def plan_settings(site_id):
         "SELECT DISTINCT c.* FROM contacts c JOIN memberships m ON m.contact_id=c.id WHERE m.site_id=? AND COALESCE(c.is_guest,0)=0 ORDER BY c.first_name, c.last_name", (site_id,))]
     people = [{"id": r["id"], "name": P._who(r), "discipline": r["discipline"]} for r in d.execute(
         "SELECT p.discipline, c.* FROM plan_people p JOIN contacts c ON c.id=p.contact_id WHERE p.site_id=? ORDER BY p.discipline", (site_id,))]
+    drive = d.execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
+    scan = P.scan_state(drive)
     return P.core.page("הגדרות תוכניות", SETTINGS_TPL, s=s, blds=blds, aka=P.aka_of, floors=floors, zeros={b["id"]: P.zeros_of(site_id, b) for b in blds}, people=people,
                        contacts=contacts, discs=P.core.PLAN_DISCIPLINES, kinds=R.KINDS, links=P.links_of(site_id), label=P.floor_label,
                        keys=["roof"] + [f"f{i}" for i in range(40, 0, -1)] + ["g"] + [f"b{i}" for i in range(1, 8)] + ["raft"],
                        offices=d.execute("SELECT * FROM plan_offices WHERE site_id=? ORDER BY office", (site_id,)).fetchall(),
-                       drive=d.execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone(), drive_ok=drive_storage.can_read(),
-                       account=drive_storage.account_status(), reader_ok=plan_reader.available(),
+                       drive=drive, drive_ok=drive_storage.can_read(),
+                       account=drive_storage.account_status(), scan=scan, api_page=drive_storage.api_page() if drive_storage.API_OFF in scan["words"] else "", reader_ok=plan_reader.available(),
                        missing=[r[0] for r in d.execute("SELECT DISTINCT path FROM plan_drive_seen WHERE site_id=? AND missing=1 LIMIT 20", (site_id,))])
 
 
@@ -563,11 +571,12 @@ def _save_settings(site_id, blds):
         if raw and not folder:
             flash("זה לא קישור לתיקייה בדרייב")
             return
-        d.execute("INSERT INTO plan_drive(site_id, folder_id) VALUES (?,?) ON CONFLICT(site_id) DO UPDATE SET folder_id=excluded.folder_id", (site_id, folder))
+        d.execute("INSERT INTO plan_drive(site_id, folder_id) VALUES (?,?) ON CONFLICT(site_id) DO UPDATE SET folder_id=excluded.folder_id, last_scan=NULL, last_result=NULL", (site_id, folder))
     else:
         abort(400)
     P.core.audit(site_id, "הגדרות תוכניות", action)
     flash("נשמר")
+    return action == "drive" and bool(folder)
 
 
 def add_routes(app):

@@ -944,9 +944,13 @@ def folder_id_of(text):
     return m.group(1) if m else t if re.fullmatch(r"[\w-]{10,}", t) else ""
 
 
-def path_hints(site_id, folders):
-    """What the folders say about a file: discipline, track and building. Only fills what the file itself does not say."""
+def path_hints(site_id, folders, root=""):
+    """What the folders say about a file: discipline, track and building. Only fills what the file itself does not say.
+    root is the linked folder itself: it may be the folder of one discipline."""
     out = {}
+    disc = R.discipline_of(root, core.PLAN_DISCIPLINES)
+    if disc:
+        out["folder_discipline"] = disc
     for name in folders:
         disc = R.discipline_of(name, core.PLAN_DISCIPLINES)
         if disc:
@@ -959,6 +963,26 @@ def path_hints(site_id, folders):
     return out
 
 
+SCAN_FAILED = "הסריקה נכשלה: "
+
+
+def scanning():
+    return _scan_lock.locked() or bool(_scan_wanted)
+
+
+def scan_state(row):
+    """What the last scan of a site came to: {"kind": none / waiting / running / cut / failed / done, "words", "at"}."""
+    if row is None or not row["folder_id"]:
+        return {"kind": "none", "words": "", "at": ""}
+    said = row["last_result"] or ""
+    at = intake._clock(dt.datetime.fromisoformat(row["last_scan"])).strftime("%d.%m.%y %H:%M") if row["last_scan"] else ""
+    if not said and scanning():
+        return {"kind": "running", "words": "", "at": at}
+    if not said:
+        return {"kind": "cut" if at else "waiting", "words": "", "at": at}
+    return {"kind": "failed" if said.startswith(SCAN_FAILED) else "done", "words": said, "at": at}
+
+
 def scan_drive(site_id):
     """Reads the site's folder tree and takes in every file, or new content of a file, not seen before. Nothing is changed in
     Drive. Returns the counts."""
@@ -967,9 +991,10 @@ def scan_drive(site_id):
     if row is None or not row["folder_id"]:
         return None
     n = {"new": 0, "old": 0, "skipped": 0, "failed": 0}
-    d.execute("UPDATE plan_drive SET last_scan=? WHERE site_id=?", (_now(), site_id))
+    d.execute("UPDATE plan_drive SET last_scan=?, last_result=NULL WHERE site_id=?", (_now(), site_id))
     d.commit()
     try:
+        root = drive_storage.folder_name(row["folder_id"])
         files = drive_storage.list_tree(row["folder_id"])
         present, line = set(), []
         sheets = {R.clean(os.path.splitext(f["name"])[0]).lower() for f in files if f["name"].lower().endswith(".pdf")}
@@ -982,7 +1007,7 @@ def scan_drive(site_id):
             ext, md5 = os.path.splitext(f["name"])[1].lower(), f.get("md5Checksum") or f.get("modifiedTime") or ""
             if d.execute("SELECT 1 FROM plan_drive_seen WHERE site_id=? AND file_id=? AND md5=?", (site_id, f["id"], md5)).fetchone():
                 continue
-            hints, path = path_hints(site_id, f["folders"]), "/".join(f["folders"])
+            hints, path = path_hints(site_id, f["folders"], root), "/".join(f["folders"])
             why = f"סוג שלא נקלט ({ext[1:].upper() or 'בלי סיומת'})" if ext not in EXTS else "גדול מ-50MB" if int(f.get("size") or 0) > MAX_FILE else ""
             if ext == ".dwg" and R.clean(os.path.splitext(f["name"])[0]).lower() not in sheets:
                 why = "DWG בלי PDF באותו שם"  # nothing can be read from it, and whole sets of these would only wait for a person
@@ -1025,20 +1050,33 @@ def scan_drive(site_id):
             d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
         words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
             + (f", {n['old']} בתיקיות ישנות" if n["old"] else "")
+        if not files:
+            words = "אין קבצים בתיקייה"
     except Exception as exc:
         core.app.logger.exception("Drive scan of site %s failed", site_id)
-        words = f"הסריקה נכשלה: {str(exc)[:200]}"
+        d.rollback()
+        words = SCAN_FAILED + drive_storage.explain(exc)
     d.execute("UPDATE plan_drive SET last_result=? WHERE site_id=?", (words, site_id))
     d.commit()
     return n
 
 
-def _scan_job(ids):
-    with _scan_lock:
-        for i in ids:
-            with core.app.app_context():
-                scan_drive(i)
-                kick_reader()
+_scan_wanted = []  # sites asked for, in order
+
+
+def _scan_job():
+    while _scan_wanted and _scan_lock.acquire(blocking=False):  # what is asked for during a scan is done by it, afterwards
+        try:
+            while _scan_wanted:
+                i = _scan_wanted.pop(0)
+                try:
+                    with core.app.app_context():
+                        scan_drive(i)
+                        kick_reader()
+                except Exception:  # one site's trouble does not hold the others
+                    core.app.logger.exception("Drive scan of site %s stopped", i)
+        finally:
+            _scan_lock.release()
 
 
 def start_scan(ids):
@@ -1046,8 +1084,9 @@ def start_scan(ids):
         for i in ids:
             scan_drive(i)
         kick_reader()
-    elif not _scan_lock.locked():  # a scan that runs now is not started again beside it
-        threading.Thread(target=_scan_job, args=(list(ids),), name="plan-scan", daemon=True).start()
+        return
+    _scan_wanted.extend(i for i in ids if i not in _scan_wanted)
+    threading.Thread(target=_scan_job, name="plan-scan", daemon=True).start()
 
 
 def scan_due():

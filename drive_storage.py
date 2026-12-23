@@ -8,9 +8,13 @@ account (Editor). Files are stored as root / site / discipline / file name.
 import io
 import json
 import os
+import re
+from urllib.parse import quote
 
+from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseUpload
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
@@ -70,6 +74,46 @@ def account_status():
         return _credentials().service_account_email, ""
     except DriveNotConfigured as exc:
         return "", str(exc)
+
+
+def api_page():
+    """Where the Drive API of the account's own Google project is turned on."""
+    try:
+        project = _account_info().get("project_id") or ""
+    except DriveNotConfigured:
+        project = ""
+    return "https://console.cloud.google.com/apis/library/drive.googleapis.com" + (f"?project={quote(project)}" if project else "")
+
+
+API_OFF = "Google Drive API לא מופעל בפרויקט של גוגל"
+
+
+def explain(exc):
+    """What went wrong in talking to Drive, in words that say what to do."""
+    if isinstance(exc, DriveNotConfigured):
+        return str(exc)
+    if isinstance(exc, HttpError):
+        code, said = exc.resp.status, exc.content.decode("utf-8", "replace")
+        if code == 403 and re.search(r"accessNotConfigured|SERVICE_DISABLED|has not been used in project", said):
+            return API_OFF
+        if code == 429 or code >= 500 or (code == 403 and re.search(r"[rR]ateLimitExceeded", said)):
+            return "גוגל לא זמין כרגע. ננסה שוב בסריקה הבאה"
+        if code in (403, 404):
+            return "אין גישה לתיקייה. יש לשתף אותה בהרשאת צפייה עם הכתובת שבהגדרות, ולבדוק שהקישור נכון"
+        return f"גוגל החזיר שגיאה {code}: {exc.reason[:150]}"
+    if isinstance(exc, RefreshError):
+        return "גוגל לא מקבל את המפתח. ייתכן שהוא נמחק. יש ליצור מפתח חדש ולהדביק אותו ב-Render"
+    if isinstance(exc, (OSError, TransportError)):
+        return "לא הייתה תקשורת עם גוגל. ננסה שוב בסריקה הבאה"
+    return f"שגיאה לא צפויה ({type(exc).__name__})"
+
+
+def folder_name(folder_id):
+    """The folder's own name. Raises when the account cannot see it (a listing of such a folder may just come back empty)."""
+    got = _service().files().get(fileId=folder_id, fields="name, mimeType", supportsAllDrives=True).execute()
+    if got.get("mimeType") != FOLDER_MIME:
+        raise DriveNotConfigured("הקישור הוא לקובץ ולא לתיקייה")
+    return got["name"]
 
 
 def list_tree(folder_id):
