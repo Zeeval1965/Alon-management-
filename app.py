@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import tempfile
 import threading
 import uuid
@@ -19,7 +20,6 @@ import bisect
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 from werkzeug.security import check_password_hash, generate_password_hash
 
-import drive_storage
 import protocol_engine
 import inbox
 import task_hygiene
@@ -29,6 +29,8 @@ import threads as thread_engine
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
+import plan_docs
+import plan_reader
 import scan_reader
 import invoice_reader
 
@@ -666,6 +668,7 @@ def backfill_task_seq(c):
 def init_db():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA)
+    c.executescript(plan_docs.SCHEMA)
     _seed_topic_equivalences(c)
     _drop_site_copies_of_general_pending(c)
     c.execute("UPDATE tasks SET status='בוטלה' WHERE status='לא רלוונטי'")
@@ -773,6 +776,7 @@ def init_db():
             pass  # column already exists
     backfill_dates(c)
     backfill_task_seq(c)
+    plan_docs.migrate(c, UPLOAD_DIR)  # once: the rows of the previous plans screen
     # Tasks completed from the admin queue were saved without the protocol they came from (0 protocols, "-").
     c.execute("""INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at)
                  SELECT t.id, t.last_meeting_id, t.topic_no, t.topic, t.text, t.target_text, t.created_at FROM tasks t
@@ -2245,6 +2249,7 @@ QUEUE_REVIEW_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 CODE_UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 UPLOAD_DIR = os.environ.get("APP_UPLOAD_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "uploads")
 scan_reader.CACHE_DIR = os.path.join(UPLOAD_DIR, "scan_cache")  # a picture-only file is read once
+plan_reader.CACHE_DIR = os.path.join(UPLOAD_DIR, "plan_cache")
 
 
 def bring_old_uploads(old=CODE_UPLOAD_DIR, new=None):
@@ -3243,126 +3248,11 @@ def supervision_view(site_id):
 
 
 PLAN_DISCIPLINES = ["אגרונום", "איטום", "איתור תשתיות", "אינסטלציה", "אל הרס", "אלומיניום", "אסבסט",
-                    "אקוסטיקה", "אקספונט", "אשפה", "אדריכל", "בטיחות", "בים", "בניה ירוקה", "הדמיות",
+                    "אקוסטיקה", "אקספונט", "אשפה", "אדריכל", "בטיחות", "ניהול בים", "בניה ירוקה", "הדמיות",
                     "הידרולוג", "הסדרי תנועה", "יועץ בריכות", "יועץ קרינה", "תנועה", "יזם", "כתב כמויות",
                     "מודד", "מכון התעודה", "מכון העתקות", "מיגון", "מיזוג", "מלונאות", "מסד", "מעליות",
                     "נגישות", "עטלפים", "פיקוח", "פיתוח", "קונסטרוקטור", "קרקע", "ציורי קיר", "תאום מערכות",
                     "תאורה", "תרמי", "חשמל", "אחר"]
-PLAN_STAGES = ["לא מוגדר", "פנימי", "לעיון", "להתייחסות יועצים", "למכרז", "לביצוע"]
-EXECUTION_STAGE = "לביצוע"
-
-
-def plan_file_name(site_name, discipline, title, version, original):
-    """File name in Drive: site_discipline_plan_version.ext, with characters Drive or Windows dislike removed."""
-    ext = os.path.splitext(original or "")[1].lower()
-    parts = [(p or "").strip() for p in (site_name, discipline, title, version)]
-    base = "_".join(re.sub(r'[\\/:*?"<>|\s]+', "_", p) for p in parts if p)
-    return (base or "plan") + ext
-
-
-def plan_history(rows):
-    """Plans grouped by discipline and title. Each group lists its uploads oldest first, the days
-    since the previous upload, the current (latest) upload and the average gap between uploads."""
-    groups = {}
-    for r in rows:
-        groups.setdefault((r["discipline"] or "", r["title"]), []).append(r)
-    out = []
-    for (discipline, title), items in groups.items():
-        ordered = sorted(items, key=lambda r: (r["uploaded_at"] or "", r["id"]))
-        versions, prev_at, gaps = [], None, []
-        for r in ordered:
-            gap = None
-            try:
-                at = dt.datetime.fromisoformat(r["uploaded_at"]) if r["uploaded_at"] else None
-                if at and prev_at:
-                    gap = (at - prev_at).days
-                    gaps.append(gap)
-                prev_at = at or prev_at
-            except ValueError:
-                pass
-            versions.append({"row": r, "gap": gap})
-        execution = [r for r in ordered if (r["stage"] or "") == EXECUTION_STAGE]
-        out.append({"discipline": discipline, "title": title, "versions": versions,
-                    "current": ordered[-1], "execution": execution[-1] if execution else None,
-                    "avg_gap": round(sum(gaps) / len(gaps)) if gaps else None})
-    return sorted(out, key=lambda g: (g["discipline"], g["title"]))
-
-
-@app.route("/sites/<int:site_id>/plans", methods=["GET", "POST"])
-def plans_view(site_id):
-    site = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if request.method == "POST":
-        f = request.files.get("file")
-        title = (request.form.get("title") or "").strip()
-        discipline = (request.form.get("discipline") or "").strip() or "אחר"
-        stage = (request.form.get("stage") or "").strip()
-        if stage not in PLAN_STAGES:
-            stage = "לא מוגדר"
-        version = (request.form.get("version") or "").strip()
-        if f and title:
-            uploaded_at = dt.datetime.now().isoformat(timespec="minutes")
-            me = current_contact()
-            who = (f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() or me["email"]) if me else ""
-            name = plan_file_name(site["name"], discipline, title, version, f.filename)
-            if drive_storage.is_configured():
-                try:
-                    stored = drive_storage.upload_plan_file(f.read(), name, f.mimetype, site["name"], discipline)
-                except Exception as exc:  # the file is not stored locally when Drive fails
-                    flash(f"ההעלאה ל-Drive נכשלה: {exc}")
-                    return redirect(url_for("plans_view", site_id=site_id))
-                db().execute(
-                    """INSERT INTO plans(site_id, title, version, file_path, original_name, uploaded_at,
-                           discipline, drive_file_id, drive_url, uploaded_by, stage)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                    (site_id, title, version, "", name, uploaded_at, discipline,
-                     stored["file_id"], stored["url"], who, stage))
-                flash("התוכנית הועלתה ל-Drive.")
-            else:
-                os.makedirs(os.path.join(UPLOAD_DIR, str(site_id)), exist_ok=True)
-                ext = os.path.splitext(f.filename or "")[1].lower()
-                stored_path = os.path.join(str(site_id), f"{uuid.uuid4().hex}{ext}")
-                f.save(os.path.join(UPLOAD_DIR, stored_path))
-                db().execute(
-                    """INSERT INTO plans(site_id, title, version, file_path, original_name, uploaded_at,
-                           discipline, uploaded_by, stage)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (site_id, title, version, stored_path, f.filename, uploaded_at, discipline, who, stage))
-                flash("התוכנית נשמרה (Drive לא מוגדר עדיין).")
-            db().commit()
-        return redirect(url_for("plans_view", site_id=site_id))
-    rows = db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall()
-    return page("תוכניות וגרסאות - " + site["name"], """
-<p class="note">סה"כ {{ groups|length }} תוכניות · {{ rows|length }} העלאות</p>
-{% for g in groups %}
-<h3>{{ g['discipline'] or 'ללא תחום' }} · {{ g['title'] }}</h3>
-<p class="note">{{ g['versions']|length }} העלאות · נוכחית: {{ g['current']['version'] or '—' }} ({{ g['current']['uploaded_at'] or '' }}){% if g['execution'] %} · לביצוע: מהדורה {{ g['execution']['version'] or '—' }} ({{ g['execution']['uploaded_at'] or '' }}){% else %} · אין מהדורה לביצוע{% endif %}{% if g['avg_gap'] is not none %} · ממוצע {{ g['avg_gap'] }} ימים בין העלאות{% endif %}</p>
-<table class="cards"><tr><th>מהדורה</th><th>שלב</th><th>הועלה</th><th>מי</th><th>ימים מהקודמת</th><th>קובץ</th></tr>
-{% for v in g['versions'] %}<tr><td data-label="מהדורה">{{ v['row']['version'] or '' }}</td><td data-label="שלב">{{ v['row']['stage'] or '' }}</td><td data-label="הועלה">{{ v['row']['uploaded_at'] or '' }}</td><td data-label="מי">{{ v['row']['uploaded_by'] or '' }}</td><td data-label="ימים מהקודמת">{{ v['gap'] if v['gap'] is not none else '' }}</td><td data-label="קובץ">{% if v['row']['drive_url'] %}<a href="{{ v['row']['drive_url'] }}" target="_blank" rel="noopener">פתיחה בדרייב</a>{% else %}<a href="{{ url_for('plan_file', plan_id=v['row']['id']) }}">הורדה</a>{% endif %}</td></tr>
-{% endfor %}</table>
-{% else %}<p class="note">עדיין לא הועלו תוכניות.</p>{% endfor %}
-<h3>תוכנית חדשה</h3>
-<form method="post" enctype="multipart/form-data">
-<p><select name="discipline">{% for d in disciplines %}<option>{{ d }}</option>{% endfor %}</select>
-<select name="stage">{% for s_name in stages %}<option{% if s_name == 'לא מוגדר' %} selected{% endif %}>{{ s_name }}</option>{% endfor %}</select>
-<input name="title" placeholder="שם התוכנית (למשל חתך א-א)" required size="30">
-<input name="version" placeholder="מהדורה" size="8"></p>
-<p><input type="file" name="file" accept=".pdf,.dwg,.dxf,.xlsx,.xls,.docx" required> <button>העלאה</button></p></form>
-<p class="note">{{ storage_note }}</p>""",
-        rows=rows, groups=plan_history(rows), s=site, url_for=url_for, disciplines=PLAN_DISCIPLINES,
-        stages=PLAN_STAGES,
-        storage_note=("הקבצים נשמרים בתיקיית Drive של האתר והתחום." if drive_storage.is_configured()
-                      else "Drive לא מוגדר עדיין: הקבצים נשמרים באתר בלבד."))
-
-
-@app.route("/plans/<int:plan_id>/file")
-def plan_file(plan_id):
-    r = db().execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if r is None:
-        abort(404)
-    if r["drive_url"]:
-        return redirect(r["drive_url"])
-    return send_from_directory(UPLOAD_DIR, r["file_path"], as_attachment=True,
-                               download_name=r["original_name"] or "plan")
 
 
 # ---------- access: login and roles per site ----------
@@ -3396,7 +3286,7 @@ SECTION_OF = {
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
-    "plans_view": "plans", "plan_file": "plans",
+    **{e: "plans" for e in plan_docs.ENDPOINTS},
     "meeting_upload": "protocols", "meeting_review": "protocols", "meeting_original": "protocols", "meeting_view": "protocols", "meetings_index": "protocols",
     "yellow_view": "protocols", "protocol_desk": "protocols", "catch_up_check": "protocols", "catch_up": "protocols", "review_columns": "protocols", "contact_quick_add": "tasks", "missing_people_view": "tasks", "audit_log_view": "tasks", "meeting_row_release": "protocols", "meeting_row_delete": "protocols",
     "progress_view": "progress", "progress_save": "progress",
@@ -3746,7 +3636,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
                  "task_edit", "task_reminder", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view"}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view", *plan_docs.MANAGER_PAGES}
 
 
 def _site_of_args(view_args):
@@ -3760,6 +3650,7 @@ def _site_of_args(view_args):
             g._task_sites = dict(db().execute("SELECT id, site_id FROM tasks").fetchall())
         return g._task_sites.get(args["task_id"])
     for key, sql in (("task_id", "SELECT site_id FROM tasks WHERE id=?"), ("plan_id", "SELECT site_id FROM plans WHERE id=?"),
+                     ("doc_id", "SELECT site_id FROM plan_docs WHERE id=?"), ("edition_id", "SELECT site_id FROM plan_editions WHERE id=?"),
                      ("meeting_id", "SELECT site_id FROM meetings WHERE id=?"),
                      ("review_id", "SELECT site_id FROM mail_review WHERE id=?")):
         if key in args:
@@ -3828,6 +3719,8 @@ def access_decision(me, endpoint, view_args, method):
     site_id = _site_of_args(view_args)
     if site_id is None:
         return 404
+    if endpoint == "plan_upload":  # a planner uploads in the disciplines assigned to them, and nothing more
+        return None if plan_docs.upload_disciplines(me, site_id) != [] else 403
     write = method == "POST" or endpoint in MANAGER_PAGES
     if not any(section in role_sections(r, write, site_id) for r in _roles_cached(me, site_id)):
         return 403
@@ -4380,6 +4273,7 @@ def desk_data(me, kind, today=None):
             seen.add((n["site_id"], n["id"]))
             uniq.append(n)
     return {"late": by["late"], "week": by["week"], "later": by["later"], "waiting": waiting, "submits": submits,
+            "plans": plan_docs.recent_changes([x["id"] for x in sites if may_open(me, x["id"], "plans_view")]),
             "field": field, "design": design, "news": uniq[:8], "news_total": len(uniq), "sites": per_site}
 
 
@@ -4400,6 +4294,7 @@ DESK_TPL = """
 <section class="mybox"><h2 style="background:#1F2937">{{ 'החלטות ולידיעה שנוגעות אליך' if kind == 'contractor' else 'החלטות ולידיעה במקצוע שלך' }} <span>{{ d.news_total }}</span></h2>
 {% for n in d.news %}<div class="myrow"><span class="mytop"><span class="dk-kind{% if n.label == 'החלטה' %} dec{% endif %}">{{ n.label }}</span>{% if multi %}<span class="sitetag" style="background:#36404D">{{ n.site }}</span>{% endif %}{% if n.topic %}<span class="mywho">{{ n.topic }}</span>{% endif %}<small>{{ n.date|ddmmyy if n.date else '' }}</small></span><span class="mytext">{{ n.text }}</span></div>
 {% else %}<p class="note dk-empty">אין החלטות או סעיפים לידיעה שנשלחו אליך.</p>{% endfor %}</section>
+{% if d.plans %}<section class="mybox"><h2 style="background:#0A564C">תוכניות חדשות בתוקף <span>{{ d.plans|length }}</span></h2>{% for p in d.plans %}<a class="myrow" href="{{ p.url }}"><span class="mytop">{% if multi %}<span class="sitetag" style="background:#36404D">{{ site_names.get(p.site_id, '') }}</span>{% endif %}<small>{{ p.when }}</small></span><span class="mytext">{{ p.title }}{% if p.edition %}, מהדורה {{ p.edition }}{% endif %}</span></a>{% endfor %}</section>{% endif %}
 </div>
 <h2 class="dk-h">האתרים שלי</h2>
 <div class="sitepick">{% for x in d.sites %}<a href="{{ x.url }}"><b>{{ x.name }}</b><span>{{ x.roles|join(', ') }}</span><small>{{ he_count(x.open, 'פתוחה אחת שלי', 'פתוחות שלי') }}{% if x.late %} · <b style="color:#C62828;font-size:inherit">{{ x.late }} באיחור</b>{% endif %}</small></a>{% endfor %}</div>
@@ -4427,7 +4322,7 @@ def desk():
     if kind is None:
         return redirect(url_for("sites"))
     d = desk_data(me, kind)
-    return page("שולחן העבודה שלי", DESK_TPL, d=d, kind=kind, multi=len(d["sites"]) > 1)
+    return page("שולחן העבודה שלי", DESK_TPL, d=d, kind=kind, multi=len(d["sites"]) > 1, site_names={x["id"]: x["name"] for x in d["sites"]})
 
 
 # ---------- אינדקס החלטות: decisions, items for information and documents, by side and role ----------
@@ -6034,6 +5929,7 @@ def task_card_data(t, me):
     floors = site_floors(site_id)
     place = task_place_of(t, floors)
     return {"floors": floors, "place": place, "place_label": place_label(place, floors), "near": bool(place_near(place, floors)),
+            "plans": plan_docs.plan_links_for(site_id, place["building"], place["floors"]) if live else [], "plan": plan_docs.task_plan(tid),
             "block": block_state(t, place, floors), "floor_choices": floor_choices(floors),
             "rem": reminder_state(t), "sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
             "seen": len(occ), "merged": merged, "subs": subs, "parent": parent, "same_topic": same_topic[:8],
@@ -6066,6 +5962,8 @@ TASK_CARD_TPL = """
 </dl>
 {% if c.parent %}<p class="note">תת-משימה של <a href="{{ url_for('task_view', task_id=c.parent['id']) }}">{{ c.parent['public_no']|pubno }} · {{ c.parent['text'] }}</a></p>{% endif %}
 {% if c.subs %}<h2 class="tk-h">תת-משימות ({{ c.subs|length }})</h2><ul class="tk-list">{% for x in c.subs %}<li><a href="{{ url_for('task_view', task_id=x['id']) }}">{{ x['text'] }}</a> <span class="pill {{ sclass.get(x['status'], '') }}">{{ x['status'] }}</span></li>{% endfor %}</ul>{% endif %}
+{% if c.plan %}<p class="tk-row">נפתחה מהתוכנית: <a href="{{ c.plan.url }}">{{ c.plan.title }}</a></p>{% endif %}
+{% if c.plans and see_plans %}<h2 class="tk-h">התוכניות שבתוקף למקום הזה</h2><ul class="tk-list">{% for p in c.plans[:8] %}<li><a href="{{ p.url }}">{{ p.title }}</a> <small class="note">{{ p.sub }}</small></li>{% endfor %}</ul>{% endif %}
 <h2 class="tk-h">מה קרה</h2>
 <ol class="tk-tl">{% for e in c.events %}<li class="ev-{{ e.kind }}"><div class="tk-ev-h">{% if e.url %}<a href="{{ e.url }}">{{ e.title }}</a>{% else %}{{ e.title }}{% endif %}{% if e.first %} <span class="tk-main-tag">נפתחה</span>{% endif %}<small>{{ e.when }}</small></div>{% if e.text %}<div class="tk-ev-t">{{ e.text }}</div>{% endif %}{% if e.note %}<div class="tk-ev-n">{{ e.note }}</div>{% endif %}</li>
 {% else %}<li>אין עדיין היסטוריה למשימה הזו.</li>{% endfor %}</ol>
@@ -6147,7 +6045,7 @@ def task_view(task_id):
                 manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
                 live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(),
                 sclass=STATUS_CLASS, here=here, back=back, defer_status=DEFERRED_STATUS, defer_label=defer_label,
-                floor_label=FLOOR_LABEL, home=sees_home(me, t["site_id"]))
+                floor_label=FLOOR_LABEL, home=sees_home(me, t["site_id"]), see_plans=may_open(me, t["site_id"], "plans_view"))
 
 
 @app.route("/task-statuses", methods=["GET", "POST"])
@@ -9199,12 +9097,14 @@ HUB_TPL = """<div class="hub">{% for g in hub %}<section><h2>{{ g.name }}</h2>
 
 
 def _page_site_id():
-    """The site a page belongs to: from its address, or from the protocol or task it shows."""
+    """The site a page belongs to: from its address, or from the protocol, task or plan it shows."""
     args = request.view_args or {}
     if args.get("site_id") is not None:
         return args["site_id"]
     for key, sql in (("meeting_id", "SELECT site_id FROM meetings WHERE id=?"),
-                     ("task_id", "SELECT site_id FROM tasks WHERE id=?")):
+                     ("task_id", "SELECT site_id FROM tasks WHERE id=?"),
+                     ("doc_id", "SELECT site_id FROM plan_docs WHERE id=?"),
+                     ("edition_id", "SELECT site_id FROM plan_editions WHERE id=?")):
         if args.get(key) is not None:
             row = db().execute(sql, (args[key],)).fetchone()
             return row[0] if row else None
@@ -11931,6 +11831,7 @@ def mail_poll(token):
         abort(404)
     try:
         kick_intake_worker()  # the scheduled check also resumes a queue cut off by a restart
+        plan_docs.scan_due()  # and, about once an hour, looks for new plans in the sites' Drive folders
         return jsonify(mail_poll_once())
     except Exception as exc:
         # A failed run is written to the intake log, so the admin report shows that the check did not work.
@@ -17101,7 +17002,7 @@ def home_scene(site_id):
                      state="done" if p >= MAP_DONE else "now" if p >= PAY_MIN_STEP else "next" if k == x["next"] else "later",
                      pin=any(i["kind"] == "החלטה" for i in here), info=any(i["kind"] == "לידיעה" for i in here),
                      risk=any(i["block"] == "yes" for i in here), ask=any(i["block"] == "suggest" for i in here))
-            data[r["id"]] = {"items": here, "trades": trades.get((b, k), [])}
+            data[r["id"]] = {"items": here, "trades": trades.get((b, k), []), "plans": plan_docs.plan_links_for(site_id, b, [k])}
         near = [dict(i) for k in x["near"] for i in items.get((b, k), [])]
         uniq = list({i["id"]: i for i in reversed(near)}.values())[::-1]  # a task of two near floors is listed once
         uniq.sort(key=lambda i: {"yes": 0, "suggest": 1, "": 2}[i["block"]])
@@ -17156,7 +17057,8 @@ def today_groups(site_id, me, today=None, with_forecast=True):
     groups.append({"key": "blocks", "title": "עלולות לעכב", "why": "משימות פתוחות של הקומה שבעבודה או הבאה אחריה, ומה שסימן המפקח",
                    "rows": [dict(row(t, pl), block=b) for t, b, pl in blk], "n": len(blk),
                    "sure": sum(1 for _t, b, _pl in blk if b == "yes"), "more_url": url_for("task_desk", site_id=site_id)})
-    approve_rows = [row(by_id[i], "ירדה מהפרוטוקול: לסגור או להשאיר") for i in pending]
+    corrected = plan_docs.corrected_tasks(site_id)
+    approve_rows = [row(by_id[i], "תוקן בתוכנית חדשה: לסגור או להשאיר" if i in corrected else "ירדה מהפרוטוקול: לסגור או להשאיר") for i in pending]
     waiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
     refine = refine_waiting(site_id) if is_task_manager(me, site_id) else None
     groups.append({"key": "approve", "title": "לאשר", "why": "פרוטוקולים שהגיעו ומשימות שירדו מהפרוטוקול",
@@ -17164,6 +17066,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    "refine": refine and {"no": refine[0], "month": refine[1], "url": url_for("invoice_refine", site_id=site_id)},
                    "more_url": "" if not is_task_manager(me, site_id) else
                    url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
+    groups.append(plan_docs.today_group(site_id, me, row, by_id))
     groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
                    "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
     rems = due_reminders(site_id, today)
@@ -17248,7 +17151,7 @@ TODAY_TPL = """
 {% macro quiet(gs, extra=()) %}{% if gs or extra %}<section class="tg"><ul class="quiet">{% for g in gs %}<li id="g-{{ g.key }}" title="{{ g.why }}">{{ g.title }}: אין כרגע</li>{% endfor %}{% for a in extra %}<li><a href="{{ a.url }}">{{ a.label }}: {{ a.n }}</a></li>{% endfor %}</ul></section>{% endif %}{% endmacro %}
 {% set full = groups|selectattr('busy')|list %}{% set empty = groups|rejectattr('busy')|list %}
 """
-TODAY_FIRST = ("blocks", "approve", "reminders", "late", "returned", "untreated")  # what to act on: beside the drawing, before the rest
+TODAY_FIRST = ("blocks", "approve", "plans", "reminders", "late", "returned", "untreated")  # what to act on: beside the drawing, before the rest
 TODAY_UNDER_SCENE = ("behind", "ball", "docs")  # short lists: they go on under the drawing, so its column has no hole
 
 
@@ -17323,7 +17226,8 @@ SCENE_TPL = """
 <section id="sc-pick" hidden tabindex="-1" aria-live="polite"></section></div>
 {% for b in sc.buildings %}{% for f in b.up + b.low %}<template id="tp-{{ f.id }}"><h2>{{ b.label }}, {{ f.label }}</h2><span class="s">{{ {'done': 'השלד הושלם', 'now': 'השלד בביצוע, ' ~ f.p[-1] ~ '%', 'next': 'הקומה הבאה', 'later': 'השלד עוד לא התחיל'}[f.state] }}</span>
 {% set d = sc.data[f.id] %}{% for i in d['items'] %}{{ item(i) }}{% endfor %}{% for t in d.trades %}<div class="tr2"><span>{{ t.name }}{% if t.area %} <small class="note">לפי אזור</small>{% endif %}</span><b>{{ t.txt }}</b></div>{% endfor %}
-{% if not d['items'] and not d.trades %}<span>אין החלטות, משימות או עבודות גמר בקומה הזאת.</span>{% endif %}</template>{% endfor %}{% endfor %}
+{% if d.plans %}<h3 style="margin:.8rem 0 0;font-size:1rem">תוכניות בתוקף</h3>{% for p in d.plans %}<a class="it" href="{{ p.url }}"><span class="tx">{{ p.title }}</span><span class="hd">{{ p.sub }}</span></a>{% endfor %}{% endif %}
+{% if not d['items'] and not d.trades and not d.plans %}<span>אין החלטות, משימות או עבודות גמר בקומה הזאת.</span>{% endif %}</template>{% endfor %}{% endfor %}
 <script>
 (function(){
 var S={{ js|tojson }},M=S.months,L=M.length-1,m=L,tm=null,sel=null,box=document.getElementById("scene"),pick=document.getElementById("sc-pick"),
@@ -17378,7 +17282,7 @@ def site_today(site_id):
             {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"]}
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
         scene, near = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
-    act = sum(g["n"] for g in groups if g["key"] in ("approve", "reminders", "late", "returned", "untreated"))
+    act = sum(g["n"] for g in groups if g["key"] in ("approve", "plans", "reminders", "late", "returned", "untreated"))
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
     return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
                 scene_html=scene, near_html=near, beside=TODAY_UNDER_SCENE, can_mark=manage and not me["is_guest"],
@@ -17401,7 +17305,7 @@ def admin_today_groups(me, today=None):
             if g["n"]:
                 m["sites"].append({"name": x["name"], "n": g["n"], "url": g["more_url"]})
     out = []
-    for key in ("blocks", "approve", "reminders", "late", "returned", "untreated", "week"):
+    for key in ("blocks", "approve", "plans", "reminders", "late", "returned", "untreated", "week"):
         g = merged.get(key)
         if g:
             if key == "late":
@@ -17411,6 +17315,8 @@ def admin_today_groups(me, today=None):
     return out
 
 
+plan_docs.register(app, sys.modules[__name__])
+
 # Render (gunicorn) imports this module and never runs the __main__ block,
 # so the database schema must be created here on the server.
 if os.environ.get("RENDER"):
@@ -17418,7 +17324,6 @@ if os.environ.get("RENDER"):
 
 
 if __name__ == "__main__":
-    import sys
     if len(sys.argv) == 4 and sys.argv[1] == "set-password":
         set_password_cli(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 2 and sys.argv[1] == "run-reminders":

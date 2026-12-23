@@ -1,0 +1,1001 @@
+"""The site's plan register: plans, trade lists, annexes and special specifications, each with its editions.
+
+A file comes in (upload, or a scan of the site's Drive folder), is read in the background (plan_reader), is matched to the
+plan it is an edition of (plan_rules) and waits for the supervisor. Only an approval makes an edition the current one;
+the one before it stays in the history. What does not agree inside a file opens one task for the supervisor.
+Registered on the application at the end of app.py; core = that module."""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import uuid
+
+from flask import abort, g, has_request_context, url_for
+
+import drive_storage
+import plan_reader
+import plan_rules as R
+
+core = None  # the application module, set by register()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS plan_buildings (
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, key TEXT DEFAULT '', name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plan_levels (  -- a floor named by hand for a relative level of a building
+  site_id INTEGER NOT NULL, building_id INTEGER NOT NULL, rel REAL NOT NULL, floor_key TEXT, label TEXT, PRIMARY KEY(building_id, rel)
+);
+CREATE TABLE IF NOT EXISTS plan_docs (
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, kind TEXT NOT NULL, discipline TEXT, track TEXT, building_id INTEGER,
+  title TEXT NOT NULL, sheet_no TEXT, level REAL, floors TEXT DEFAULT '[]', created_at TEXT, cancelled_at TEXT, recheck TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_plan_docs_site ON plan_docs(site_id);
+CREATE TABLE IF NOT EXISTS plan_editions (
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, doc_id INTEGER, state TEXT NOT NULL, edition TEXT, edition_date TEXT,
+  stage TEXT, title TEXT, fields TEXT DEFAULT '{}', reasons TEXT DEFAULT '[]', hints TEXT DEFAULT '{}', read_how TEXT, read_started TEXT,
+  file_path TEXT, ext TEXT, original_name TEXT, sha256 TEXT, size INTEGER, source TEXT, drive_file_id TEXT, drive_url TEXT,
+  uploaded_at TEXT, uploaded_by TEXT, uploaded_by_id INTEGER, decided_at TEXT, decided_by TEXT, decide_note TEXT,
+  replaced_by INTEGER, legacy_plan_id INTEGER UNIQUE
+);
+CREATE INDEX IF NOT EXISTS ix_plan_editions_site ON plan_editions(site_id, state);
+CREATE INDEX IF NOT EXISTS ix_plan_editions_doc ON plan_editions(doc_id);
+CREATE TABLE IF NOT EXISTS plan_files (  -- the same edition in another format (DWG beside its PDF)
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, edition_id INTEGER NOT NULL, file_path TEXT, ext TEXT, original_name TEXT, sha256 TEXT
+);
+CREATE TABLE IF NOT EXISTS plan_issues (
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, edition_id INTEGER NOT NULL, doc_id INTEGER, task_id INTEGER, key TEXT NOT NULL,
+  text TEXT NOT NULL, for_order INTEGER DEFAULT 0, status TEXT DEFAULT 'open', fixed_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_plan_issues_site ON plan_issues(site_id, status);
+CREATE TABLE IF NOT EXISTS plan_offices (  -- an office whose sheets a supervisor confirmed once on this site
+  site_id INTEGER NOT NULL, office_key TEXT NOT NULL, office TEXT, discipline TEXT, hint TEXT, confirmed_by TEXT, confirmed_at TEXT,
+  PRIMARY KEY(site_id, office_key)
+);
+CREATE TABLE IF NOT EXISTS plan_people (  -- who may upload, and in which discipline
+  site_id INTEGER NOT NULL, contact_id INTEGER NOT NULL, discipline TEXT NOT NULL, PRIMARY KEY(site_id, contact_id, discipline)
+);
+CREATE TABLE IF NOT EXISTS plan_drive (
+  site_id INTEGER PRIMARY KEY, folder_id TEXT, last_scan TEXT, last_result TEXT
+);
+CREATE TABLE IF NOT EXISTS plan_drive_seen (
+  site_id INTEGER NOT NULL, file_id TEXT NOT NULL, md5 TEXT NOT NULL, path TEXT, edition_id INTEGER, seen_at TEXT, missing INTEGER DEFAULT 0,
+  PRIMARY KEY(site_id, file_id, md5)
+);
+"""
+STATE_LABEL = {"reading": "בקריאה", "review": "לבדיקה", "pending": "ממתינה לאישור", "current": "בתוקף", "replaced": "הוחלפה", "rejected": "נדחתה"}
+EXTS = (".pdf", ".dwg", ".dxf", ".xlsx", ".xls", ".docx", ".doc")
+MAX_FILE = 50 * 1024 * 1024
+KEEP_FREE = 150 * 1024 * 1024  # the disk also holds the database: a file is refused before it fills up
+NEW_DAYS = 7
+GROUPS = ("חזיתות וחתכים", "מדרגות ופרטים", "תוכניות נוספות", "רשימות, נספחים ומפרטים")
+DEFAULT_LINKS = [["אדריכל", "רשימה", ""], ["אדריכל", "נספח", ""]]
+STALE_READ_MINUTES = 20
+SCAN_EVERY_MINUTES = 55
+OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
+ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
+             "plan_edition_file", "plan_settings", "plan_scan", "plans_reading")
+MANAGER_PAGES = ("plan_review", "plan_settings")
+_reader_lock = threading.Lock()
+_reader = None
+
+
+def db():
+    return core.db()
+
+
+def _now():
+    return dt.datetime.now().isoformat(timespec="minutes")
+
+
+def _who(c):
+    return f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() or c["email"] or ""
+
+
+def can_manage(me, site_id):
+    """Approves, corrects and sets up the site's plans: the administrator, or a role that may change plans (the supervisor)."""
+    if me is None or me["is_guest"]:
+        return False
+    return bool(me["is_admin"]) or any("plans" in core.role_sections(r, True, site_id) for r in core._roles_cached(me, site_id))
+
+
+def upload_disciplines(me, site_id):
+    """The disciplines this person may upload in: all (None) for who manages the plans, else the ones assigned to them."""
+    if can_manage(me, site_id):
+        return None
+    if me is None or me["is_guest"] or not core.may_open(me, site_id, "plans_view"):
+        return []
+    return [r[0] for r in db().execute("SELECT discipline FROM plan_people WHERE site_id=? AND contact_id=? ORDER BY discipline",
+                                       (site_id, me["id"]))]
+
+
+# ---------- buildings, floors and heights ----------
+
+def buildings(site_id):
+    """The site's buildings. Taken from the invoices the first time (or one building, named as the site)."""
+    d = db()
+    rows = d.execute("SELECT * FROM plan_buildings WHERE site_id=? ORDER BY id", (site_id,)).fetchall()
+    if rows:
+        return rows
+    site = d.execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
+    if site is None:
+        return []
+    known = [(k, x["label"]) for k, x in core.site_floors(site_id).items()] if has_request_context() else []
+    if len(known) < 2:
+        known = [(known[0][0] if known else "", site["name"])]
+    for k, name in known:
+        d.execute("INSERT INTO plan_buildings(site_id, key, name) VALUES (?,?,?)", (site_id, k, name))
+    d.commit()
+    return d.execute("SELECT * FROM plan_buildings WHERE site_id=? ORDER BY id", (site_id,)).fetchall()
+
+
+def building_of(site_id, *texts):
+    """The building a file names, by its name or number; the only one when the site has one; None when it is not clear."""
+    rows = buildings(site_id)
+    if len(rows) == 1:
+        return rows[0]["id"]
+    for text in texts:
+        t = R.norm_title(text)
+        hit = [b["id"] for b in rows if t and (R.norm_title(b["name"]) in t or (b["key"] and re.search(rf"(?<!\d){re.escape(b['key'])}(?!\d)", t)))]
+        if len(hit) == 1:
+            return hit[0]
+    return None
+
+
+def doc_floors(f):
+    """Floor keys a file names in words; the foundations when it is a foundations plan with no level."""
+    keys = list(dict.fromkeys(core.floors_in(", ".join(f.get("floors") or [])) + core.floors_in(f.get("title") or "")))
+    if not keys and not f.get("levels") and re.search(r"ביסוס|יסודות|כלונס|רפסוד", f.get("title") or ""):
+        keys = ["raft"]
+    return keys
+
+
+def floor_label(key, label=""):
+    return label or ("יסודות" if key == "raft" else core.FLOOR_LABEL(key) if key else "")
+
+
+def building_floors(site_id, b):
+    """The building's floors top down: key, name, relative level and height above sea level, all as the plans write them.
+    Heights differ between buildings and between floors, so they are never typed in, assumed or carried over: a floor's
+    height above sea level comes only from a plan of that floor (written on it, or that plan's own ±0.00 plus the level).
+    abs_from says which plan. Read once per request."""
+    cache = g.setdefault("_plan_floors", {}) if has_request_context() else {}
+    if b["id"] in cache:
+        return [{**r} for r in cache[b["id"]]]
+    found = []
+    for r in db().execute("""SELECT p.id, p.level, p.title, e.fields, e.state FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id
+                             WHERE p.site_id=? AND p.cancelled_at IS NULL AND p.kind='תוכנית' AND (p.building_id=? OR p.building_id IS NULL)
+                             AND e.state IN ('current','pending') ORDER BY e.state='current' DESC, e.id DESC""", (site_id, b["id"])):
+        if not any(x["id"] == r["id"] for x in found):  # the valid edition speaks for its plan; before the first approval, the waiting one
+            found.append({"id": r["id"], "level": r["level"], "title": r["title"], "f": json.loads(r["fields"] or "{}")})
+    named = []
+    for x in found:  # a floor's name written beside its level on a plan
+        for lv in x["f"].get("levels") or []:
+            keys = core.floors_in(lv.get("name") or "")
+            if len(keys) == 1:
+                named.append({"rel": lv["rel"], "key": keys[0], "label": ""})
+    named = [n for n in named if len({m["key"] for m in named if abs(m["rel"] - n["rel"]) < 0.02}) == 1]
+    by_hand = [{"rel": r["rel"], "key": r["floor_key"] or "", "label": r["label"] or ""} for r in
+               db().execute("SELECT * FROM plan_levels WHERE building_id=? ORDER BY rel", (b["id"],))]
+    levels = [x["level"] for x in found if x["level"] is not None]
+    rows = R.floor_rows(levels, [n for n in named if any(abs(n["rel"] - v) < 0.02 for v in levels)] + by_hand)
+    for r in rows:
+        here = [x for x in found if x["level"] is not None and any(abs(x["level"] - v) < 0.02 for v in r["all"])]
+        r["name"] = floor_label(r["key"], r["label"]) or "קומה לא מזוהה"
+        r["level"], r["abs"], r["abs_from"] = R.level_text(r["rel"]), None, ""
+        for x in here:
+            height = R.height_of(x["f"], x["level"])
+            if height is not None:
+                r["abs"], r["abs_from"] = f"{height:.2f}", x["title"]
+                r["rel"], r["level"] = x["level"], R.level_text(x["level"])
+                break
+        r["low"] = r["rel"] < -0.6 if not r["key"] else core._floor_zone(r["key"]) == "basement"
+    cache[b["id"]] = rows
+    return [{**r} for r in rows]
+
+
+def zeros_of(site_id, b):
+    """What the building's plans write for ±0.00 above sea level: [{'abs', 'n' plans}], the most common first."""
+    count = {}
+    for r in db().execute("""SELECT e.fields FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id WHERE p.site_id=? AND p.cancelled_at IS NULL
+                             AND (p.building_id=? OR p.building_id IS NULL) AND e.state='current'""", (site_id, b["id"])):
+        z = json.loads(r["fields"] or "{}").get("zero_abs")
+        if z is not None:
+            count[z] = count.get(z, 0) + 1
+    return [{"abs": f"{z:.2f}", "n": n} for z, n in sorted(count.items(), key=lambda x: -x[1])]
+
+
+def _row_of(rows, level):
+    return next((r for r in rows if level is not None and any(abs(x - level) < 0.02 for x in r["all"])), None)
+
+
+def _sort_no(key, rel=None):
+    return core.FLOOR_ORDER(key) if key else (rel or 0) / 3.3
+
+
+# ---------- taking a file in ----------
+
+def file_problem(data, ext):
+    """Why this file is not taken, or ''. The content has to be what the name says."""
+    if ext not in EXTS:
+        return "סוג הקובץ לא נתמך. אפשר להעלות PDF, DWG, DXF, Excel ו-Word"
+    if len(data) > MAX_FILE:
+        return "הקובץ גדול מ-50MB"
+    head = data[:1024]
+    ok = {".pdf": b"%PDF" in head, ".dwg": head[:4] == b"AC10", ".xlsx": head[:2] == b"PK", ".docx": head[:2] == b"PK",
+          ".xls": head[:4] == b"\xd0\xcf\x11\xe0", ".doc": head[:4] == b"\xd0\xcf\x11\xe0",
+          ".dxf": head[:18] == b"AutoCAD Binary DXF" or b"SECTION" in head}[ext]
+    return "" if ok else "תוכן הקובץ לא מתאים לסיומת שלו"
+
+
+def _store(site_id, data, ext):
+    folder = os.path.join(core.UPLOAD_DIR, "plans", str(site_id))
+    os.makedirs(folder, exist_ok=True)
+    if shutil.disk_usage(folder).free < len(data) + KEEP_FREE:
+        raise OSError("no space")
+    name = f"{uuid.uuid4().hex}{ext}"
+    with open(os.path.join(folder, name), "wb") as fh:
+        fh.write(data)
+    return "/".join(("plans", str(site_id), name))
+
+
+def ingest(site_id, data, filename, by="", by_id=None, source="upload", hints=None, drive_file_id=None, drive_url=None):
+    """Takes one file in. Returns (what, edition id): 'new' (waits to be read), 'same' (this exact file is already here),
+    'joined' (another format of an edition that is here), or 'refused' with the reason instead of an id."""
+    d = db()
+    ext = os.path.splitext(filename or "")[1].lower()
+    problem = file_problem(data, ext)
+    if problem:
+        return "refused", problem
+    sha = hashlib.sha256(data).hexdigest()
+    known = d.execute("SELECT id FROM plan_editions WHERE site_id=? AND sha256=? UNION SELECT edition_id FROM plan_files WHERE site_id=? AND sha256=?",
+                      (site_id, sha, site_id, sha)).fetchone()
+    if known:
+        return "same", known[0]
+    try:
+        path = _store(site_id, data, ext)
+    except OSError:
+        return "refused", "אין מספיק מקום פנוי בשרת לשמירת הקובץ"
+    stem = os.path.splitext(filename)[0].strip().lower()
+    since = (dt.datetime.now() - dt.timedelta(days=2)).isoformat(timespec="minutes")
+    twins = [r for r in d.execute("SELECT * FROM plan_editions WHERE site_id=? AND uploaded_at>=? AND legacy_plan_id IS NULL", (site_id, since))
+             if os.path.splitext(r["original_name"] or "")[0].strip().lower() == stem and r["ext"] != ext]
+    drawing = ext in (".dwg", ".dxf")
+    if drawing and twins:
+        d.execute("INSERT INTO plan_files(site_id, edition_id, file_path, ext, original_name, sha256) VALUES (?,?,?,?,?,?)",
+                  (site_id, twins[-1]["id"], path, ext, filename, sha))
+        d.commit()
+        return "joined", twins[-1]["id"]
+    eid = d.execute(
+        """INSERT INTO plan_editions(site_id, state, title, hints, file_path, ext, original_name, sha256, size, source, drive_file_id, drive_url,
+               uploaded_at, uploaded_by, uploaded_by_id) VALUES (?,'reading',?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (site_id, os.path.splitext(filename)[0], json.dumps(hints or {}, ensure_ascii=False), path, ext, filename, sha, len(data), source,
+         drive_file_id, drive_url, _now(), by, by_id)).lastrowid
+    for t in twins:  # the drawing file came first and nobody could read it: it goes under the sheet that arrived now
+        if t["ext"] in (".dwg", ".dxf") and t["doc_id"] is None and t["state"] in ("reading", "review"):
+            d.execute("INSERT INTO plan_files(site_id, edition_id, file_path, ext, original_name, sha256) VALUES (?,?,?,?,?,?)",
+                      (site_id, eid, t["file_path"], t["ext"], t["original_name"], t["sha256"]))
+            d.execute("DELETE FROM plan_editions WHERE id=?", (t["id"],))
+    d.commit()
+    return "new", eid
+
+
+def edition_bytes(e):
+    """The edition's file: from the app's disk, else from Drive. None when it is in neither."""
+    if e["file_path"]:
+        path = os.path.join(core.UPLOAD_DIR, *e["file_path"].replace("\\", "/").split("/"))
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                return fh.read()
+    if "drive_file_id" in e.keys() and e["drive_file_id"] and drive_storage.can_read():
+        return drive_storage.download(e["drive_file_id"])
+    return None
+
+
+# ---------- reading in the background ----------
+
+def _claim():
+    d = db()
+    stale = (dt.datetime.now() - dt.timedelta(minutes=STALE_READ_MINUTES)).isoformat(timespec="minutes")
+    r = d.execute("SELECT id FROM plan_editions WHERE state='reading' AND (read_started IS NULL OR read_started<?) ORDER BY id LIMIT 1", (stale,)).fetchone()
+    if r is None:
+        return None
+    got = d.execute("UPDATE plan_editions SET read_started=? WHERE id=? AND state='reading' AND (read_started IS NULL OR read_started<?)",
+                    (_now(), r["id"], stale)).rowcount
+    d.commit()
+    return d.execute("SELECT * FROM plan_editions WHERE id=?", (r["id"],)).fetchone() if got else 0
+
+
+def read_waiting():
+    """Reads the waiting files one after another until none is left."""
+    while True:
+        with core.app.app_context():
+            e = _claim()
+            if e is None:
+                return
+            if e:
+                read_edition(e)
+
+
+def kick_reader():
+    global _reader
+    if core.app.config.get("TESTING"):
+        for e in db().execute("SELECT * FROM plan_editions WHERE state='reading' ORDER BY id").fetchall():
+            read_edition(e)
+        return
+    if not db().execute("SELECT 1 FROM plan_editions WHERE state='reading' LIMIT 1").fetchone():
+        return
+    with _reader_lock:
+        if _reader is None or not _reader.is_alive():
+            _reader = threading.Thread(target=read_waiting, name="plan-reader", daemon=True)
+            _reader.start()
+
+
+def read_edition(e):
+    """Reads one file and puts it in its place. A file that cannot be read goes to the supervisor with the reason."""
+    raw, how, trouble = {}, "", ""
+    hint = " ".join(r["hint"] for r in db().execute("SELECT hint FROM plan_offices WHERE site_id=? ORDER BY confirmed_at DESC LIMIT 10", (e["site_id"],)) if r["hint"])
+    try:
+        data = edition_bytes(e)
+        if data is None:
+            trouble = "הקובץ לא נמצא בשרת"
+        else:
+            raw, how = plan_reader.read(data, e["ext"], hint)
+    except plan_reader.ReaderUnavailable as exc:
+        core.app.logger.warning("plan %s was not read: %s", e["id"], exc)
+        trouble = "קריאת הקובץ לא הצליחה כרגע. אפשר לנסות שוב או למלא ידנית"
+    except Exception:
+        core.app.logger.exception("plan %s could not be read", e["id"])
+        trouble = "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית"
+    try:
+        f = R.normalize(raw, core.PLAN_DISCIPLINES)
+        place(e["id"], f, how, trouble)
+        db().commit()
+        copy_to_drive(e["id"], f)
+    except Exception:
+        db().rollback()
+        core.app.logger.exception("plan %s could not be placed", e["id"])
+        db().execute("UPDATE plan_editions SET state='review', reasons=? WHERE id=?",
+                     (json.dumps([["read", "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית"]], ensure_ascii=False), e["id"]))
+        db().commit()
+
+
+def copy_to_drive(eid, f):
+    """Where writing to Drive is set up, an uploaded file is also kept there, by site and discipline. The app's own copy
+    stays the one people open, so a failure here only goes to the log."""
+    e = db().execute("SELECT * FROM plan_editions WHERE id=?", (eid,)).fetchone()
+    if e is None or e["source"] != "upload" or e["drive_file_id"] or not drive_storage.is_configured():
+        return
+    try:
+        site = db().execute("SELECT name FROM sites WHERE id=?", (e["site_id"],)).fetchone()["name"]
+        got = drive_storage.upload_plan_file(edition_bytes(e), e["original_name"], "", site, f["discipline"] or "אחר")
+        db().execute("UPDATE plan_editions SET drive_file_id=?, drive_url=? WHERE id=?", (got["file_id"], got["url"], eid))
+        db().commit()
+    except Exception:
+        core.app.logger.exception("plan %s was not copied to Drive", eid)
+
+
+def edition_fields(e):
+    f = R.normalize({})
+    f.update(json.loads(e["fields"] or "{}"))
+    return f
+
+
+def _level_of(f):
+    """The one level a plan is of; None for a section, a stairs sheet or a plan of several levels."""
+    rels = {x["rel"] for x in f["levels"]}
+    return rels.pop() if f["kind"] == "תוכנית" and len(rels) == 1 else None
+
+
+def office_key(name):
+    return R.norm_title(name)
+
+
+def _identity(f, bid):
+    return {"kind": f["kind"], "discipline": f["discipline"], "track": f["track"], "title": f["title"], "sheet_no": f["sheet_no"],
+            "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f))}
+
+
+def _docs_for_match(site_id):
+    return [{**dict(r), "floors": set(json.loads(r["floors"] or "[]"))} for r in
+            db().execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL", (site_id,))]
+
+
+def place(eid, f, how="", trouble=""):
+    """Decides where a file that was read goes: to approval when everything is clear, else to the supervisor to check,
+    with the reasons in words."""
+    d = db()
+    e = d.execute("SELECT * FROM plan_editions WHERE id=?", (eid,)).fetchone()
+    hints = json.loads(e["hints"] or "{}")
+    reasons = []
+    if hints.get("only") and f["discipline"] and f["discipline"] != hints.get("discipline"):
+        reasons.append(["discipline", f"בקובץ נקרא התחום {f['discipline']}, והוא הועלה בתחום {hints.get('discipline')}"])
+    for k in ("title", "discipline", "edition", "stage", "kind", "track"):  # what a person wrote wins over what was read
+        if hints.get(k):
+            f[k] = hints[k]
+    f["kind"] = f["kind"] or ("תוכנית" if hints.get("title") else "")
+    f["discipline"] = f["discipline"] or hints.get("folder_discipline", "")
+    f["track"] = f["track"] or hints.get("folder_track", "")
+    if trouble:
+        reasons.append(["read", trouble])
+    elif not how and not f["title"]:
+        reasons.append(["read", "קובץ מהסוג הזה לא נקרא אוטומטית. יש למלא את הפרטים"])
+    elif not f["title"]:
+        reasons.append(["title", "שם התוכנית לא נמצא בקובץ" if how == "claude" else "קריאת תוכניות אוטומטית לא מופעלת. יש למלא את הפרטים"])
+    if f["title"] and not f["kind"]:
+        reasons.append(["kind", "לא ברור אם זו תוכנית, רשימה, נספח או מפרט"])
+    if f["title"] and not f["discipline"]:
+        reasons.append(["discipline", "התחום לא נמצא בקובץ"])
+    bid = building_of(e["site_id"], f["building"], hints.get("folder_building", ""), f["project"], f["title"], e["original_name"])
+    if bid is None and f["kind"] in ("תוכנית", "רשימה"):
+        reasons.append(["building", "לא ברור לאיזה בניין הקובץ שייך"])
+    if how == "claude" and f["title"]:
+        if not f["office"]:
+            reasons.append(["office", "לא נמצא מי הוציא את הקובץ"])
+        elif not d.execute("SELECT 1 FROM plan_offices WHERE site_id=? AND office_key=?", (e["site_id"], office_key(f["office"]))).fetchone():
+            reasons.append(["office", f"קובץ ראשון של {f['office']}. אישור אחד של הפרטים, והבאים ייקלטו לפיו"])
+    if f["note"]:
+        reasons.append(["note", f["note"]])
+    verdict, ids, why = R.match_doc(_identity(f, bid), _docs_for_match(e["site_id"])) if f["title"] and f["kind"] else ("doubt", [], "")
+    if verdict == "doubt" and why:
+        reasons.append(["doubt", why])
+    doc_id = ids[0] if verdict == "same" else None
+    if doc_id:
+        reasons += _order_reasons(doc_id, e["id"], f)
+    f["building_id"] = bid
+    d.execute("UPDATE plan_editions SET fields=?, title=?, edition=?, edition_date=?, stage=?, read_how=? WHERE id=?",
+              (json.dumps(f, ensure_ascii=False), f["title"] or e["title"], f["edition"], f["edition_date"], f["stage"], how, eid))
+    if not reasons:
+        doc_id = doc_id or new_doc(e["site_id"], f, bid)
+    d.execute("UPDATE plan_editions SET state=?, reasons=?, doc_id=? WHERE id=?",
+              ("review" if reasons else "pending", json.dumps(reasons, ensure_ascii=False), doc_id, eid))
+    drop_empty_docs(e["site_id"])
+    if how == "claude":
+        issues = R.find_issues(f, e["original_name"] or "")
+        z = height_question(e["site_id"], bid, f, doc_id)
+        twin = sheet_question(e["site_id"], bid, f, eid)
+        open_issues(eid, issues + [x for x in (z, twin) if x])
+
+
+def _order_reasons(doc_id, eid, f):
+    """An edition that is older than, or numbered the same as, one that is already here."""
+    out = []
+    for c in db().execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state IN ('current','pending')", (doc_id, eid)):
+        order = R.edition_order(f, edition_fields(c))
+        if order == -1 and c["state"] == "current":
+            out.append(["older", f"המהדורה ישנה מזו שבתוקף ({c['edition'] or R._heb(c['edition_date'] or '')}). אישור ישמור אותה בהיסטוריה"])
+        elif order == 0:
+            out.append(["same_no", f"כבר יש מהדורה {c['edition'] or R._heb(c['edition_date'] or '')} של התוכנית הזאת, עם תוכן אחר"])
+    return out[:1]
+
+
+def new_doc(site_id, f, bid):
+    return db().execute(
+        "INSERT INTO plan_docs(site_id, kind, discipline, track, building_id, title, sheet_no, level, floors, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (site_id, f["kind"], f["discipline"], f["track"], bid, f["title"], f["sheet_no"], _level_of(f), json.dumps(doc_floors(f)), _now())).lastrowid
+
+
+def drop_empty_docs(site_id):
+    """A plan whose only edition turned out to belong to another plan is no plan."""
+    db().execute("DELETE FROM plan_docs WHERE site_id=? AND NOT EXISTS (SELECT 1 FROM plan_editions e WHERE e.doc_id=plan_docs.id)", (site_id,))
+
+
+def _update_doc(doc_id, f, bid):
+    db().execute("UPDATE plan_docs SET kind=?, discipline=?, track=?, building_id=?, title=?, sheet_no=?, level=?, floors=? WHERE id=?",
+                 (f["kind"], f["discipline"], f["track"], bid, f["title"], f["sheet_no"], _level_of(f), json.dumps(doc_floors(f)), doc_id))
+
+
+def sheet_question(site_id, bid, f, eid):
+    """The same sheet number on another plan of the same planner: whoever issued them has to correct one."""
+    no = R.norm_sheet(f["sheet_no"])
+    if not no or f["kind"] != "תוכנית":
+        return None
+    me = (R.norm_title(f["title"]), _level_of(f))
+    for r in db().execute("SELECT * FROM plan_editions WHERE site_id=? AND id<>? AND state IN ('review','pending','current') ORDER BY id", (site_id, eid)):
+        o = edition_fields(r)
+        if R.norm_sheet(o["sheet_no"]) == no and o["discipline"] == f["discipline"] and o.get("building_id") == bid and (R.norm_title(o["title"]), _level_of(o)) != me:
+            return {"key": R._key("sheet", no), "order": False, "text": f"מספר הגיליון {f['sheet_no']} מופיע גם על \"{o['title']}\""}
+    return None
+
+
+def height_question(site_id, bid, f, doc_id):
+    """Two plans of the same floor that give different heights above sea level: a question to the planners. Different
+    heights in different buildings or floors are normal."""
+    level = _level_of(f)
+    mine = R.height_of(f, level)
+    if mine is None or bid is None:
+        return None
+    for r in db().execute("""SELECT p.title, e.fields FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id WHERE p.site_id=? AND p.building_id=?
+                             AND p.id<>? AND p.cancelled_at IS NULL AND e.state IN ('current','pending') AND ABS(p.level-?)<0.02""", (site_id, bid, doc_id or 0, level)):
+        other = R.height_of(json.loads(r["fields"] or "{}"), level)
+        if other is not None and abs(other - mine) > 0.004:
+            return {"key": R._key("height", level, mine, other), "order": True,
+                    "text": f"הגובה מעל פני הים של מפלס {R.level_text(level)} הוא {mine:.2f} בקובץ הזה ו-{other:.2f} בתוכנית \"{r['title']}\""}
+    return None
+
+
+# ---------- things to clarify: one task per file ----------
+
+def _supervisor(site_id):
+    return db().execute(
+        f"""SELECT c.* FROM memberships m JOIN contacts c ON c.id=m.contact_id WHERE m.site_id=? AND COALESCE(m.no_access,0)=0
+            AND m.site_role IN ({','.join('?' * len(core.SITE_LEAD_ROLES))}) ORDER BY m.rowid LIMIT 1""", (site_id, *core.SITE_LEAD_ROLES)).fetchone()
+
+
+def open_issues(eid, issues):
+    """Opens one task for what is new among the file's questions, and marks as corrected the earlier editions' questions that
+    this edition answers. A question asked before is never asked again."""
+    d = db()
+    e = d.execute("SELECT * FROM plan_editions WHERE id=?", (eid,)).fetchone()
+    f = edition_fields(e)
+    before = d.execute("SELECT * FROM plan_issues WHERE site_id=? AND status='open' AND (edition_id=? OR (doc_id IS NOT NULL AND doc_id=?))",
+                       (e["site_id"], eid, e["doc_id"])).fetchall()
+    settle_issues(e, before, {i["key"] for i in issues})
+    fresh = [i for i in issues if i["key"] not in {b["key"] for b in before}]
+    if not fresh:
+        return None
+    today = dt.date.today().isoformat()
+    n = 1
+    while d.execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (e["site_id"], f"{today}#ת{n}")).fetchone():
+        n += 1
+    title = f["title"] or e["title"]
+    head = f"לברר ב\"{title}\"" + (f" מהדורה {f['edition']}" if f["edition"] else "") + ": "
+    lines = [i["text"] + (" (לברר לפני הזמנה)" if i["order"] else "") for i in fresh]
+    text = head + (lines[0] if len(lines) == 1 else " ".join(f"{k}. {x}." for k, x in enumerate(lines, 1)))
+    b = d.execute("SELECT key FROM plan_buildings WHERE id=?", (f.get("building_id"),)).fetchone()
+    lead = _supervisor(e["site_id"])
+    tid = d.execute(
+        "INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, assignee_text, place_building) VALUES (?,?,'תוכניות',?,'פתוחה',?,?,?)",
+        (e["site_id"], f"{today}#ת{n}", text, today, _who(lead) if lead else "", b["key"] if b and b["key"] else None)).lastrowid
+    for k, x in enumerate(lines, 1):
+        d.execute("INSERT INTO task_subitems(task_id, position, text) VALUES (?,?,?)", (tid, k, x))
+    if lead:
+        d.execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed, is_responsible) VALUES (?,?,?,1,1)", (tid, lead["id"], _who(lead)))
+    core.log_task_status(tid, "פתוחה", "נפתחה מקריאת תוכנית")
+    for i in fresh:
+        d.execute("INSERT INTO plan_issues(site_id, edition_id, doc_id, task_id, key, text, for_order) VALUES (?,?,?,?,?,?,?)",
+                  (e["site_id"], eid, e["doc_id"], tid, i["key"], i["text"], int(i["order"])))
+    return tid
+
+
+def settle_issues(e, before, keys):
+    """Questions of earlier editions that no longer appear: corrected. When a task has none left, its closing is suggested."""
+    d = db()
+    if e["doc_id"] is None or e["state"] == "review":
+        return
+    tasks = set()
+    for b in before:
+        if b["edition_id"] != e["id"] and b["key"] not in keys:
+            d.execute("UPDATE plan_issues SET status='fixed', fixed_by=? WHERE id=?", (e["id"], b["id"]))
+            tasks.add(b["task_id"])
+    for t in tasks:
+        left = d.execute("SELECT 1 FROM plan_issues WHERE task_id=? AND status='open'", (t,)).fetchone()
+        live = d.execute(f"SELECT 1 FROM tasks WHERE id=? AND status NOT IN ({','.join('?' * len(core.CLOSED_STATUSES))})", (t, *core.CLOSED_STATUSES)).fetchone()
+        if not left and live:
+            d.execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,NULL,?)", (t, _now()))
+
+
+def open_issue_rows(site_id):
+    """{doc id or None: [issues]} of tasks that are still open."""
+    out = {}
+    for r in db().execute(f"""SELECT i.*, e.title AS e_title FROM plan_issues i JOIN tasks t ON t.id=i.task_id JOIN plan_editions e ON e.id=i.edition_id
+                              WHERE i.site_id=? AND i.status='open' AND t.status NOT IN ({','.join('?' * len(core.CLOSED_STATUSES))}) ORDER BY i.id""",
+                          (site_id, *core.CLOSED_STATUSES)):
+        out.setdefault(r["doc_id"], []).append(r)
+    return out
+
+
+def corrected_tasks(site_id):
+    """Tasks whose questions a later edition answered: {task id: edition}"""
+    return {r["task_id"]: r["edition"] or "" for r in db().execute(
+        "SELECT i.task_id, e.edition FROM plan_issues i JOIN plan_editions e ON e.id=i.fixed_by WHERE i.site_id=? AND i.status='fixed'", (site_id,))}
+
+
+# ---------- decisions ----------
+
+def confirm_fields(e, f, bid, doc_choice):
+    """The supervisor checked the fields: the edition goes to approval, and the office's sheets are known from now on."""
+    d, me = db(), core.current_contact()
+    alone = e["doc_id"] and not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND id<>?", (e["doc_id"], e["id"])).fetchone()
+    doc_id = doc_choice or (e["doc_id"] if alone else new_doc(e["site_id"], f, bid))
+    f["building_id"] = bid
+    if not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (doc_id,)).fetchone():
+        _update_doc(doc_id, f, bid)  # nothing approved yet: the plan is what this first edition says
+    d.execute("UPDATE plan_editions SET doc_id=?, state='pending', reasons='[]', fields=?, title=?, edition=?, edition_date=?, stage=? WHERE id=?",
+              (doc_id, json.dumps(f, ensure_ascii=False), f["title"], f["edition"], f["edition_date"], f["stage"], e["id"]))
+    d.execute("UPDATE plan_issues SET doc_id=? WHERE edition_id=?", (doc_id, e["id"]))
+    e = d.execute("SELECT * FROM plan_editions WHERE id=?", (e["id"],)).fetchone()
+    if e["read_how"] == "claude":
+        before = d.execute("SELECT * FROM plan_issues WHERE site_id=? AND status='open' AND doc_id=?", (e["site_id"], doc_id)).fetchall()
+        z = height_question(e["site_id"], bid, f, doc_id)
+        settle_issues(e, before, {i["key"] for i in R.find_issues(f, e["original_name"] or "") + [x for x in (z, sheet_question(e["site_id"], bid, f, e["id"])) if x]})
+    drop_empty_docs(e["site_id"])
+    core.audit(e["site_id"], "אישור פרטי תוכנית", f["title"])
+    if not f["office"]:
+        return
+    key = office_key(f["office"])
+    hint = f"{f['office']} ({f['discipline']})" + (f": sheet numbers look like {f['sheet_no']}." if f["sheet_no"] else ".")
+    d.execute("INSERT OR REPLACE INTO plan_offices(site_id, office_key, office, discipline, hint, confirmed_by, confirmed_at) VALUES (?,?,?,?,?,?,?)",
+              (e["site_id"], key, f["office"], f["discipline"], hint, _who(me), _now()))
+    # files that waited only because the office was new are clear now
+    for o in d.execute("SELECT * FROM plan_editions WHERE site_id=? AND state='review' ORDER BY id", (e["site_id"],)).fetchall():
+        reasons, of = json.loads(o["reasons"] or "[]"), edition_fields(o)
+        if office_key(of["office"]) != key or any(r[0] != "office" for r in reasons):
+            continue
+        verdict, ids, why = R.match_doc(_identity(of, of.get("building_id")), _docs_for_match(e["site_id"]))
+        reasons = [["doubt", why]] if verdict == "doubt" else _order_reasons(ids[0], o["id"], of) if ids else []
+        oid = None if verdict == "doubt" else ids[0] if ids else None if reasons else new_doc(e["site_id"], of, of.get("building_id"))
+        d.execute("UPDATE plan_editions SET state=?, reasons=?, doc_id=? WHERE id=?",
+                  ("review" if reasons else "pending", json.dumps(reasons, ensure_ascii=False), oid, o["id"]))
+        d.execute("UPDATE plan_issues SET doc_id=? WHERE edition_id=?", (oid, o["id"]))
+
+
+def approve(e):
+    """Makes the edition the current one of its stage; the one before it goes to the history. An edition older than the
+    current one goes straight to the history. Returns 'current' or 'replaced'."""
+    d, me = db(), core.current_contact()
+    f = edition_fields(e)
+    now, who = _now(), _who(me)
+    peers = [c for c in d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"])).fetchall()
+             if (c["stage"] or "לא מוגדר") in (e["stage"] or "לא מוגדר", "לא מוגדר")]
+    newer = next((c for c in peers if R.edition_order(f, edition_fields(c)) == -1), None)
+    if newer is not None:
+        d.execute("UPDATE plan_editions SET state='replaced', replaced_by=?, decided_at=?, decided_by=? WHERE id=?", (newer["id"], now, who, e["id"]))
+        core.audit(e["site_id"], "מהדורה ישנה נשמרה בהיסטוריה", f"{e['title']} מהדורה {e['edition'] or ''}")
+        return "replaced"
+    for c in peers:
+        d.execute("UPDATE plan_editions SET state='replaced', replaced_by=? WHERE id=?", (e["id"], c["id"]))
+    d.execute("UPDATE plan_editions SET state='current', decided_at=?, decided_by=?, decide_note=NULL WHERE id=?", (now, who, e["id"]))
+    others = [c for c in d.execute("SELECT stage FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"]))]
+    if e["stage"] == R.EXECUTION or not any(c["stage"] == R.EXECUTION for c in others):
+        _update_doc(e["doc_id"], f, f.get("building_id"))
+    if peers:
+        d.execute("UPDATE plan_docs SET recheck=NULL WHERE id=?", (e["doc_id"],))
+        flag_dependents(e)
+    core.audit(e["site_id"], "אישור מהדורה", f"{e['title']} מהדורה {e['edition'] or ''}" + (f", במקום {peers[0]['edition'] or ''}" if peers else ""))
+    tell_people(e, peers[0] if peers else None)
+    return "current"
+
+
+def undo(e):
+    """Takes an approval or a rejection back: the edition waits for approval again, and what it replaced is valid again."""
+    d = db()
+    back = d.execute("SELECT * FROM plan_editions WHERE replaced_by=? AND doc_id=? AND state='replaced' ORDER BY decided_at DESC", (e["id"], e["doc_id"])).fetchall()
+    seen = set()
+    for c in back:
+        if edition_fields(c)["stage"] not in seen and R.edition_order(edition_fields(e), edition_fields(c)) != -1 and (c["decided_at"] or "") <= (e["decided_at"] or ""):
+            seen.add(edition_fields(c)["stage"])
+            d.execute("UPDATE plan_editions SET state='current', replaced_by=NULL WHERE id=?", (c["id"],))
+            _update_doc(c["doc_id"], edition_fields(c), edition_fields(c).get("building_id")) if edition_fields(c)["title"] else None
+    d.execute("UPDATE plan_editions SET state=?, decided_at=NULL, decided_by=NULL, decide_note=NULL WHERE id=?", ("pending" if e["doc_id"] else "review", e["id"]))
+    core.audit(e["site_id"], "ביטול החלטה על מהדורה", f"{e['title']} מהדורה {e['edition'] or ''}")
+
+
+def links_of(site_id):
+    r = db().execute("SELECT value FROM app_settings WHERE key=?", (f"plan_links:{site_id}",)).fetchone()
+    return json.loads(r["value"]) if r else DEFAULT_LINKS
+
+
+def flag_dependents(e):
+    """A plan changed: the lists and annexes that lean on it, on the same building and floors, are marked to be checked."""
+    d = db()
+    doc = d.execute("SELECT * FROM plan_docs WHERE id=?", (e["doc_id"],)).fetchone()
+    floors = effective_floors(doc)
+    for x in d.execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL AND id<>?", (e["site_id"], doc["id"])).fetchall():
+        hit = any(src == doc["discipline"] and kind == x["kind"] and (not disc or disc == x["discipline"]) for src, kind, disc in links_of(e["site_id"]))
+        theirs = effective_floors(x)
+        same_place = (not x["building_id"] or not doc["building_id"] or x["building_id"] == doc["building_id"]) and (not floors or not theirs or floors & theirs)
+        if hit and same_place:
+            d.execute("UPDATE plan_docs SET recheck=? WHERE id=?", (f"\"{doc['title']}\" התחלפה" + (f" למהדורה {e['edition']}" if e["edition"] else ""), x["id"]))
+
+
+def effective_floors(doc):
+    """The floor keys a plan belongs to: its level's floor, or the floors it names."""
+    out = set(json.loads(doc["floors"] or "[]"))
+    if doc["level"] is not None and doc["building_id"]:
+        b = db().execute("SELECT * FROM plan_buildings WHERE id=?", (doc["building_id"],)).fetchone()
+        row = _row_of(building_floors(doc["site_id"], b), doc["level"]) if b else None
+        out = {row["key"]} if row and row["key"] else out
+    return out
+
+
+def _site_people(site_id):
+    return db().execute("""SELECT DISTINCT m.site_role, m.notify_freq, c.* FROM memberships m JOIN contacts c ON c.id=m.contact_id
+                           WHERE m.site_id=? AND COALESCE(m.no_access,0)=0 AND COALESCE(m.notify_freq,'')<>'כבוי'""", (site_id,)).fetchall()
+
+
+def tell_people(e, old):
+    """The change goes into the daily digest of the contractor's people and of the planners with a discipline on the site."""
+    planners = {r[0] for r in db().execute("SELECT contact_id FROM plan_people WHERE site_id=?", (e["site_id"],))}
+    what = f"מהדורה {e['edition']}" if e["edition"] else "מהדורה חדשה"
+    text = f"תוכנית בתוקף: \"{e['title']}\", {what}, {e['stage'] or ''}".rstrip(", ") + (f". מחליפה את מהדורה {old['edition'] or 'הקודמת'}." if old else ".")
+    sent = set()
+    for c in _site_people(e["site_id"]):
+        if c["id"] in sent or (c["email"] or "").endswith(".invalid") or not (c["site_role"] in core.DESK_CONTRACTOR_ROLES or c["id"] in planners):
+            continue
+        sent.add(c["id"])
+        core.enqueue(e["site_id"], c, text, "יומי", "email")
+
+
+def tell_supervisor(site_id, text):
+    for c in _site_people(site_id):
+        if c["site_role"] in core.SITE_LEAD_ROLES:
+            core.enqueue(site_id, c, text, "יומי", "email")
+
+
+# ---------- what the screens show ----------
+
+def site_plans(site_id):
+    """Every plan of the site with its editions and marks. Read once per request."""
+    if has_request_context() and site_id in g.get("_site_plans", {}):
+        return g._site_plans[site_id]
+    d = db()
+    eds = {}
+    for e in d.execute("SELECT * FROM plan_editions WHERE site_id=? ORDER BY COALESCE(edition_date, uploaded_at), id", (site_id,)):
+        eds.setdefault(e["doc_id"], []).append(e)
+    issues = open_issue_rows(site_id)
+    week = (dt.datetime.now() - dt.timedelta(days=NEW_DAYS)).isoformat(timespec="minutes")
+    out = []
+    for r in d.execute("SELECT * FROM plan_docs WHERE site_id=? ORDER BY discipline, sheet_no, title", (site_id,)):
+        mine = eds.get(r["id"], [])
+        cur = [e for e in mine if e["state"] == "current"]
+        cur = next((e for e in reversed(cur) if e["stage"] == R.EXECUTION), cur[-1] if cur else None)
+        wait = [e for e in mine if e["state"] == "pending"]
+        review = [e for e in mine if e["state"] == "review"]
+        if not cur and not wait and not review:
+            if not any(e["state"] == "replaced" for e in mine):
+                continue  # only rejected editions
+        fresh = bool(cur and (cur["decided_at"] or "") >= week and any(e["replaced_by"] == cur["id"] for e in mine))
+        show = cur or (wait or review or mine)[-1]
+        out.append({"id": r["id"], "doc": r, "title": r["title"], "discipline": r["discipline"] or "ללא תחום", "sheet": r["sheet_no"] or "", "kind": r["kind"],
+                    "building_id": r["building_id"], "level": r["level"], "floors": json.loads(r["floors"] or "[]"), "current": cur, "wait": wait,
+                    "issues": issues.get(r["id"], []), "recheck": r["recheck"], "fresh": fresh, "cancelled": bool(r["cancelled_at"]), "show": show,
+                    "review": review, "sub": " · ".join(x for x in (r["discipline"], r["sheet_no"], f"מהדורה {show['edition']}" if show["edition"] else "",
+                                                                   R._heb(show["edition_date"] or "")) if x)})
+    if has_request_context():
+        g.setdefault("_site_plans", {})[site_id] = out
+    return out
+
+
+def _group_of(p):
+    if p["kind"] != "תוכנית":
+        return GROUPS[3]
+    if re.search(r"חזית|חזיתות|חתך|חתכים", p["title"]):
+        return GROUPS[0]
+    return GROUPS[1] if re.search(r"מדרג|פרט|מעלית|מעליות", p["title"]) else GROUPS[2]
+
+
+def building_view(site_id, b, plans, many):
+    """The building in section: its floors top down with the plans of each, then what belongs to no single floor."""
+    mine = [p for p in plans if not p["cancelled"] and (p["building_id"] == b["id"] or p["building_id"] is None)]
+    rows = building_floors(site_id, b)
+    for r in rows:
+        r["plans"] = []
+    by_key = {r["key"]: r for r in rows if r["key"]}
+    groups = {}
+    for p in mine:
+        row = None
+        if p["kind"] == "תוכנית" and _group_of(p) != GROUPS[0]:
+            row = _row_of(rows, p["level"])
+            if row is None and p["level"] is None and len(p["floors"]) == 1:
+                k = p["floors"][0]
+                if k not in by_key:
+                    by_key[k] = {"key": k, "name": floor_label(k), "rel": None, "level": "", "abs": None, "abs_from": "", "low": core._floor_zone(k) == "basement",
+                                 "by": "name", "plans": [], "all": []}
+                    rows.append(by_key[k])
+                row = by_key[k]
+        (row["plans"] if row else groups.setdefault(_group_of(p), [])).append(p)
+    rows.sort(key=lambda r: _sort_no(r["key"], r["rel"]), reverse=True)
+    lists = [p for p in mine if p["kind"] == "רשימה" and p["current"] and p["floors"]]
+    missing = []
+    for trade in sorted({p["discipline"] for p in lists}):
+        have = {k for p in lists if p["discipline"] == trade for k in p["floors"]}
+        gaps = [r["name"] for r in rows if r["key"] and r["key"] != "raft" and r["key"] not in have]
+        if gaps:
+            missing.append({"trade": trade, "floors": gaps})
+    return {"b": b, "up": [r for r in rows if not r["low"]], "low": [r for r in rows if r["low"]],
+            "groups": [(name, groups[name]) for name in GROUPS if name in groups], "missing": missing, "many": many, "n": len(mine),
+            "guess": any(r["by"] == "order" for r in rows)}
+
+
+def plan_links_for(site_id, building_key, floors):
+    """The valid plans of a floor, for a task card and for the home page: [{title, sub, url}]"""
+    if not floors:
+        return []
+    ids = [b["id"] for b in buildings(site_id) if not building_key or b["key"] == building_key or not b["key"]]
+    out = []
+    for b in buildings(site_id):
+        if b["id"] not in ids:
+            continue
+        rows = building_floors(site_id, b)
+        for p in site_plans(site_id):
+            if p["cancelled"] or not p["current"] or p["building_id"] not in (b["id"], None) or any(x["id"] == p["id"] for x in out):
+                continue
+            row = _row_of(rows, p["level"])
+            keys = {row["key"]} if row and row["key"] else set(p["floors"])
+            if keys & set(floors):
+                out.append({"id": p["id"], "title": p["title"], "sub": p["sub"], "url": url_for("plan_doc_view", doc_id=p["id"])})
+    return out
+
+
+def task_plan(task_id):
+    """The plan a task was opened on: {title, url} or None."""
+    r = db().execute("SELECT i.doc_id, i.edition_id, e.title FROM plan_issues i JOIN plan_editions e ON e.id=i.edition_id WHERE i.task_id=? LIMIT 1", (task_id,)).fetchone()
+    if r is None:
+        return None
+    return {"title": r["title"], "url": url_for("plan_doc_view", doc_id=r["doc_id"]) if r["doc_id"] else url_for("plan_edition_file", edition_id=r["edition_id"])}
+
+
+def today_group(site_id, me, row, by_id):
+    """The home page's box: what to clarify in plans, and the editions that wait for a decision."""
+    ids = list(dict.fromkeys(i["task_id"] for v in open_issue_rows(site_id).values() for i in v))
+    rows = [row(by_id[i], "לברר מול המתכנן") for i in ids if i in by_id]
+    counts = dict(db().execute("SELECT state, COUNT(*) FROM plan_editions WHERE site_id=? AND state IN ('pending','review') GROUP BY state", (site_id,)).fetchall())
+    links = [{"name": name, "n": counts[k], "url": url_for("plans_view", site_id=site_id, show=show)}
+             for k, name, show in (("pending", "תוכניות מחכות לאישור", "wait"), ("review", "קבצים לבדיקה", "check")) if counts.get(k)]
+    return {"key": "plans", "title": "תוכניות", "why": "דברים לברר בתוכניות, ומהדורות שמחכות להחלטה", "rows": rows, "links": links,
+            "n": len(rows) + sum(counts.values()), "more_url": url_for("plans_view", site_id=site_id), "more_label": "לכל התוכניות"}
+
+
+def recent_changes(site_ids, days=14):
+    """Editions that became valid lately, newest first, for the contractor's and the planners' desk."""
+    if not site_ids:
+        return []
+    since = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(timespec="minutes")
+    return [{"title": r["title"], "edition": r["edition"], "site_id": r["site_id"], "when": R._heb((r["decided_at"] or "")[:10]),
+             "url": url_for("switch_site", to=r["site_id"], next=url_for("plan_doc_view", doc_id=r["doc_id"]))}
+            for r in db().execute(f"""SELECT e.* FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.state='current' AND e.decided_at>=? AND p.cancelled_at IS NULL
+                                      AND e.site_id IN ({','.join('?' * len(site_ids))}) ORDER BY e.decided_at DESC, e.id DESC LIMIT 8""", (since, *site_ids))]
+
+
+# ---------- the site's Drive folder ----------
+
+def folder_id_of(text):
+    t = (text or "").strip()
+    m = re.search(r"/folders/([\w-]{10,})", t)
+    return m.group(1) if m else t if re.fullmatch(r"[\w-]{10,}", t) else ""
+
+
+def path_hints(site_id, folders):
+    """What the folders say about a file: discipline, track and building. Only fills what the file itself does not say."""
+    out = {}
+    for name in folders:
+        disc = R.discipline_of(name, core.PLAN_DISCIPLINES)
+        if disc:
+            out["folder_discipline"] = disc
+        if name.strip() in R.TRACKS:
+            out["folder_track"] = name.strip()
+        if any(R.norm_title(b["name"]) and R.norm_title(b["name"]) in R.norm_title(name) for b in buildings(site_id)):
+            out["folder_building"] = name
+    return out
+
+
+def scan_drive(site_id):
+    """Reads the site's folder tree and takes in every file, or new content of a file, not seen before. Nothing is changed in
+    Drive. Returns the counts."""
+    d = db()
+    row = d.execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
+    if row is None or not row["folder_id"]:
+        return None
+    n = {"new": 0, "old": 0, "skipped": 0, "failed": 0}
+    d.execute("UPDATE plan_drive SET last_scan=? WHERE site_id=?", (_now(), site_id))
+    d.commit()
+    try:
+        files = drive_storage.list_tree(row["folder_id"])
+        present = set()
+        for f in files:
+            if any(x.strip().lower() in OLD_FOLDERS for x in f["folders"]):
+                n["old"] += 1
+                continue
+            present.add(f["id"])
+            ext = os.path.splitext(f["name"])[1].lower()
+            if ext not in EXTS or int(f.get("size") or 0) > MAX_FILE:
+                n["skipped"] += 1
+                continue
+            md5 = f.get("md5Checksum") or f.get("modifiedTime") or ""
+            if d.execute("SELECT 1 FROM plan_drive_seen WHERE site_id=? AND file_id=? AND md5=?", (site_id, f["id"], md5)).fetchone():
+                continue
+            try:
+                what, eid = ingest(site_id, drive_storage.download(f["id"]), f["name"], by="דרייב", source="drive", hints=path_hints(site_id, f["folders"]),
+                                   drive_file_id=f["id"], drive_url=f.get("webViewLink"))
+            except Exception:
+                core.app.logger.exception("Drive file %s was not taken in", f["id"])
+                what, eid = "refused", None
+            if what == "refused":
+                n["failed"] += 1  # tried again on the next scan
+                continue
+            n["new"] += what == "new"
+            d.execute("INSERT OR REPLACE INTO plan_drive_seen(site_id, file_id, md5, path, edition_id, seen_at) VALUES (?,?,?,?,?,?)",
+                      (site_id, f["id"], md5, "/".join(f["folders"] + [f["name"]]), eid, _now()))
+            d.commit()
+        for r in d.execute("SELECT DISTINCT file_id FROM plan_drive_seen WHERE site_id=?", (site_id,)).fetchall():
+            d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
+        words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
+            + (f", {n['old']} בתיקיות ישנות" if n["old"] else "")
+    except Exception as exc:
+        core.app.logger.exception("Drive scan of site %s failed", site_id)
+        words = f"הסריקה נכשלה: {str(exc)[:200]}"
+    d.execute("UPDATE plan_drive SET last_result=? WHERE site_id=?", (words, site_id))
+    d.commit()
+    return n
+
+
+def _scan_job(ids):
+    for i in ids:
+        with core.app.app_context():
+            scan_drive(i)
+            kick_reader()
+
+
+def start_scan(ids):
+    if core.app.config.get("TESTING"):
+        for i in ids:
+            scan_drive(i)
+        kick_reader()
+    else:
+        threading.Thread(target=_scan_job, args=(list(ids),), name="plan-scan", daemon=True).start()
+
+
+def scan_due():
+    """Called by the scheduled mail check: scans the sites whose last scan is about an hour old, and goes on with files that
+    wait to be read (a restart may have cut the reading off)."""
+    kick_reader()
+    if not drive_storage.can_read():
+        return []
+    old = (dt.datetime.now() - dt.timedelta(minutes=SCAN_EVERY_MINUTES)).isoformat(timespec="minutes")
+    ids = [r[0] for r in db().execute("SELECT site_id FROM plan_drive WHERE COALESCE(folder_id,'')<>'' AND COALESCE(last_scan,'')<?", (old,))]
+    if ids:
+        start_scan(ids)
+    return ids
+
+
+# ---------- moving in what the previous screen kept ----------
+
+def migrate(c, upload_dir):
+    """Every row of the previous plans table becomes an edition, once, with its history: the last upload of each stage is the
+    current one, the earlier ones were replaced. c is a plain connection (init_db)."""
+    rows = c.execute("""SELECT p.id, p.site_id, p.title, p.version, p.file_path, p.original_name, p.uploaded_at, p.discipline, p.drive_file_id, p.drive_url,
+                               p.uploaded_by, p.stage FROM plans p WHERE NOT EXISTS (SELECT 1 FROM plan_editions e WHERE e.legacy_plan_id=p.id)
+                        ORDER BY p.uploaded_at, p.id""").fetchall()
+    groups = {}
+    for r in rows:
+        groups.setdefault((r[1], R.discipline_of(r[7], ()) or r[7] or "אחר", r[2]), []).append(r)
+    for (site_id, disc, title), items in groups.items():
+        f = R.normalize({})
+        f.update(kind="תוכנית", title=title, discipline=disc)
+        level = re.search(r"[+\-]\d+\.\d+", title or "")
+        if level:
+            f["levels"] = [{"name": "", "rel": R.number(level.group(0))}]
+        doc = c.execute("INSERT INTO plan_docs(site_id, kind, discipline, title, level, floors, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (site_id, "תוכנית", disc, title, _level_of(f), json.dumps(doc_floors(f)), items[0][6])).lastrowid
+        current = {}
+        for r in items:
+            f = {**f, "edition": r[3] or "", "stage": r[11] or "לא מוגדר", "edition_date": (r[6] or "")[:10]}
+            path = os.path.join(upload_dir, r[4]) if r[4] else ""
+            sha = None
+            if path and os.path.isfile(path):
+                with open(path, "rb") as fh:
+                    sha = hashlib.sha256(fh.read()).hexdigest()
+            eid = c.execute(
+                """INSERT INTO plan_editions(site_id, doc_id, state, edition, edition_date, stage, title, fields, file_path, ext, original_name, sha256, source,
+                       drive_file_id, drive_url, uploaded_at, uploaded_by, decided_at, decided_by, legacy_plan_id)
+                   VALUES (?,?,'current',?,?,?,?,?,?,?,?,?,'legacy',?,?,?,?,?,'הועבר מהמסך הקודם',?)""",
+                (site_id, doc, f["edition"], f["edition_date"], f["stage"], title, json.dumps(f, ensure_ascii=False), r[4],
+                 os.path.splitext(r[5] or "")[1].lower(), r[5], sha, r[8], r[9], r[6], r[10], r[6], r[0])).lastrowid
+            if f["stage"] in current:
+                c.execute("UPDATE plan_editions SET state='replaced', replaced_by=? WHERE id=?", (eid, current[f["stage"]]))
+            current[f["stage"]] = eid
+
+
+def register(app, module):
+    """Adds the plan screens to the application."""
+    global core
+    core = module
+    import plan_screens
+    plan_screens.add_routes(app)
+
+
+def _site(site_id):
+    return db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)

@@ -28,6 +28,51 @@ def is_configured():
     )
 
 
+def can_read():
+    """Reading needs only the account; the folder of each site is set in the site's plan settings."""
+    return bool(os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip())
+
+
+def account_email():
+    """The address a site's Drive folder has to be shared with (viewer), or ''."""
+    try:
+        return json.loads(os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "") or "{}").get("client_email", "")
+    except ValueError:
+        return ""
+
+
+def list_tree(folder_id):
+    """Every file under a folder, at any depth: [{id, name, size, md5Checksum, modifiedTime, webViewLink, folders}] where
+    folders is the path of folder names down to the file. Read only."""
+    svc = _service()
+    out, todo, seen = [], [(folder_id, [])], set()
+    while todo:
+        parent, path = todo.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        token = None
+        while True:
+            got = svc.files().list(
+                q=f"'{_escape_query(parent)}' in parents and trashed = false", spaces="drive", pageSize=1000, pageToken=token,
+                fields="nextPageToken, files(id, name, mimeType, size, md5Checksum, modifiedTime, webViewLink)",
+                supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
+            for f in got.get("files", []):
+                if f["mimeType"] == FOLDER_MIME:
+                    todo.append((f["id"], path + [f["name"]]))
+                else:
+                    out.append({**f, "folders": path})
+            token = got.get("nextPageToken")
+            if not token:
+                break
+    return out
+
+
+def download(file_id):
+    """A file's content."""
+    return _service().files().get_media(fileId=file_id, supportsAllDrives=True).execute()
+
+
 def _root_folder_id():
     rid = os.environ.get("DRIVE_ROOT_FOLDER_ID", "").strip()
     if not rid:
