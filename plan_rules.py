@@ -1,0 +1,317 @@
+"""Rules of the plan register, with no database and no web: reading a level or a date, which plan a file is an edition
+of, what does not agree inside one file, and what changed between two editions."""
+import datetime as dt
+import difflib
+import hashlib
+import re
+
+KINDS = ("תוכנית", "רשימה", "נספח", "מפרט מיוחד")
+TRACKS = ("ביצוע", "היתר")
+STAGES = ("לא מוגדר", "פנימי", "לעיון", "להתייחסות יועצים", "לאישור", "למכרז", "לביצוע")
+EXECUTION = "לביצוע"
+SAME_FLOOR = 0.35      # two levels closer than this (concrete and finish) are one floor
+FILE_DATE_GAP = 30     # days between the date in the file's name and every date inside it, before it is worth asking
+
+_MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+DISCIPLINE_WORDS = (
+    ("קונסטרוקטור", ("קונסטרוק", "הנדסת בנין", "הנדסת בניין", "structur", "שלד")), ("אדריכל", ("אדריכל", "architect")),
+    ("אלומיניום", ("אלומיניום", "אלומניום")), ("אקוסטיקה", ("אקוסט", "acoust")), ("ניהול בים", ("ניהול בים", "bim", "בים")),
+    ("תנועה", ("יועץ תנועה", "תנועה", "traffic")), ("אינסטלציה", ("אינסטלצ", "אנסטלצ", "תברואה", "plumb")),
+    ("חשמל", ("חשמל", "electr")), ("מיזוג", ("מיזוג", "hvac")), ("בניה ירוקה", ("בניה ירוקה", "בנייה ירוקה")),
+    ("תרמי", ("תרמי", "בידוד תרמי")), ("מעליות", ("מעלי",)), ("בטיחות", ("בטיחות",)), ("איטום", ("איטום",)),
+    ("נגישות", ("נגישות",)), ("קרקע", ("ביסוס וקרקע", "יועץ קרקע")), ("פיתוח", ("פיתוח",)), ("תאורה", ("תאורה",)))
+
+
+def clean(text):
+    return re.sub(r"\s+", " ", _MARKS.sub("", str(text or ""))).strip()
+
+
+def norm_title(text):
+    """A title for comparing: 'תכנית' and 'תוכנית' are one word, no marks and no levels."""
+    t = clean(text).lower().replace("תוכנית", "תכנית").replace("–", "-")
+    t = re.sub(r"[±+\-]?\s?\d+\.\d+|במפלס|מפלס", " ", t)
+    return re.sub(r"[^\w]+", " ", t).strip()
+
+
+def norm_sheet(text):
+    return re.sub(r"[\s.]", "", clean(text)).upper()
+
+
+def number(value):
+    """'+4.50', '-8.25', '4.50-' (a minus that right-to-left text moved), '±0.00' or a number, as a float; else None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return round(float(value), 3)
+    t = clean(value).replace("−", "-").replace("–", "-").replace(",", ".")
+    m = re.search(r"([+\-±]?)\s*(\d+(?:\.\d+)?)\s*([+\-]?)", t)
+    if not m:
+        return None
+    n = float(m.group(2))
+    return round(-n if "-" in (m.group(1), m.group(3)) else n, 3)
+
+
+def level_text(value):
+    """4.5 -> '+4.50', 0 -> '±0.00'."""
+    if value is None:
+        return ""
+    return "±0.00" if abs(value) < 0.005 else f"{value:+.2f}"
+
+
+def iso_date(text):
+    """dd.mm.yy, dd/mm/yyyy or yyyy-mm-dd as ISO; '' when it is no date."""
+    t = clean(text)
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", t)
+    parts = (m.group(1), m.group(2), m.group(3)) if m else None
+    if not parts:
+        m = re.search(r"(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)", t)
+        parts = (m.group(3), m.group(2), m.group(1)) if m else None
+    if not parts:
+        return ""
+    y = int(parts[0])
+    try:
+        return dt.date(y + 2000 if y < 100 else y, int(parts[1]), int(parts[2])).isoformat()
+    except ValueError:
+        return ""
+
+
+def file_date(name):
+    """The date a file's name carries. Only a hint: names are often not updated."""
+    m = re.search(r"(?<!\d)(\d{1,2})[._](\d{1,2})[._](\d{4}|\d{2})(?!\d)", clean(name))
+    return iso_date(".".join(m.groups())) if m else ""
+
+
+def discipline_of(text, known=()):
+    """The register's name of a trade for what a sheet says ('יועץ תנועה' -> 'תנועה'); '' when nothing fits."""
+    t = clean(text)
+    if not t:
+        return ""
+    if t in known and t not in ("בים", "יועץ תנועה"):
+        return t
+    low = t.lower()
+    for name, words in DISCIPLINE_WORDS:
+        if any(re.search(rf"(?<![א-תa-z]){re.escape(w)}", low) for w in words):
+            return name
+    return next((k for k in sorted(known, key=len, reverse=True) if len(k) > 2 and k in t), "")
+
+
+def stage_of(stages):
+    """One stage out of what is marked: 'for execution' decides when it is among them."""
+    known = [s for s in STAGES if s in [clean(x).replace("לאשור", "לאישור") for x in stages or []]]
+    return EXECUTION if EXECUTION in known else known[-1] if known else "לא מוגדר"
+
+
+def normalize(raw, known_disciplines=()):
+    """What a reader returned, in the register's own terms. Unknown stays empty; nothing is guessed here."""
+    raw = raw or {}
+    stages = [clean(s).replace("לאשור", "לאישור") for s in raw.get("stages") or [] if clean(s)]
+    levels = []
+    for x in raw.get("levels") or []:
+        rel = number(x.get("rel"))
+        if rel is not None:
+            levels.append({"name": clean(x.get("name")), "rel": rel, "abs": number(x.get("abs")) if clean(x.get("abs")) else None})
+    f = {"kind": clean(raw.get("kind")) if clean(raw.get("kind")) in KINDS else "", "title": clean(raw.get("title")),
+         "discipline": discipline_of(raw.get("discipline"), known_disciplines) or discipline_of(raw.get("office"), ()),
+         "office": clean(raw.get("office")), "project": clean(raw.get("project")), "building": clean(raw.get("building")),
+         "track": clean(raw.get("track")) if clean(raw.get("track")) in TRACKS else "",
+         "stages": stages, "stage": stage_of(stages), "sheet_no": clean(raw.get("sheet_no")),
+         "edition": clean(raw.get("edition")), "edition_date": iso_date(raw.get("edition_date")),
+         "doc_date": iso_date(raw.get("doc_date")), "levels": levels, "floors": [clean(x) for x in raw.get("floors") or [] if clean(x)],
+         "zero_abs": number(raw.get("zero_abs")) if clean(raw.get("zero_abs")) else None,
+         "report_nos": sorted({clean(x) for x in raw.get("report_nos") or [] if clean(x)}),
+         "changes": [{"no": clean(x.get("no")), "date": iso_date(x.get("date")), "text": clean(x.get("text"))} for x in raw.get("changes") or []],
+         "items": [{k: clean(x.get(k)) for k in ("code", "description", "qty", "size_table", "size_sheet", "location", "marks")}
+                   for x in raw.get("items") or [] if clean(x.get("code"))],
+         "clauses": [{k: clean(x.get(k)) for k in ("no", "title", "text")} for x in raw.get("clauses") or []],
+         "mismatches": [{"text": clean(x.get("text")), "order": bool(x.get("before_order"))} for x in raw.get("mismatches") or [] if clean(x.get("text"))],
+         "note": clean(raw.get("note"))}
+    if not f["edition_date"]:
+        dates = [c["date"] for c in f["changes"] if c["date"]]
+        f["edition_date"] = max(dates) if dates else f["doc_date"]
+    return f
+
+
+def height_of(f, level):
+    """The height above sea level a plan gives for its level: written beside it, or the plan's own ±0.00 plus the level.
+    None when the plan does not say."""
+    if level is None:
+        return None
+    written = next((x.get("abs") for x in f.get("levels") or [] if x.get("abs") is not None and abs(x["rel"] - level) < 0.005), None)
+    if written is not None:
+        return round(written, 2)
+    return None if f.get("zero_abs") is None else round(f["zero_abs"] + level, 2)
+
+
+# ---------- what does not agree inside one file ----------
+
+def _dims(text):
+    return [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text or "")]
+
+
+def _same_size(a, b):
+    """'190/190' and '190/190/110' agree: the shorter one leaves out the depth."""
+    a, b = _dims(a), _dims(b)
+    n = min(len(a), len(b))
+    return n == 0 or a[:n] == b[:n]
+
+
+def _key(kind, *parts):
+    return kind + ":" + hashlib.sha1("|".join(clean(p) for p in parts).encode()).hexdigest()[:12]
+
+
+def _heb(iso):
+    return ".".join((iso[8:10], iso[5:7], iso[2:4])) if iso else ""
+
+
+def find_issues(f, filename=""):
+    """[{key, text, order}] to clarify with whoever issued the file. The key stays the same from one reading, and one
+    edition, to the next, so a question is asked once. order = to be clarified before anything is ordered."""
+    out = []
+
+    def add(kind, text, *parts, order=False):
+        out.append({"key": _key(kind, *parts), "text": text, "order": order})
+
+    if f["kind"] == "תוכנית" and not f["sheet_no"]:
+        add("no_sheet", "חסר מספר גיליון בתוכנית")
+    marked = [s for s in f["stages"] if s in STAGES]
+    if len(set(marked)) > 1:
+        add("stages", "מסומנים כמה שלבים יחד: " + ", ".join(dict.fromkeys(marked)), *sorted(set(marked)))
+    nos = [int(c["no"]) for c in f["changes"] if c["no"].isdigit()]
+    if f["edition"].isdigit() and nos and int(f["edition"]) > max(nos):
+        add("edition_row", f"מהדורה {f['edition']} לא רשומה בטבלת השינויים", f["edition"])
+    named = file_date(filename)
+    inside = [d for d in [f["edition_date"], f["doc_date"]] + [c["date"] for c in f["changes"]] if d]
+    if named and inside and min(abs((dt.date.fromisoformat(named) - dt.date.fromisoformat(d)).days) for d in inside) > FILE_DATE_GAP:
+        add("file_date", f"התאריך בשם הקובץ ({_heb(named)}) שונה מהתאריך שבתוך הקובץ ({_heb(max(inside))})", named, max(inside))
+    if len(f["report_nos"]) > 1:
+        add("reports", "כמה מספרי דוח באותו קובץ: " + ", ".join(f["report_nos"]), *f["report_nos"])
+    for i in f["items"]:
+        if i["size_table"] and i["size_sheet"] and not _same_size(i["size_table"], i["size_sheet"]):
+            add("size", f"פריט {i['code']}: בטבלה {i['size_table']}, בגיליון הפריט {i['size_sheet']}", i["code"], i["size_table"], i["size_sheet"], order=True)
+        if i["qty"].isdigit() and i["marks"].isdigit() and int(i["qty"]) != int(i["marks"]):
+            add("qty", f"פריט {i['code']}: כמות {i['qty']} בטבלה, " + {"0": "אין סימון", "1": "סימון אחד"}.get(i["marks"], f"{i['marks']} סימונים") + " בתוכנית", i["code"], i["qty"], i["marks"], order=True)
+    seen_codes = {i["code"] for i in f["items"] if any(x["text"].startswith(f"פריט {i['code']}:") for x in out)}
+    for m in f["mismatches"]:
+        if not any(c in m["text"] for c in seen_codes):  # the reader's own words for something the tables already gave
+            add("read", m["text"], norm_title(m["text"]), order=m["order"])
+    return out
+
+
+# ---------- which plan the file is an edition of ----------
+
+def match_doc(f, docs):
+    """(verdict, ids, why): 'same' = an edition of that plan, 'new' = a plan not seen yet, 'doubt' = a person decides.
+    f and docs carry kind, discipline, building_id, track, title, sheet_no, level, floors (a set of floor keys)."""
+    def side(a, b, k):
+        return not a.get(k) or not b.get(k) or a[k] == b[k]
+
+    near = [d for d in docs if d["kind"] == f["kind"] and d["discipline"] == f["discipline"]
+            and side(d, f, "building_id") and side(d, f, "track")]
+    title = norm_title(f["title"])
+    same, doubt, why = [], [], ""
+    for d in near:
+        dt_, ratio = norm_title(d["title"]), 0
+        ratio = difflib.SequenceMatcher(None, title, dt_).ratio()
+        if f["kind"] == "תוכנית":
+            sheet = norm_sheet(f["sheet_no"]) and norm_sheet(f["sheet_no"]) == norm_sheet(d["sheet_no"])
+            a, b = f.get("level"), d.get("level")
+            level = (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.02)
+            if sheet and level and ratio >= 0.6:
+                same.append(d["id"])
+            elif sheet:
+                doubt.append(d["id"])
+                why = f"מספר הגיליון {f['sheet_no']} כבר שייך לתוכנית \"{d['title']}\""
+            elif title and title == dt_ and level:
+                if f["sheet_no"] and d["sheet_no"]:
+                    doubt.append(d["id"])
+                    why = f"יש תוכנית באותו שם ומפלס עם מספר גיליון אחר ({d['sheet_no']})"
+                else:
+                    same.append(d["id"])
+        elif f["kind"] == "רשימה":
+            a, b = set(f.get("floors") or ()), set(d.get("floors") or ())
+            if a and a == b or (not a and not b and title == dt_):
+                same.append(d["id"])
+            elif a & b or not a or not b:
+                doubt.append(d["id"])
+                why = f"הקומות שונות מאלה של \"{d['title']}\""
+        elif title and ratio >= 0.8:
+            same.append(d["id"])
+    if len(same) == 1:
+        return "same", same, ""
+    if same or doubt:
+        return "doubt", same + doubt, why or "מתאימה ליותר מתוכנית אחת"
+    return "new", [], ""
+
+
+def edition_order(new, old):
+    """1 = new is later than old, -1 = earlier, 0 = the same edition, None = cannot tell. The edition number decides;
+    without it on both, the date."""
+    a, b = new.get("edition") or "", old.get("edition") or ""
+    if a.isdigit() and b.isdigit():
+        return (int(a) > int(b)) - (int(a) < int(b))
+    if len(a) == 1 and len(b) == 1 and a.isalpha() and b.isalpha():
+        return (a.upper() > b.upper()) - (a.upper() < b.upper())
+    a, b = new.get("edition_date") or "", old.get("edition_date") or ""
+    if a and b:
+        return (a > b) - (a < b)
+    return None
+
+
+# ---------- what changed between two editions ----------
+
+ITEM_FIELDS = (("qty", "כמות"), ("size_table", "מידה בטבלה"), ("size_sheet", "מידה בגיליון"), ("description", "תיאור"), ("location", "מיקום"))
+
+
+def compare(new, old):
+    """{'changes': rows of the changes table that are new, 'fields', 'added', 'removed', 'changed', 'clauses'}"""
+    known = {(c["no"], c["date"], c["text"]) for c in old.get("changes") or []}
+    out = {"changes": [c for c in new.get("changes") or [] if (c["no"], c["date"], c["text"]) not in known],
+           "fields": [], "added": [], "removed": [], "changed": [], "clauses": []}
+    for k, name in (("title", "שם"), ("sheet_no", "מספר גיליון"), ("stage", "שלב"), ("zero_abs", "גובה ±0.00")):
+        if (new.get(k) or "") != (old.get(k) or ""):
+            out["fields"].append({"name": name, "old": old.get(k) or "", "new": new.get(k) or ""})
+    a = {i["code"]: i for i in old.get("items") or []}
+    b = {i["code"]: i for i in new.get("items") or []}
+    if a and b:
+        out["added"] = [b[c] for c in b if c not in a]
+        out["removed"] = [a[c] for c in a if c not in b]
+        for c in b:
+            if c in a:
+                diff = [{"name": n, "old": a[c].get(k) or "", "new": b[c].get(k) or ""} for k, n in ITEM_FIELDS
+                        if (a[c].get(k) or "") != (b[c].get(k) or "")]
+                if diff:
+                    out["changed"].append({"code": c, "diff": diff})
+
+    def by_clause(x):
+        return {(c["no"] or norm_title(c["title"])): c for c in x.get("clauses") or [] if c["no"] or c["title"]}
+    a, b = by_clause(old), by_clause(new)
+    if a and b:
+        for k, c in b.items():
+            if k not in a:
+                out["clauses"].append({"what": "נוסף", "no": c["no"], "title": c["title"], "old": "", "new": c["text"]})
+            elif c["text"] != a[k]["text"]:
+                out["clauses"].append({"what": "השתנה", "no": c["no"], "title": c["title"], "old": a[k]["text"], "new": c["text"]})
+        out["clauses"] += [{"what": "ירד", "no": c["no"], "title": c["title"], "old": c["text"], "new": ""} for k, c in a.items() if k not in b]
+    out["any"] = any(out.values())
+    return out
+
+
+# ---------- floors of a building from its levels ----------
+
+def floor_rows(levels, named):
+    """The floors of one building, top down, from the levels its plans write.
+    levels: [float]; named: [{'rel', 'key', 'label'}] (named on a plan of that level, or corrected by the supervisor).
+    Each row: {'rel', 'key', 'label', 'all'}. A floor no plan names keeps an empty key: it is never counted by order."""
+    rows = []
+    for rel in sorted(list(levels) + [n["rel"] for n in named if n.get("rel") is not None]):
+        if rows and rel - rows[-1]["all"][0] <= SAME_FLOOR:
+            rows[-1]["all"].append(rel)
+        else:
+            rows.append({"all": [rel], "key": "", "label": ""})
+    for r in rows:
+        r["rel"] = max(set(r["all"]), key=r["all"].count)
+        n = next((n for n in reversed(named)  # the last one wins: set by the supervisor over written on a plan
+                  if n.get("rel") is not None and any(abs(n["rel"] - x) < 0.02 for x in r["all"])), None)
+        if n:
+            r.update(key=n.get("key") or "", label=n.get("label") or "", rel=n["rel"])
+    return rows[::-1]

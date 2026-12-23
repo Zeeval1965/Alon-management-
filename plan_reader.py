@@ -1,0 +1,272 @@
+"""Reading a plan, a trade list, an annex or a special specification: every office draws its sheet differently, so the
+fields are searched for by meaning anywhere in the document, never at a fixed place.
+
+A big sheet (A2 and up) is mostly drawing, and its title block is often drawn lines with no text at all: it is sent to
+Claude as one small picture of the whole sheet and sharp pictures of its edges, where title blocks are. Smaller pages
+go as they are. Without an API key, only what the file's own text says plainly is taken, and a person completes it.
+Each file is read once: the result is kept by the file's content."""
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import threading
+import zipfile
+from xml.etree import ElementTree
+
+import plan_rules as R
+
+MODEL = os.environ.get("PLAN_READER_MODEL", "claude-opus-5-6")
+CACHE_DIR = None  # set by the app (a folder on the persistent disk)
+VERSION = "1"     # goes up when the prompt or the fields change, so files are read again when asked
+BIG_SHEET = 1300  # points on the long side: A2 and up
+MAX_PAGES = 60    # of ordinary pages; beyond it the reading says so
+MAX_PDF = 20 * 1024 * 1024  # a request is limited to 32MB, and base64 adds a third
+READABLE = (".pdf", ".dxf", ".xlsx", ".docx")
+_pdf_lock = threading.Lock()  # the PDF library is not safe for two threads at once
+
+_TEXT = {"type": "string"}
+
+
+def _obj(**props):
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def _list(item):
+    return {"type": "array", "items": item}
+
+
+SCHEMA = _obj(
+    kind={"type": "string", "enum": ["", *R.KINDS]}, title=_TEXT, discipline=_TEXT, office=_TEXT, project=_TEXT, building=_TEXT,
+    track={"type": "string", "enum": ["", *R.TRACKS]}, stages=_list(_TEXT), sheet_no=_TEXT, edition=_TEXT, edition_date=_TEXT,
+    doc_date=_TEXT, levels=_list(_obj(name=_TEXT, rel=_TEXT, abs=_TEXT)), floors=_list(_TEXT), zero_abs=_TEXT, report_nos=_list(_TEXT),
+    changes=_list(_obj(no=_TEXT, date=_TEXT, text=_TEXT)),
+    items=_list(_obj(code=_TEXT, description=_TEXT, qty=_TEXT, size_table=_TEXT, size_sheet=_TEXT, location=_TEXT, marks=_TEXT)),
+    clauses=_list(_obj(no=_TEXT, title=_TEXT, text=_TEXT)),
+    mismatches=_list(_obj(text=_TEXT, before_order={"type": "boolean"})), note=_TEXT)
+
+PROMPT = """This file is one document of a construction project in Israel (Hebrew, right to left): a drawing, a trade list
+(doors, aluminium, metalwork), an annex (green building, thermal) or a special specification. Offices lay out their
+sheets differently, so look for each field by its meaning anywhere in the document. Copy what is written. A field you
+do not find, or cannot read with confidence, stays "" (or an empty list): a person completes it. Never infer a value.
+
+- kind: תוכנית for a drawing, רשימה for a list of items with sizes and quantities, נספח for an annex, מפרט מיוחד for a
+  specification, a consultant's report or a details booklet.
+- title: the drawing's or document's own name. office: who issued it. discipline: the trade of the issuer, in Hebrew.
+- project: the project's name. building: the building's name or address, only when the document names one.
+- track: היתר when it is a permit drawing, ביצוע when it is a construction drawing, else "".
+- stages: every stage actually marked (filled circle, X, stamp), out of: לעיון, להתייחסות יועצים, לאישור, למכרז, לביצוע.
+  In a distribution table take only the marks of the last row; the marked stage beside the title decides first.
+- sheet_no: the sheet number exactly as written. edition: the current edition or revision (number or letter).
+- edition_date: the date of the current edition. doc_date: the date the file was issued or plotted, else the sheet's date.
+- levels: the level or levels the drawing is OF (from its title), with the floor's name when written, e.g. rel "+4.50".
+  abs is that level's height above sea level, only when it is written as such. Not every level mark inside the drawing. For a section or an elevation: the floor levels marked on its level scale.
+- floors: names of the floors the document covers (מרתף -1, קומת קרקע, קומה 3, גג), as written.
+- zero_abs: the height above sea level of ±0.00 (it differs from building to building), only when this document writes it,
+  often as one of the notes, e.g. for "±0.00=+52.35" return "52.35". When it writes different values, return "" and
+  say so in mismatches.
+- report_nos: every report or job number that identifies the document itself, if there are several.
+- changes: every row of the changes (revisions) table.
+- items: for a list only. One entry per item: size_table is the size in the summary table, size_sheet the size on the
+  item's own sheet, marks how many times the item is marked on the key plan (a number, "" when there is no key plan).
+- clauses: for a specification or annex only. One entry per numbered clause, with its requirement in short.
+- mismatches: places where the document contradicts itself, one short Hebrew sentence each with both values.
+  before_order is true when it would change what is ordered or built (a size, a quantity, a material). Do not list
+  something that is only missing, and do not list what the fields above already show.
+- note: one short Hebrew sentence when part of the document could not be read, else ""."""
+
+
+class ReaderUnavailable(Exception):
+    """The file could not be read now (no key, no connection, or the answer was unusable)."""
+
+
+def available():
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
+# ---------- the document as Claude gets it ----------
+
+def _picture(image):
+    buf = io.BytesIO()
+    image.convert("L").save(buf, "PNG")
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                        "data": base64.standard_b64encode(buf.getvalue()).decode("ascii")}}
+
+
+def sheet_pictures(page):
+    """A big sheet as pictures: the whole of it, then its right edge in three parts, its left edge in two and the middle
+    of its bottom edge. [(what it shows, picture)]"""
+    w, h = page.get_size()
+    side = min(w * 0.3, 800)
+    third, half = h / 3, h / 2
+    over = 40  # parts overlap a little, so a line of text is never cut in two
+    boxes = [("right edge, top", w - side, 0, side, third + over), ("right edge, middle", w - side, third - over, side, third + 2 * over),
+             ("right edge, bottom", w - side, 2 * third - over, side, third + over),
+             ("left edge, top", 0, 0, side, half), ("left edge, bottom", 0, half, side, half),
+             ("bottom edge, middle", side, h - 500, w - 2 * side, 500)]
+    out = [("the whole sheet", page.render(scale=1800 / max(w, h)).to_pil())]
+    for name, x, y, bw, bh in boxes:
+        scale = min(2.4, 1900 / max(bw, bh))
+        crop = (max(x, 0), max(h - y - bh, 0), max(w - x - bw, 0), max(y, 0))  # what to cut: left, bottom, right, top
+        out.append((name, page.render(scale=scale, crop=crop).to_pil()))
+    return out
+
+
+def _pdf_content(data):
+    """(content blocks, a note when not everything was sent)"""
+    import pypdfium2 as pdfium
+    with _pdf_lock:
+        doc = pdfium.PdfDocument(data)
+        try:
+            n = len(doc)
+            big = [i for i in range(n) if max(doc[i].get_size()) > BIG_SHEET]
+            if not big and n <= MAX_PAGES and len(data) <= MAX_PDF:
+                return [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                        "data": base64.standard_b64encode(data).decode("ascii")}}], ""
+            blocks, sent = [], 0
+            for i in range(n):
+                pics = sheet_pictures(doc[i]) if i in big else [("page", doc[i].render(scale=1.6).to_pil())]
+                if sent + len(pics) > MAX_PAGES:
+                    return blocks, f"נקראו רק {i} מתוך {n} העמודים"
+                for name, im in pics:
+                    blocks += [{"type": "text", "text": f"Page {i + 1}, {name}:"}, _picture(im)]
+                    sent += 1
+            return blocks, ""
+        finally:
+            doc.close()
+
+
+def pdf_text(data):
+    import pypdfium2 as pdfium
+    with _pdf_lock:
+        doc = pdfium.PdfDocument(data)
+        try:
+            return "\n".join(doc[i].get_textpage().get_text_range() for i in range(min(len(doc), MAX_PAGES)))
+        finally:
+            doc.close()
+
+
+def _dxf_text(data):
+    """The texts of a DXF drawing (TEXT, MTEXT and block attributes), in file order. Binary DXF gives ''."""
+    raw = data.decode("utf-8", "replace") if b"\0" not in data[:4000] else ""
+    if raw.count("\ufffd") > 20:
+        raw = data.decode("cp1255", "replace")
+    lines, out, entity = raw.splitlines(), [], ""
+    for i in range(0, len(lines) - 1, 2):
+        code, value = lines[i].strip(), lines[i + 1].strip()
+        if code == "0":
+            entity = value
+        elif code in ("1", "3") and entity in ("TEXT", "MTEXT", "ATTRIB") and value:
+            value = re.sub(r"\\U\+([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), value)
+            out.append(re.sub(r"\\[A-Za-z][^;\\]*;|[{}]", "", value).replace("\\P", " ").replace("%%p", "±").replace("%%P", "±"))
+    return "\n".join(out)
+
+
+def _xlsx_text(data):
+    import openpyxl
+    book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        out = []
+        for ws in book:
+            out.append(f"# {ws.title}")
+            for row in ws.iter_rows(values_only=True):
+                cells = ["" if v is None else str(v) for v in row]
+                if any(cells):
+                    out.append(" | ".join(cells))
+        return "\n".join(out)
+    finally:
+        book.close()
+
+
+def _docx_text(data):
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if z.getinfo("word/document.xml").file_size > 60 * 1024 * 1024:
+            raise ValueError("document too large")
+        xml = z.read("word/document.xml")
+    if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
+        raise ValueError("unexpected document")
+    return "\n".join("".join(t.text or "" for t in p.iter(w + "t")) for p in ElementTree.fromstring(xml).iter(w + "p"))
+
+
+def file_text(data, ext):
+    """The file's own text, '' when it has none that can be used."""
+    if ext == ".pdf":
+        return pdf_text(data)
+    return {".dxf": _dxf_text, ".xlsx": _xlsx_text, ".docx": _docx_text}[ext](data)
+
+
+# ---------- reading ----------
+
+def _cache_path(data):
+    return os.path.join(CACHE_DIR, f"{hashlib.sha256(data).hexdigest()}-{VERSION}.json") if CACHE_DIR else None
+
+
+def ask_claude(content):
+    """The fields Claude finds in the document (content blocks). Raises ReaderUnavailable when there is no answer to use."""
+    import anthropic  # only needed when a file is read
+    try:
+        with anthropic.Anthropic().beta.messages.stream(
+            model=MODEL,
+            max_tokens=64000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
+            messages=[{"role": "user", "content": content}],
+        ) as stream:
+            message = stream.get_final_message()
+    except anthropic.APIConnectionError as exc:
+        raise ReaderUnavailable(f"no connection: {exc}") from exc
+    except anthropic.APIStatusError as exc:
+        raise ReaderUnavailable(f"error {exc.status_code}: {exc.message}") from exc
+    if message.stop_reason != "end_turn":
+        raise ReaderUnavailable(f"the reading stopped ({message.stop_reason})")
+    try:
+        return json.loads(next((b.text for b in message.content if b.type == "text"), ""))
+    except ValueError as exc:
+        raise ReaderUnavailable("the reading returned no fields") from exc
+
+
+def plain_fields(text):
+    """Without Claude: only what the text says next to its own label. Everything else stays empty."""
+    t = R.clean(text)
+
+    def after(label, value):
+        m = re.search(rf"(?:{label})\s*[:.\-]?\s*({value})", t)
+        return m.group(1) if m else ""
+    zero = re.search(r"±\s*0[.,]00\s*=\s*\+?\s*(\d+[.,]\d+)", t)
+    return {"sheet_no": after(r"מס['׳]?\s*גיליון|מספר גיליון|sheet no", r"[A-Za-z0-9][\w()\-./]{1,20}"),
+            "edition": after(r"מהדורה|רוויזיה|revision", r"\d{1,3}|[A-Z]\b"), "zero_abs": zero.group(1) if zero else ""}
+
+
+def read(data, ext, hint=""):
+    """(fields as read, how): how = 'claude', 'text' (no key: only labelled text) or '' (this kind of file is not read).
+    hint = what a supervisor confirmed for this office's sheets."""
+    if ext not in READABLE:
+        return {}, ""
+    path = _cache_path(data)
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh), "claude"
+    if not available():
+        try:
+            return plain_fields(file_text(data, ext)), "text"
+        except Exception as exc:  # a damaged file: a person completes the fields
+            raise ReaderUnavailable(f"unreadable file: {exc}") from exc
+    note = ""
+    try:
+        if ext == ".pdf":
+            content, note = _pdf_content(data)
+        else:
+            content = [{"type": "text", "text": "<document>\n" + file_text(data, ext) + "\n</document>"}]
+    except Exception as exc:
+        raise ReaderUnavailable(f"unreadable file: {exc}") from exc
+    out = ask_claude(content + [{"type": "text", "text": PROMPT + (f"\n\nSheets of this office were read before. {hint}" if hint else "")}])
+    if note:
+        out["note"] = " ".join(x for x in (note, out.get("note")) if x)
+    if path:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(out, fh, ensure_ascii=False)
+    return out, "claude"

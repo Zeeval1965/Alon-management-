@@ -202,7 +202,10 @@ class ModuleTests(AppTestCase):
         self.assertEqual(c.post("/sites/1/plans", data={"title": "x", "version": "B",
                                                          "file": (io.BytesIO(b"%PDF-1.4 x"), "x.pdf")},
                                 content_type="multipart/form-data").status_code, 403)
-        r = c.get("/plans/1/file")
+        self.login("sup@test").post("/plan-editions/1/review", data={"kind": "תוכנית", "title": "חתך א-א", "discipline": "אדריכל",
+                                                                     "stage": "לביצוע", "edition": "A", "doc": "new", "then": "approve"})
+        c = self.login("cons@test")
+        r = c.get("/plan-editions/1/file")
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.data.startswith(b"%PDF"))
 
