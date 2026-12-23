@@ -11,6 +11,9 @@ import io
 import json
 import os
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 import zipfile
 from xml.etree import ElementTree
@@ -22,7 +25,13 @@ CACHE_DIR = None  # set by the app (a folder on the persistent disk)
 VERSION = "1"     # goes up when the prompt or the fields change, so files are read again when asked
 BIG_SHEET = 1300  # points on the long side: A2 and up
 MAX_PAGES = 60    # of ordinary pages; beyond it the reading says so
-MAX_PDF = 20 * 1024 * 1024  # a request is limited to 32MB, and base64 adds a third
+MAX_PDF = 8 * 1024 * 1024  # sent as it is up to here: the request holds it several times over in memory
+BIG_PICTURE = 1024 * 1024  # a drawing is a small PNG; what comes out bigger is a scan, and goes as JPEG
+CHILD_MB = 450    # memory a reading process may take, less when the server has less to give
+SPARE_MB = 60     # always left for the site itself
+LEAST_MB = 170    # with less than this no reading starts
+CHILD_CPU = 180   # seconds of work, waiting for the answer not counted
+CHILD_SECONDS = 900
 READABLE = (".pdf", ".dxf", ".xlsx", ".docx")
 _pdf_lock = threading.Lock()  # the PDF library is not safe for two threads at once
 
@@ -81,6 +90,14 @@ class ReaderUnavailable(Exception):
     """The file could not be read now (no key, no connection, or the answer was unusable)."""
 
 
+class ServerBusy(ReaderUnavailable):
+    """The server has no memory to spare now."""
+
+
+class TooHeavy(Exception):
+    """Reading the file takes more memory or work than the server can give. Trying again would end the same."""
+
+
 def available():
     return bool(os.environ.get("ANTHROPIC_API_KEY"))
 
@@ -89,14 +106,21 @@ def available():
 
 def _picture(image):
     buf = io.BytesIO()
-    image.convert("L").save(buf, "PNG")
-    return {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+    gray, kind = image.convert("L"), "image/png"
+    gray.save(buf, "PNG")
+    if buf.tell() > BIG_PICTURE:
+        buf, kind = io.BytesIO(), "image/jpeg"
+        gray.save(buf, "JPEG", quality=80)
+    return {"type": "image", "source": {"type": "base64", "media_type": kind,
                                         "data": base64.standard_b64encode(buf.getvalue()).decode("ascii")}}
+
+
+SHEET_PICTURES = 7
 
 
 def sheet_pictures(page):
     """A big sheet as pictures: the whole of it, then its right edge in three parts, its left edge in two and the middle
-    of its bottom edge. [(what it shows, picture)]"""
+    of its bottom edge. Gives (what it shows, picture), drawn one at a time."""
     w, h = page.get_size()
     side = min(w * 0.3, 800)
     third, half = h / 3, h / 2
@@ -105,12 +129,11 @@ def sheet_pictures(page):
              ("right edge, bottom", w - side, 2 * third - over, side, third + over),
              ("left edge, top", 0, 0, side, half), ("left edge, bottom", 0, half, side, half),
              ("bottom edge, middle", side, h - 500, w - 2 * side, 500)]
-    out = [("the whole sheet", page.render(scale=1800 / max(w, h)).to_pil())]
+    yield "the whole sheet", page.render(scale=1800 / max(w, h)).to_pil()
     for name, x, y, bw, bh in boxes:
         scale = min(2.4, 1900 / max(bw, bh))
         crop = (max(x, 0), max(h - y - bh, 0), max(w - x - bw, 0), max(y, 0))  # what to cut: left, bottom, right, top
-        out.append((name, page.render(scale=scale, crop=crop).to_pil()))
-    return out
+        yield name, page.render(scale=scale, crop=crop).to_pil()
 
 
 def _pdf_content(data):
@@ -126,10 +149,9 @@ def _pdf_content(data):
                                                         "data": base64.standard_b64encode(data).decode("ascii")}}], ""
             blocks, sent = [], 0
             for i in range(n):
-                pics = sheet_pictures(doc[i]) if i in big else [("page", doc[i].render(scale=1.6).to_pil())]
-                if sent + len(pics) > MAX_PAGES:
+                if sent + (SHEET_PICTURES if i in big else 1) > MAX_PAGES:
                     return blocks, f"נקראו רק {i} מתוך {n} העמודים"
-                for name, im in pics:
+                for name, im in sheet_pictures(doc[i]) if i in big else [("page", doc[i].render(scale=1.6).to_pil())]:
                     blocks += [{"type": "text", "text": f"Page {i + 1}, {name}:"}, _picture(im)]
                     sent += 1
             return blocks, ""
@@ -270,3 +292,80 @@ def read(data, ext, hint=""):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(out, fh, ensure_ascii=False)
     return out, "claude"
+
+
+# ---------- reading in a process of its own ----------
+
+def memory_left():
+    """MB the server can still give, or None when it does not say. Files kept in memory only for speed count as free."""
+    try:
+        with open("/sys/fs/cgroup/memory.max") as fh:
+            most = fh.read().strip()
+        if most == "max":
+            return None
+        with open("/sys/fs/cgroup/memory.current") as fh:
+            used = int(fh.read())
+        with open("/sys/fs/cgroup/memory.stat") as fh:
+            used -= sum(int(x.split()[1]) for x in fh if x.startswith("inactive_file "))
+        return (int(most) - used) // 2 ** 20
+    except (OSError, ValueError):
+        return None
+
+
+def read_apart(data, ext, hint=""):
+    """The same as read(), in a separate process with a ceiling on its memory and work, and behind the site in line for
+    the processor: a heavy file ends its own reading and never the site."""
+    if ext not in READABLE:
+        return {}, ""
+    left = memory_left()
+    if left is not None and left < LEAST_MB + SPARE_MB:
+        raise ServerBusy(f"only {left}MB free")
+    most = CHILD_MB if left is None else min(CHILD_MB, left - SPARE_MB)
+    with tempfile.TemporaryDirectory() as folder:
+        source, answer = os.path.join(folder, "file"), os.path.join(folder, "answer")
+        with open(source, "wb") as fh:
+            fh.write(data)
+        try:
+            done = subprocess.run([sys.executable, os.path.abspath(__file__), source, ext, answer, CACHE_DIR or "", str(most)],
+                                  input=hint.encode("utf-8"), timeout=CHILD_SECONDS, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        except subprocess.TimeoutExpired as exc:
+            raise ReaderUnavailable("the reading took too long") from exc
+        if done.returncode or not os.path.exists(answer):
+            raise TooHeavy(f"the reading process ended ({done.returncode}): {done.stderr[-300:].decode('utf-8', 'replace')}")
+        with open(answer, encoding="utf-8") as fh:
+            got = json.load(fh)
+    if got.get("heavy"):
+        raise TooHeavy("out of memory")
+    if "trouble" in got:
+        raise ReaderUnavailable(got["trouble"])
+    return got["fields"], got["how"]
+
+
+def _child(source, ext, answer, cache, most):
+    global CACHE_DIR
+    import resource
+    os.nice(15)
+    try:
+        with open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")  # if the server runs out of memory after all, this process goes and not the site
+    except OSError:
+        pass
+    resource.setrlimit(resource.RLIMIT_DATA, (int(most) * 2 ** 20,) * 2)
+    resource.setrlimit(resource.RLIMIT_CPU, (CHILD_CPU,) * 2)
+    CACHE_DIR = cache or None
+    hint = sys.stdin.buffer.read().decode("utf-8")
+    with open(source, "rb") as fh:
+        data = fh.read()
+    try:
+        fields, how = read(data, ext, hint)
+        out = {"fields": fields, "how": how}
+    except MemoryError:
+        out = {"heavy": True}
+    except ReaderUnavailable as exc:
+        out = {"heavy": True} if isinstance(exc.__cause__, MemoryError) else {"trouble": str(exc)}
+    with open(answer, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    _child(*sys.argv[1:])

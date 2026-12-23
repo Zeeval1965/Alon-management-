@@ -84,9 +84,12 @@ STALE_READ_MINUTES = 20
 SCAN_EVERY_MINUTES = 55
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
-             "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry")
+             "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop")
 MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view")
-READERS = 2            # files read at the same time; more would need more memory than the server has
+READERS = 1            # files read at the same time; the site runs on the same small server
+MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
+STOP_KEY = "plan_intake_stopped"
+TOO_HEAVY = "הקובץ כבד מדי לקריאה אוטומטית. יש למלא את הפרטים ידנית"
 PAUSE_AFTER = 3        # the reading service did not answer this many times in a row: wait
 PAUSE_MINUTES = 10
 PAUSE_KEY = "plan_reader_paused_until"
@@ -358,13 +361,23 @@ def edition_bytes(e):
 
 # ---------- reading in the background ----------
 
+def stopped():
+    """The intake was stopped by a person, or in the server's settings (PLAN_INTAKE_OFF=1), for all the sites."""
+    return os.environ.get("PLAN_INTAKE_OFF", "").strip() not in ("", "0") or bool(db().execute("SELECT 1 FROM app_settings WHERE key=? AND value='1'", (STOP_KEY,)).fetchone())
+
+
+def set_stopped(on):
+    db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)", (STOP_KEY, "1" if on else "0"))
+    db().commit()
+
+
 def _claim():
     d = db()
     stale = (dt.datetime.now() - dt.timedelta(minutes=STALE_READ_MINUTES)).isoformat(timespec="minutes")
     r = d.execute("SELECT id FROM plan_editions WHERE state='reading' AND (read_started IS NULL OR read_started<?) ORDER BY id LIMIT 1", (stale,)).fetchone()
     if r is None:
         return None
-    got = d.execute("UPDATE plan_editions SET read_started=? WHERE id=? AND state='reading' AND (read_started IS NULL OR read_started<?)",
+    got = d.execute("UPDATE plan_editions SET read_started=?, read_starts=COALESCE(read_starts,0)+1 WHERE id=? AND state='reading' AND (read_started IS NULL OR read_started<?)",
                     (_now(), r["id"], stale)).rowcount
     d.commit()
     return d.execute("SELECT * FROM plan_editions WHERE id=?", (r["id"],)).fetchone() if got else 0
@@ -381,7 +394,7 @@ def read_waiting():
     down = 0
     while True:
         with core.app.app_context():
-            if reader_paused_until():
+            if reader_paused_until() or stopped():
                 return
             e = _claim()
             if e is None:
@@ -401,7 +414,7 @@ def kick_reader():
             read_edition(e)
         return
     n = db().execute("SELECT COUNT(*) FROM (SELECT 1 FROM plan_editions WHERE state='reading' LIMIT ?)", (READERS,)).fetchone()[0]
-    if not n or reader_paused_until():
+    if not n or reader_paused_until() or stopped():
         return
     with _reader_lock:
         _readers[:] = [t for t in _readers if t.is_alive()]
@@ -415,23 +428,37 @@ def read_edition(e):
     """Reads one file and puts it in its place. A file that cannot be read goes to the supervisor with the reason.
     False when the reading service did not answer."""
     raw, how, trouble, answered = {}, "", "", True
+    finished = lambda: db().execute("UPDATE plan_editions SET read_starts=0 WHERE id=?", (e["id"],))  # it ended, well or not: the server stood
     hint = " ".join(r["hint"] for r in db().execute("SELECT hint FROM plan_offices WHERE site_id=? ORDER BY confirmed_at DESC LIMIT 10", (e["site_id"],)) if r["hint"])
     try:
-        data = edition_bytes(e)
-        if data is None:
+        data = edition_bytes(e) if (e["read_starts"] or 0) <= MAX_STARTS else None
+        if (e["read_starts"] or 0) > MAX_STARTS:
+            trouble = TOO_HEAVY
+        elif data is None:
             trouble = "הקובץ לא נמצא בשרת"
         else:
-            raw, how = plan_reader.read(data, e["ext"], hint)
+            raw, how = (plan_reader.read if core.app.config.get("TESTING") else plan_reader.read_apart)(data, e["ext"], hint)
+    except plan_reader.TooHeavy as exc:
+        core.app.logger.warning("plan %s is too heavy: %s", e["id"], exc)
+        trouble = TOO_HEAVY
+    except plan_reader.ServerBusy as exc:
+        core.app.logger.warning("plan %s waits: %s", e["id"], exc)
+        db().execute("UPDATE plan_editions SET read_started=NULL, read_starts=0 WHERE id=?", (e["id"],))
+        db().commit()
+        return False
     except plan_reader.ReaderUnavailable as exc:
         core.app.logger.warning("plan %s was not read: %s", e["id"], exc)
         answered = False
         if intake.try_later(e["id"]):  # stays in line: _claim takes it again after STALE_READ_MINUTES
+            finished()
             db().commit()
             return False
         trouble = "קריאת הקובץ לא הצליחה כרגע. אפשר לנסות שוב או למלא ידנית"
     except Exception:
         core.app.logger.exception("plan %s could not be read", e["id"])
         trouble = "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית"
+    finished()
+    db().commit()
     try:
         f = R.normalize(raw, core.PLAN_DISCIPLINES)
         with _place_lock:
@@ -1028,7 +1055,11 @@ def scan_drive(site_id):
             if r["id"] not in here:  # left the folder, or changed there, before it was fetched
                 d.execute("DELETE FROM plan_intake WHERE id=?", (r["id"],))
         d.commit()
+        halted = False
         for f, md5, hints, row_id in line:
+            if stopped():  # the rest stays in line for the next scan
+                halted = True
+                break
             final = False
             try:
                 data = drive_storage.download(f["id"])
@@ -1050,6 +1081,8 @@ def scan_drive(site_id):
             d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
         words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
             + (f", {n['old']} בתיקיות ישנות" if n["old"] else "")
+        if halted:
+            words = "הסריקה נעצרה. " + words
         if not files:
             words = "אין קבצים בתיקייה"
     except Exception as exc:
@@ -1080,6 +1113,8 @@ def _scan_job():
 
 
 def start_scan(ids):
+    if stopped():
+        return
     if core.app.config.get("TESTING"):
         for i in ids:
             scan_drive(i)
@@ -1093,13 +1128,13 @@ def scan_due():
     """Called by the scheduled mail check: scans the sites whose last scan is about an hour old, and goes on with files that
     wait to be read (a restart may have cut the reading off)."""
     kick_reader()
-    if not drive_storage.can_read():
+    if stopped() or not drive_storage.can_read():
         return []
     old = (dt.datetime.now() - dt.timedelta(minutes=SCAN_EVERY_MINUTES)).isoformat(timespec="minutes")
-    stopped = (dt.datetime.now() - dt.timedelta(minutes=10)).isoformat(timespec="seconds")  # files wait and nothing moved: a restart cut the scan off
+    cut = (dt.datetime.now() - dt.timedelta(minutes=10)).isoformat(timespec="seconds")  # files wait and nothing moved: a restart cut the scan off
     ids = [r[0] for r in db().execute("""SELECT site_id FROM plan_drive WHERE COALESCE(folder_id,'')<>'' AND (COALESCE(last_scan,'')<? OR (COALESCE(last_scan,'')<? AND EXISTS (SELECT 1 FROM plan_intake i WHERE i.site_id=plan_drive.site_id AND i.state='found')
                                           AND NOT EXISTS (SELECT 1 FROM plan_intake i WHERE i.site_id=plan_drive.site_id AND COALESCE(i.done_at,i.found_at)>=?)))""",
-                                       (old, stopped[:16], stopped))]
+                                       (old, cut[:16], cut))]
     if ids:
         start_scan(ids)
     return ids

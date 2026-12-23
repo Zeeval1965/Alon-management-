@@ -154,8 +154,10 @@ SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', sit
 {% else %}<p class="note">החיבור לדרייב עוד לא הופעל. עד אז מעלים קבצים מדף התוכניות.</p>{% endif %}
 {% if not reader_ok %}<p class="note">קריאת תוכניות אוטומטית לא מופעלת בשרת. יש למלא את פרטי הקבצים ידנית.</p>{% endif %}</section></div>"""
 
-INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ (i.left if i else 0) or (1 if scanning else 0) }}">
+INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ 0 if stopped else (i.left if i else 0) or (1 if scanning else 0) }}">
 <div class="pl-top"><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a><a class="sp" href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a></div>
+{% if stopped %}<section class="pl-box"><p class="pl-warn"><b>הקליטה נעצרה.</b> קבצים שמחכים נשארים בתור.</p>{% if manage %}<form method="post" action="{{ url_for('plan_stop', site_id=s['id']) }}"><button name="on" value="0">המשך הקליטה</button></form>{% endif %}</section>
+{% elif manage and (scanning or (i and i.left)) %}<form method="post" action="{{ url_for('plan_stop', site_id=s['id']) }}"><button class="secondary" name="on" value="1">עצירת הקליטה</button></form>{% endif %}
 {% set again %}<form method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}"><button>סרוק עכשיו</button></form>{% endset %}
 {% if scan.kind == 'failed' or scan.kind == 'cut' %}<section class="pl-box"><p class="pl-warn"><b>{{ scan.words if scan.kind == 'failed' else 'הסריקה של הדרייב נקטעה לפני שהסתיימה' }}.</b> {{ scan.at }}{% if api_page %}<br><a href="{{ api_page }}" target="_blank" rel="noopener">להפעלה בגוגל: כניסה לדף ולחיצה על Enable</a>, ואז לחכות כמה דקות ולסרוק שוב{% endif %}</p>{% if manage and drive %}{{ again }}{% endif %}</section>{% endif %}
 {% if not i %}<section class="pl-box"><h2>{{ 'הסריקה התחילה' if scanning else 'עוד לא נקלטו קבצים' }}</h2><p class="note">{% if scanning %}מחפשים קבצים בדרייב. הדף יתעדכן לבד.{% elif scan.kind == 'none' %}לא הוגדרה לאתר תיקייה בדרייב. אפשר להדביק קישור ב<a href="{{ url_for('plan_settings', site_id=s['id']) }}#drive">הגדרות תוכניות</a>, או להעלות קבצים מדף התוכניות.{% elif scan.kind == 'waiting' %}הקישור לתיקייה נשמר, והיא עוד לא נסרקה.{% elif scan.kind == 'done' %}תוצאת הסריקה האחרונה ({{ scan.at }}): {{ scan.words }}.{% else %}אחרי סריקה מוצלחת יופיע כאן קצב הקליטה.{% endif %}</p>{% if manage and drive and scan.kind in ('waiting', 'done') and not scanning %}{{ again }}{% endif %}</section>{% else %}
@@ -163,7 +165,7 @@ INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ (i.left if i els
 <p class="in-num"><strong>{{ i.done }}</strong> <em>מתוך {{ i.total }} קבצים עברו קליטה</em> <span>{{ i.pct }}%</span></p>
 <div class="in-bar big" role="progressbar" aria-label="התקדמות הקליטה" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ i.pct }}"><i style="width:{{ i.pct }}%"></i></div>
 {% if not i.left %}<p><b>הקליטה הסתיימה</b> ב-{{ i.moved.strftime('%H:%M, %d.%m.%y') }}</p>
-{% elif i.paused %}<p class="in-warn"><b>הקריאה בהפסקה.</b> שירות הקריאה לא ענה. ננסה שוב אחרי {{ i.paused.strftime('%H:%M') }}.</p>
+{% elif i.paused %}<p class="in-warn"><b>הקריאה בהפסקה.</b> שירות הקריאה לא ענה או שהשרת עמוס. ננסה שוב אחרי {{ i.paused.strftime('%H:%M') }}.</p>
 {% elif i.stuck %}<p class="in-warn"><b>הקליטה לא מתקדמת</b> מאז {{ i.moved.strftime('%H:%M, %d.%m.%y') }}. נשארו {{ i.left }} קבצים.</p>
 {% else %}<dl class="pl-facts"><div><dt>קצב</dt><dd>{{ i.speed ~ ' קבצים בשעה' if i.speed else 'נמדד אחרי הקבצים הראשונים' }}</dd></div>
 <div><dt>זמן שנשאר</dt><dd>{{ i.left_words or 'עוד לא ידוע' }}</dd></div>{% if i.until %}<div><dt>סיום משוער</dt><dd>{{ i.until.strftime('%H:%M') }}{% if i.until.date() != i.at.date() %}, {{ i.until.strftime('%d.%m.%y') }}{% endif %}</dd></div>{% endif %}</dl>{% endif %}
@@ -315,6 +317,7 @@ def plan_edition_file(edition_id):
         replaced = False
         try:
             data = P.edition_bytes(row)
+            data = data if data is None else bytes(data)
             replaced = data is None and bool(row["sha256"]) and drive_storage.can_read()
         except Exception:
             P.core.app.logger.exception("plan file %s could not be fetched", edition_id)
@@ -444,7 +447,7 @@ def plan_decide(edition_id):
         P.undo(e)
         flash("ההחלטה בוטלה. המהדורה מחכה לאישור")
     elif action == "reread" and e["state"] in ("review", "pending"):
-        P.db().execute("UPDATE plan_editions SET state='reading', read_started=NULL, doc_id=NULL WHERE id=?", (edition_id,))
+        P.db().execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (edition_id,))
         P.db().commit()
         P.kick_reader()
         return redirect(url_for("plans_view", site_id=e["site_id"], show="check"))
@@ -470,6 +473,7 @@ def plans_approve(site_id):
 def plan_scan(site_id):
     _guard(site_id)
     if drive_storage.can_read():
+        P.set_stopped(False)  # a person asked for it now
         P.start_scan([site_id])
         return redirect(url_for("plan_intake_view", site_id=site_id))
     return redirect(url_for("plan_settings", site_id=site_id))
@@ -481,9 +485,22 @@ def plan_intake_view(site_id):
     P.kick_reader()
     row = P.db().execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
     scan = P.scan_state(row)
-    return P.core.page("קליטת תוכניות - " + s["name"], INTAKE_TPL, s=s, scan=scan, api_page=drive_storage.api_page() if drive_storage.API_OFF in scan["words"] else "", i=I.progress(site_id), label=P.STATE_LABEL, css=STATE_CSS, scanning=P.scanning(),
+    return P.core.page("קליטת תוכניות - " + s["name"], INTAKE_TPL, s=s, scan=scan, stopped=P.stopped(), api_page=drive_storage.api_page() if drive_storage.API_OFF in scan["words"] else "", i=I.progress(site_id), label=P.STATE_LABEL, css=STATE_CSS, scanning=P.scanning(),
                        manage=P.can_manage(P.core.current_contact(), site_id), reader_ok=plan_reader.available(),
                        drive=row if row and row["folder_id"] and drive_storage.can_read() else None)
+
+
+def plan_stop(site_id):
+    """Stops the intake, or goes on with it. One server reads for all the sites, so it holds for all of them."""
+    _guard(site_id)
+    on = request.form.get("on") == "1"
+    P.set_stopped(on)
+    P.core.audit(site_id, "קליטת תוכניות", "עצירה" if on else "המשך")
+    P.db().commit()
+    if not on:
+        P.start_scan([site_id] if drive_storage.can_read() else [])
+        P.kick_reader()
+    return redirect(url_for("plan_intake_view", site_id=site_id))
 
 
 def plan_retry(site_id):
@@ -585,6 +602,7 @@ def add_routes(app):
             ("/sites/<int:site_id>/plans/reading", plans_reading, ["GET"]), ("/sites/<int:site_id>/plans/approve", plans_approve, ["POST"]),
             ("/sites/<int:site_id>/plans/settings", plan_settings, ["GET", "POST"]), ("/sites/<int:site_id>/plans/scan", plan_scan, ["POST"]),
             ("/sites/<int:site_id>/plans/intake", plan_intake_view, ["GET"]), ("/sites/<int:site_id>/plans/intake/retry", plan_retry, ["POST"]),
+            ("/sites/<int:site_id>/plans/intake/stop", plan_stop, ["POST"]),
             ("/plans/<int:plan_id>/file", plan_file, ["GET"]), ("/plan-docs/<int:doc_id>", plan_doc_view, ["GET"]),
             ("/plan-docs/<int:doc_id>/action", plan_doc_action, ["POST"]), ("/plan-editions/<int:edition_id>/file", plan_edition_file, ["GET"]),
             ("/plan-editions/<int:edition_id>/review", plan_review, ["GET", "POST"]), ("/plan-editions/<int:edition_id>/decide", plan_decide, ["POST"])):

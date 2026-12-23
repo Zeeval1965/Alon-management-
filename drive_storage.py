@@ -7,15 +7,17 @@ account (Editor). Files are stored as root / site / discipline / file name.
 """
 import io
 import json
+import mmap
 import os
 import re
+import tempfile
 from urllib.parse import quote
 
 from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaIoBaseUpload
+from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -144,8 +146,13 @@ def list_tree(folder_id):
 
 
 def download(file_id):
-    """A file's content."""
-    return _service().files().get_media(fileId=file_id, supportsAllDrives=True).execute()
+    """A file's content, fetched in parts to the disk: a large file never sits whole in memory."""
+    with tempfile.TemporaryFile() as fh:
+        got, done = MediaIoBaseDownload(fh, _service().files().get_media(fileId=file_id, supportsAllDrives=True), chunksize=4 * 1024 * 1024), False
+        while not done:
+            _status, done = got.next_chunk()
+        fh.flush()
+        return mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) if fh.seek(0, os.SEEK_END) else b""
 
 
 def _root_folder_id():
