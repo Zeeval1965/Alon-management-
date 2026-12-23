@@ -427,6 +427,31 @@ class Register(AppTestCase):
         with A.app.app_context():
             self.assertEqual(["התבור 44", ""], [P.folder_building(1, [x]) for x in ("מגדל צפוני", "בית העמודים")])
 
+    def test_the_google_key_is_checked(self):
+        """A key that was pasted badly says what is wrong on the settings page, and never shows any of itself."""
+        from cryptography.hazmat.primitives import serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        pem = rsa.generate_private_key(65537, 2048).private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()).decode()
+        info = {"type": "service_account", "project_id": "p", "private_key": pem, "client_email": "reader@p.example", "token_uri": "https://oauth2.googleapis.com/token"}
+        good = json.dumps(info, indent=2)
+        c = self.login("sup@test")
+
+        def shown(value):
+            with mock.patch.dict(os.environ, {"GOOGLE_SERVICE_ACCOUNT_JSON": value}):
+                page = c.get("/sites/1/plans/settings").get_data(as_text=True)
+            self.assertNotIn(pem[40:80], page)
+            return page
+        for ok in (good, "\ufeff" + good, f"'{good}'", "GOOGLE_SERVICE_ACCOUNT_JSON=" + good, good.replace("\\n", "\n")):
+            page = shown(ok)
+            self.assertIn("reader@p.example", page)
+            self.assertNotIn("לא תקין", page)
+        for bad, why in ((good[:300], "הסוף של קובץ המפתח חסר"), (good[5:], "ההתחלה שלו חסרה"), (good.replace('"type"', "“type”"), "פגום"),
+                         ('{"web": {"client_id": "x"}}', "OAuth"), ('{"type": "service_account"}', "client_email"),
+                         (json.dumps({**info, "private_key": pem[:200]}), "private_key")):
+            page = shown(bad)
+            self.assertIn("המפתח של גוגל לא תקין", page)
+            self.assertIn(why, page)
+
     def test_a_full_server_leaves_the_file_in_drive_and_never_opens_another_content(self):
         content = {"f": b"%PDF-1.4 a"}
         self.sheets[content["f"]] = sheet("תקרה", "+4.50", "1")
