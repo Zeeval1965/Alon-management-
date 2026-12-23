@@ -92,7 +92,14 @@ def discipline_of(text, known=()):
     for name, words in DISCIPLINE_WORDS:
         if any(re.search(rf"(?<![א-תa-z]){re.escape(w)}", low) for w in words):
             return name
-    return next((k for k in sorted(known, key=len, reverse=True) if len(k) > 2 and k in t), "")
+    hit = next((k for k in sorted(known, key=len, reverse=True) if len(k) > 2 and k in t), "")
+    if hit:
+        return hit
+    for word in re.findall(r"[א-ת]{6,}", t):  # a slip of the keyboard: 'אינסטצליה'
+        near = difflib.get_close_matches(word, [k for k in known if len(k) >= 6], 1, 0.85)
+        if near:
+            return near[0]
+    return ""
 
 
 def stage_of(stages):

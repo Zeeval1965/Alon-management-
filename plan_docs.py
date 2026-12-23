@@ -20,10 +20,12 @@ import plan_reader
 import plan_rules as R
 
 core = None  # the application module, set by register()
+intake = None  # plan_intake, which counts how the intake goes, set by register()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plan_buildings (
-  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, key TEXT DEFAULT '', name TEXT NOT NULL
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, key TEXT DEFAULT '', name TEXT NOT NULL,
+  aka TEXT  -- another name of the building in folders and files; NULL = never set by hand, see KNOWN_AKA
 );
 CREATE TABLE IF NOT EXISTS plan_levels (  -- a floor named by hand for a relative level of a building
   site_id INTEGER NOT NULL, building_id INTEGER NOT NULL, rel REAL NOT NULL, floor_key TEXT, label TEXT, PRIMARY KEY(building_id, rel)
@@ -64,6 +66,12 @@ CREATE TABLE IF NOT EXISTS plan_drive_seen (
   site_id INTEGER NOT NULL, file_id TEXT NOT NULL, md5 TEXT NOT NULL, path TEXT, edition_id INTEGER, seen_at TEXT, missing INTEGER DEFAULT 0,
   PRIMARY KEY(site_id, file_id, md5)
 );
+CREATE TABLE IF NOT EXISTS plan_intake (  -- every file on its way in (plan_intake.py)
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, batch INTEGER NOT NULL, source TEXT, name TEXT, path TEXT DEFAULT '', discipline TEXT DEFAULT '',
+  file_id TEXT, md5 TEXT, state TEXT NOT NULL, why TEXT DEFAULT '', tries INTEGER DEFAULT 0, edition_id INTEGER, found_at TEXT, done_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_plan_intake_site ON plan_intake(site_id, batch, state);
+CREATE INDEX IF NOT EXISTS ix_plan_intake_edition ON plan_intake(edition_id);
 """
 STATE_LABEL = {"reading": "בקריאה", "review": "לבדיקה", "pending": "ממתינה לאישור", "current": "בתוקף", "replaced": "הוחלפה", "rejected": "נדחתה"}
 EXTS = (".pdf", ".dwg", ".dxf", ".xlsx", ".xls", ".docx", ".doc")
@@ -76,10 +84,16 @@ STALE_READ_MINUTES = 20
 SCAN_EVERY_MINUTES = 55
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
-             "plan_edition_file", "plan_settings", "plan_scan", "plans_reading")
-MANAGER_PAGES = ("plan_review", "plan_settings")
+             "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry")
+MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view")
+READERS = 2            # files read at the same time; more would need more memory than the server has
+PAUSE_AFTER = 3        # the reading service did not answer this many times in a row: wait
+PAUSE_MINUTES = 10
+PAUSE_KEY = "plan_reader_paused_until"
 _reader_lock = threading.Lock()
-_reader = None
+_readers = []
+_place_lock = threading.Lock()  # two files of one plan are placed one after the other, so they never open it twice
+_scan_lock = threading.Lock()
 
 
 def db():
@@ -131,17 +145,41 @@ def buildings(site_id):
     return d.execute("SELECT * FROM plan_buildings WHERE site_id=? ORDER BY id", (site_id,)).fetchall()
 
 
-def building_of(site_id, *texts):
-    """The building a file names, by its name or number; the only one when the site has one; None when it is not clear."""
+KNOWN_AKA = {"התבור 46": "בית העמודים"}  # said by the user, 2026-12-23
+
+
+def aka_of(b):
+    return KNOWN_AKA.get(R.clean(b["name"]), "") if b["aka"] is None else b["aka"]
+
+
+def folder_building(site_id, folders):
+    """The building the folders of a file name, the innermost first. Another name (which may be the name of the whole site
+    too) counts only when no folder says the building's own name."""
+    rows = buildings(site_id)
+    for name_of in (lambda b: b["name"], aka_of):
+        for folder in reversed(folders):
+            t = R.norm_title(folder)
+            hit = [b for b in rows if R.norm_title(name_of(b)) and R.norm_title(name_of(b)) in t]
+            if len(hit) == 1:
+                return hit[0]["name"]
+    return ""
+
+
+def building_of(site_id, *texts, building="", folder=""):
+    """The building a file names, by its name or number; the only one when the site has one; None when it is not clear.
+    Another name of a building is looked for only where a building is named, never in a project or a title: there it can
+    be the name of the whole site."""
     rows = buildings(site_id)
     if len(rows) == 1:
         return rows[0]["id"]
-    for text in texts:
+    for text in (building, folder, *texts):
         t = R.norm_title(text)
         hit = [b["id"] for b in rows if t and (R.norm_title(b["name"]) in t or (b["key"] and re.search(rf"(?<!\d){re.escape(b['key'])}(?!\d)", t)))]
         if len(hit) == 1:
             return hit[0]
-    return None
+    t = R.norm_title(building)
+    hit = [b["id"] for b in rows if R.norm_title(aka_of(b)) and R.norm_title(aka_of(b)) in t]
+    return hit[0] if len(hit) == 1 else None
 
 
 def doc_floors(f):
@@ -252,6 +290,16 @@ def _store(site_id, data, ext):
     return "/".join(("plans", str(site_id), name))
 
 
+def twins_of(site_id, filename):
+    """The editions of the last days that are the same file in another format (one name, another ending)."""
+    def stem(name):
+        return R.clean(os.path.splitext(name or "")[0]).lower()
+    ext, me = os.path.splitext(filename or "")[1].lower(), stem(filename)
+    since = (dt.datetime.now() - dt.timedelta(days=2)).isoformat(timespec="minutes")
+    return [r for r in db().execute("SELECT * FROM plan_editions WHERE site_id=? AND uploaded_at>=? AND legacy_plan_id IS NULL", (site_id, since))
+            if stem(r["original_name"]) == me and r["ext"] != ext]
+
+
 def ingest(site_id, data, filename, by="", by_id=None, source="upload", hints=None, drive_file_id=None, drive_url=None):
     """Takes one file in. Returns (what, edition id): 'new' (waits to be read), 'same' (this exact file is already here),
     'joined' (another format of an edition that is here), or 'refused' with the reason instead of an id."""
@@ -268,11 +316,10 @@ def ingest(site_id, data, filename, by="", by_id=None, source="upload", hints=No
     try:
         path = _store(site_id, data, ext)
     except OSError:
-        return "refused", "אין מספיק מקום פנוי בשרת לשמירת הקובץ"
-    stem = os.path.splitext(filename)[0].strip().lower()
-    since = (dt.datetime.now() - dt.timedelta(days=2)).isoformat(timespec="minutes")
-    twins = [r for r in d.execute("SELECT * FROM plan_editions WHERE site_id=? AND uploaded_at>=? AND legacy_plan_id IS NULL", (site_id, since))
-             if os.path.splitext(r["original_name"] or "")[0].strip().lower() == stem and r["ext"] != ext]
+        if not drive_file_id:
+            return "refused", "אין מספיק מקום פנוי בשרת לשמירת הקובץ"
+        path = None  # the server is full: the file stays in Drive and is opened from there
+    twins = twins_of(site_id, filename)
     drawing = ext in (".dwg", ".dxf")
     if drawing and twins:
         d.execute("INSERT INTO plan_files(site_id, edition_id, file_path, ext, original_name, sha256) VALUES (?,?,?,?,?,?)",
@@ -289,19 +336,23 @@ def ingest(site_id, data, filename, by="", by_id=None, source="upload", hints=No
             d.execute("INSERT INTO plan_files(site_id, edition_id, file_path, ext, original_name, sha256) VALUES (?,?,?,?,?,?)",
                       (site_id, eid, t["file_path"], t["ext"], t["original_name"], t["sha256"]))
             d.execute("DELETE FROM plan_editions WHERE id=?", (t["id"],))
+            d.execute("UPDATE plan_intake SET edition_id=?, state='same', done_at=COALESCE(done_at,?) WHERE edition_id=?", (eid, intake.now(), t["id"]))
     d.commit()
     return "new", eid
 
 
 def edition_bytes(e):
-    """The edition's file: from the app's disk, else from Drive. None when it is in neither."""
+    """The edition's file: from the app's disk, else from Drive. None when it is in neither, or when the file in Drive was
+    replaced since: another content is never given as this edition."""
     if e["file_path"]:
         path = os.path.join(core.UPLOAD_DIR, *e["file_path"].replace("\\", "/").split("/"))
         if os.path.exists(path):
             with open(path, "rb") as fh:
                 return fh.read()
     if "drive_file_id" in e.keys() and e["drive_file_id"] and drive_storage.can_read():
-        return drive_storage.download(e["drive_file_id"])
+        data = drive_storage.download(e["drive_file_id"])
+        if not e["sha256"] or hashlib.sha256(data).hexdigest() == e["sha256"]:
+            return data
     return None
 
 
@@ -319,34 +370,51 @@ def _claim():
     return d.execute("SELECT * FROM plan_editions WHERE id=?", (r["id"],)).fetchone() if got else 0
 
 
+def reader_paused_until():
+    """Until when the reading rests because the service did not answer, or ''."""
+    r = db().execute("SELECT value FROM app_settings WHERE key=?", (PAUSE_KEY,)).fetchone()
+    return r[0] if r and (r[0] or "") > dt.datetime.now().isoformat(timespec="seconds") else ""
+
+
 def read_waiting():
-    """Reads the waiting files one after another until none is left."""
+    """Reads the waiting files one after another until none is left, or until the reading service stops answering."""
+    down = 0
     while True:
         with core.app.app_context():
+            if reader_paused_until():
+                return
             e = _claim()
             if e is None:
                 return
             if e:
-                read_edition(e)
+                down = 0 if read_edition(e) else down + 1
+                if down >= PAUSE_AFTER:
+                    until = (dt.datetime.now() + dt.timedelta(minutes=PAUSE_MINUTES)).isoformat(timespec="seconds")
+                    db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)", (PAUSE_KEY, until))
+                    db().commit()
+                    return
 
 
 def kick_reader():
-    global _reader
     if core.app.config.get("TESTING"):
         for e in db().execute("SELECT * FROM plan_editions WHERE state='reading' ORDER BY id").fetchall():
             read_edition(e)
         return
-    if not db().execute("SELECT 1 FROM plan_editions WHERE state='reading' LIMIT 1").fetchone():
+    n = db().execute("SELECT COUNT(*) FROM (SELECT 1 FROM plan_editions WHERE state='reading' LIMIT ?)", (READERS,)).fetchone()[0]
+    if not n or reader_paused_until():
         return
     with _reader_lock:
-        if _reader is None or not _reader.is_alive():
-            _reader = threading.Thread(target=read_waiting, name="plan-reader", daemon=True)
-            _reader.start()
+        _readers[:] = [t for t in _readers if t.is_alive()]
+        while len(_readers) < n:
+            t = threading.Thread(target=read_waiting, name="plan-reader", daemon=True)
+            _readers.append(t)
+            t.start()
 
 
 def read_edition(e):
-    """Reads one file and puts it in its place. A file that cannot be read goes to the supervisor with the reason."""
-    raw, how, trouble = {}, "", ""
+    """Reads one file and puts it in its place. A file that cannot be read goes to the supervisor with the reason.
+    False when the reading service did not answer."""
+    raw, how, trouble, answered = {}, "", "", True
     hint = " ".join(r["hint"] for r in db().execute("SELECT hint FROM plan_offices WHERE site_id=? ORDER BY confirmed_at DESC LIMIT 10", (e["site_id"],)) if r["hint"])
     try:
         data = edition_bytes(e)
@@ -356,21 +424,29 @@ def read_edition(e):
             raw, how = plan_reader.read(data, e["ext"], hint)
     except plan_reader.ReaderUnavailable as exc:
         core.app.logger.warning("plan %s was not read: %s", e["id"], exc)
+        answered = False
+        if intake.try_later(e["id"]):  # stays in line: _claim takes it again after STALE_READ_MINUTES
+            db().commit()
+            return False
         trouble = "קריאת הקובץ לא הצליחה כרגע. אפשר לנסות שוב או למלא ידנית"
     except Exception:
         core.app.logger.exception("plan %s could not be read", e["id"])
         trouble = "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית"
     try:
         f = R.normalize(raw, core.PLAN_DISCIPLINES)
-        place(e["id"], f, how, trouble)
-        db().commit()
+        with _place_lock:
+            place(e["id"], f, how, trouble)
+            intake.was_read(e["id"], trouble)
+            db().commit()
         copy_to_drive(e["id"], f)
     except Exception:
         db().rollback()
         core.app.logger.exception("plan %s could not be placed", e["id"])
         db().execute("UPDATE plan_editions SET state='review', reasons=? WHERE id=?",
                      (json.dumps([["read", "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית"]], ensure_ascii=False), e["id"]))
+        intake.was_read(e["id"], "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית")
         db().commit()
+    return answered
 
 
 def copy_to_drive(eid, f):
@@ -439,7 +515,7 @@ def place(eid, f, how="", trouble=""):
         reasons.append(["kind", "לא ברור אם זו תוכנית, רשימה, נספח או מפרט"])
     if f["title"] and not f["discipline"]:
         reasons.append(["discipline", "התחום לא נמצא בקובץ"])
-    bid = building_of(e["site_id"], f["building"], hints.get("folder_building", ""), f["project"], f["title"], e["original_name"])
+    bid = building_of(e["site_id"], f["project"], f["title"], e["original_name"], building=f["building"], folder=hints.get("folder_building", ""))
     if bid is None and f["kind"] in ("תוכנית", "רשימה"):
         reasons.append(["building", "לא ברור לאיזה בניין הקובץ שייך"])
     if how == "claude" and f["title"]:
@@ -877,8 +953,9 @@ def path_hints(site_id, folders):
             out["folder_discipline"] = disc
         if name.strip() in R.TRACKS:
             out["folder_track"] = name.strip()
-        if any(R.norm_title(b["name"]) and R.norm_title(b["name"]) in R.norm_title(name) for b in buildings(site_id)):
-            out["folder_building"] = name
+    named = folder_building(site_id, folders)
+    if named:
+        out["folder_building"] = named
     return out
 
 
@@ -894,32 +971,56 @@ def scan_drive(site_id):
     d.commit()
     try:
         files = drive_storage.list_tree(row["folder_id"])
-        present = set()
-        for f in files:
+        present, line = set(), []
+        sheets = {R.clean(os.path.splitext(f["name"])[0]).lower() for f in files if f["name"].lower().endswith(".pdf")}
+        files.sort(key=lambda f: f["name"].lower().endswith((".dwg", ".dxf")))  # a drawing file joins its sheet, so the sheets go first
+        for f in files:  # first everything there is, so the intake screen knows the whole amount from the start
             if any(x.strip().lower() in OLD_FOLDERS for x in f["folders"]):
                 n["old"] += 1
                 continue
             present.add(f["id"])
-            ext = os.path.splitext(f["name"])[1].lower()
-            if ext not in EXTS or int(f.get("size") or 0) > MAX_FILE:
-                n["skipped"] += 1
-                continue
-            md5 = f.get("md5Checksum") or f.get("modifiedTime") or ""
+            ext, md5 = os.path.splitext(f["name"])[1].lower(), f.get("md5Checksum") or f.get("modifiedTime") or ""
             if d.execute("SELECT 1 FROM plan_drive_seen WHERE site_id=? AND file_id=? AND md5=?", (site_id, f["id"], md5)).fetchone():
                 continue
+            hints, path = path_hints(site_id, f["folders"]), "/".join(f["folders"])
+            why = f"סוג שלא נקלט ({ext[1:].upper() or 'בלי סיומת'})" if ext not in EXTS else "גדול מ-50MB" if int(f.get("size") or 0) > MAX_FILE else ""
+            if ext == ".dwg" and R.clean(os.path.splitext(f["name"])[0]).lower() not in sheets:
+                why = "DWG בלי PDF באותו שם"  # nothing can be read from it, and whole sets of these would only wait for a person
+            known = d.execute("SELECT id, state FROM plan_intake WHERE site_id=? AND file_id=? AND md5=? ORDER BY id DESC LIMIT 1", (site_id, f["id"], md5)).fetchone()
+            if why:
+                n["skipped"] += 1
+                if known is None:
+                    intake.add(site_id, f["name"], "drive", "skipped", why, path, file_id=f["id"], md5=md5)
+                continue
+            if known and known["state"] in ("found", "failed", "skipped"):
+                d.execute("UPDATE plan_intake SET state='found', why='', done_at=NULL, batch=?, found_at=? WHERE id=?", (intake.batch_of(site_id), intake.now(), known["id"]))
+                row_id = known["id"]
+            else:
+                row_id = intake.add(site_id, f["name"], "drive", path=path, discipline=hints.get("folder_discipline", ""), file_id=f["id"], md5=md5)
+            line.append((f, md5, hints, row_id))
+        here = {x[3] for x in line}
+        for r in d.execute("SELECT id FROM plan_intake WHERE site_id=? AND source='drive' AND state='found'", (site_id,)).fetchall():
+            if r["id"] not in here:  # left the folder, or changed there, before it was fetched
+                d.execute("DELETE FROM plan_intake WHERE id=?", (r["id"],))
+        d.commit()
+        for f, md5, hints, row_id in line:
+            final = False
             try:
-                what, eid = ingest(site_id, drive_storage.download(f["id"]), f["name"], by="דרייב", source="drive", hints=path_hints(site_id, f["folders"]),
-                                   drive_file_id=f["id"], drive_url=f.get("webViewLink"))
+                data = drive_storage.download(f["id"])
+                final = bool(file_problem(data, os.path.splitext(f["name"])[1].lower()))  # the file itself is not good: no use in fetching it every hour
+                what, info = ingest(site_id, data, f["name"], by="דרייב", source="drive", hints=hints, drive_file_id=f["id"], drive_url=f.get("webViewLink"))
             except Exception:
                 core.app.logger.exception("Drive file %s was not taken in", f["id"])
-                what, eid = "refused", None
-            if what == "refused":
-                n["failed"] += 1  # tried again on the next scan
-                continue
+                what, info = "refused", "הקובץ לא ירד מהדרייב. ננסה שוב בסריקה הבאה"
+            intake.taken(row_id, what, info)
             n["new"] += what == "new"
-            d.execute("INSERT OR REPLACE INTO plan_drive_seen(site_id, file_id, md5, path, edition_id, seen_at) VALUES (?,?,?,?,?,?)",
-                      (site_id, f["id"], md5, "/".join(f["folders"] + [f["name"]]), eid, _now()))
+            n["failed"] += what == "refused"
+            if what != "refused" or final:
+                d.execute("INSERT OR REPLACE INTO plan_drive_seen(site_id, file_id, md5, path, edition_id, seen_at) VALUES (?,?,?,?,?,?)",
+                          (site_id, f["id"], md5, "/".join(f["folders"] + [f["name"]]), None if final else info, _now()))
             d.commit()
+            if what == "new" and not core.app.config.get("TESTING"):
+                kick_reader()  # reading goes on while the rest is fetched
         for r in d.execute("SELECT DISTINCT file_id FROM plan_drive_seen WHERE site_id=?", (site_id,)).fetchall():
             d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
         words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
@@ -933,10 +1034,11 @@ def scan_drive(site_id):
 
 
 def _scan_job(ids):
-    for i in ids:
-        with core.app.app_context():
-            scan_drive(i)
-            kick_reader()
+    with _scan_lock:
+        for i in ids:
+            with core.app.app_context():
+                scan_drive(i)
+                kick_reader()
 
 
 def start_scan(ids):
@@ -944,7 +1046,7 @@ def start_scan(ids):
         for i in ids:
             scan_drive(i)
         kick_reader()
-    else:
+    elif not _scan_lock.locked():  # a scan that runs now is not started again beside it
         threading.Thread(target=_scan_job, args=(list(ids),), name="plan-scan", daemon=True).start()
 
 
@@ -955,7 +1057,10 @@ def scan_due():
     if not drive_storage.can_read():
         return []
     old = (dt.datetime.now() - dt.timedelta(minutes=SCAN_EVERY_MINUTES)).isoformat(timespec="minutes")
-    ids = [r[0] for r in db().execute("SELECT site_id FROM plan_drive WHERE COALESCE(folder_id,'')<>'' AND COALESCE(last_scan,'')<?", (old,))]
+    stopped = (dt.datetime.now() - dt.timedelta(minutes=10)).isoformat(timespec="seconds")  # files wait and nothing moved: a restart cut the scan off
+    ids = [r[0] for r in db().execute("""SELECT site_id FROM plan_drive WHERE COALESCE(folder_id,'')<>'' AND (COALESCE(last_scan,'')<? OR (COALESCE(last_scan,'')<? AND EXISTS (SELECT 1 FROM plan_intake i WHERE i.site_id=plan_drive.site_id AND i.state='found')
+                                          AND NOT EXISTS (SELECT 1 FROM plan_intake i WHERE i.site_id=plan_drive.site_id AND COALESCE(i.done_at,i.found_at)>=?)))""",
+                                       (old, stopped[:16], stopped))]
     if ids:
         start_scan(ids)
     return ids
@@ -1001,8 +1106,10 @@ def migrate(c, upload_dir):
 
 def register(app, module):
     """Adds the plan screens to the application."""
-    global core
+    global core, intake
     core = module
+    import plan_intake
+    intake = plan_intake
     import plan_screens
     plan_screens.add_routes(app)
 

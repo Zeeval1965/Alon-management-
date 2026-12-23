@@ -1,4 +1,5 @@
 """The plan register: what an edition is, who decides, what opens a task, and that heights come only from the plans."""
+import datetime as dt
 import io
 import json
 import os
@@ -354,6 +355,131 @@ class Register(AppTestCase):
                 self.assertEqual([], P.scan_due())  # scanned just now
             self.assertEqual(2, len(self.states()))
             self.assertEqual(200, c.get("/sites/1/plans/settings").status_code)
+
+    def intake(self, site=1):
+        with A.app.app_context():
+            return P.intake.progress(site)
+
+    def drive(self, tree, content):
+        for p in (mock.patch.object(P.drive_storage, "can_read", return_value=True), mock.patch.object(P.drive_storage, "list_tree", side_effect=lambda i: list(tree)),
+                  mock.patch.object(P.drive_storage, "download", side_effect=lambda i: content[i])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_intake_screen_counts_a_drive_batch(self):
+        tree = [{"id": f"f{i}", "name": f"{i}.pdf", "size": "9", "md5Checksum": f"m{i}", "folders": ["אדריכל"]} for i in range(4)] \
+            + [{"id": "z", "name": "a.zip", "size": "1", "md5Checksum": "z", "folders": []}]
+        content = {f"f{i}": b"%PDF-1.4 " + str(i).encode() for i in range(3)}
+        content["f3"] = b"not a pdf"
+        for i in range(3):
+            self.sheets[content[f"f{i}"]] = sheet(f"תוכנית {i}", "", f"A{i}", discipline="אדריכל", office="משרד")
+        self.drive(tree, content)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        html = c.post("/sites/1/plans/scan", follow_redirects=True).get_data(as_text=True)
+        i = self.intake()
+        self.assertEqual((4, 4, 0, 100), (i["total"], i["done"], i["left"], i["pct"]))
+        self.assertEqual([("3.pdf", "תוכן הקובץ לא מתאים לסיומת שלו")], [(b["name"], b["why"]) for b in i["bad"]])
+        self.assertEqual([("סוג שלא נקלט (ZIP)", ["a.zip"])], [(k["why"], k["names"]) for k in i["skipped"]])
+        self.assertEqual([("משרד", 3)], [(o["office"], o["n"]) for o in i["offices"]])
+        for words in ("הקליטה הסתיימה", "3.pdf", "אישור אחד משחרר", "ניסיון נוסף"):
+            self.assertIn(words, html)
+        c.post("/sites/1/plans/scan")  # nothing new: the bad file is not fetched again until it is asked for
+        self.assertEqual(4, P.drive_storage.download.call_count)
+        content["f3"] = b"%PDF-1.4 good"
+        c.post("/sites/1/plans/intake/retry")
+        self.assertEqual((4, []), (self.intake()["done"], self.intake()["bad"]))
+        self.assertEqual(1, self.intake()["batch"])
+
+    def test_folders_of_a_real_site(self):
+        """Names as they are in the office's Drive: a slip of the keyboard, spaces, DWG sets with no sheet beside them."""
+        self.assertEqual(["אדריכל", "אינסטלציה", "קונסטרוקטור", "", ""],
+                         [R.discipline_of(x, A.PLAN_DISCIPLINES) for x in ("אדריכלות ", "אינסטצליה ", "קונסטרוקציה ", "סט לביצועDWG 2026.03.25", "התבור 44 מרתפים 12.07.26")])
+        dwg = b"AC1032 x"
+        content = {"d1": dwg + b"1", "p": b"%PDF-1.4 p"}
+        self.sheets[content["p"]] = sheet("קומה", "", "A1", discipline="", office="משרד")
+        self.drive([{"id": i, "name": n, "size": "9", "md5Checksum": i, "folders": ["אינסטצליה ", sub]} for i, n, sub in
+                    (("d1", "\u200fנ 33.dwg", "סט"), ("d2", "נ 17.dwg", "סט"), ("p", "נ 33.pdf", "סט"), ("o", "ישן.pdf", "ישן"))], content)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        c.post("/sites/1/plans/scan")
+        self.assertEqual([("קומה",)], self.rows("SELECT title FROM plan_editions"))
+        self.assertEqual([(".dwg",)], self.rows("SELECT ext FROM plan_files"))
+        i = self.intake()
+        self.assertEqual((2, [("DWG בלי PDF באותו שם", ["נ 17.dwg"])]), (i["total"], [(k["why"], k["names"]) for k in i["skipped"]]))
+        self.assertEqual("אינסטלציה", json.loads(self.rows("SELECT fields FROM plan_editions")[0][0])["discipline"])
+
+    def test_a_building_with_two_names(self):
+        """בית העמודים is the site and also what the folders call התבור 46."""
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().commit()
+            of = lambda *folders, **kw: P.building_of(1, "בית העמודים", folder=P.folder_building(1, folders), **kw)
+            self.assertEqual([2, 1, 1, 2, 2, None], [
+                of("אדריכלות ", "בית העמודים"), of("אדריכלות ", "התבור 44 "), of("התבור 44", "בית העמודים - תוכניות ממדים"),
+                of("התבור 46  תכנית חיזוקים"), of(building="בית העמודים"), of("אינסטצליה ")])
+            self.assertEqual(1, of("התבור 44", building="בית העמודים"))  # the project's name in the building field
+        c = self.login("sup@test")
+        self.assertIn('value="בית העמודים"', c.get("/sites/1/plans/settings").get_data(as_text=True))
+        c.post("/sites/1/plans/settings", data={"action": "buildings", "name-1": "התבור 44", "aka-1": "מגדל צפוני", "name-2": "התבור 46", "aka-2": ""})
+        self.assertEqual([("מגדל צפוני",), ("",)], self.rows("SELECT aka FROM plan_buildings"))
+        with A.app.app_context():
+            self.assertEqual(["התבור 44", ""], [P.folder_building(1, [x]) for x in ("מגדל צפוני", "בית העמודים")])
+
+    def test_a_full_server_leaves_the_file_in_drive_and_never_opens_another_content(self):
+        content = {"f": b"%PDF-1.4 a"}
+        self.sheets[content["f"]] = sheet("תקרה", "+4.50", "1")
+        self.drive([{"id": "f", "name": "a.pdf", "size": "9", "md5Checksum": "m", "folders": [], "webViewLink": "https://drive.google.com/x"}], content)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        with mock.patch.object(P, "_store", side_effect=OSError):
+            c.post("/sites/1/plans/scan")
+        self.assertEqual(1, self.intake()["drive_only"])
+        self.assertEqual(b"%PDF-1.4 a", c.get("/plan-editions/1/file").data)
+        content["f"] = b"%PDF-1.4 b"
+        self.assertNotIn("drive.google.com", c.get("/plan-editions/1/file").headers["Location"])
+
+    def test_reading_service_down_in_a_big_batch_is_tried_again(self):
+        c = self.login("sup@test")
+        with mock.patch.object(P, "kick_reader"):
+            for n in range(P.intake.BIG_BATCH):
+                self.send(c, sheet(f"תוכנית {n}", "", f"A{n}"), f"{n}.pdf")
+        self.assertEqual((0, 10), (self.intake()["done"], self.intake()["left"]))
+        with mock.patch.object(plan_reader, "read", side_effect=plan_reader.ReaderUnavailable("x")):
+            with A.app.app_context():
+                P.read_waiting()
+                self.assertTrue(P.reader_paused_until())
+                self.assertEqual([(3,)], self.rows("SELECT COUNT(*) FROM plan_intake WHERE tries=1"))
+        with mock.patch.object(P, "kick_reader"):
+            self.assertIn("הקריאה בהפסקה", c.get("/sites/1/plans/intake").get_data(as_text=True))
+        with A.app.app_context():
+            A.db().execute("DELETE FROM app_settings WHERE key=?", (P.PAUSE_KEY,))
+            A.db().execute("UPDATE plan_editions SET read_started=NULL")
+            A.db().commit()
+            P.read_waiting()
+        self.assertEqual((10, 0), (self.intake()["done"], len(self.intake()["bad"])))
+
+    def test_pace_and_time_left(self):
+        at = dt.datetime(2026, 12, 23, 12, 0)
+        def row(m, state="read"):
+            return {"state": state, "found_at": "2026-12-23T11:00:00", "done_at": (at - dt.timedelta(minutes=m)).isoformat()}
+        self.assertEqual(40, P.intake.pace([row(m) for m in range(1, 21)] + [row(50)], at))  # 20 in the last half hour
+        self.assertIsNone(P.intake.pace([row(1), row(2)], at))
+        self.assertEqual(["כמה דקות", "כ-20 דקות", "כשעה", "כשעה וחצי", "כ-5 שעות", "כיומיים"], [P.intake.time_left(m) for m in (3, 21, 60, 88, 301, 2880)])
+
+    def test_planner_uploads_many_one_by_one_and_the_supervisor_hears_once(self):
+        with A.app.app_context():
+            A.db().execute("INSERT INTO plan_people SELECT 1, id, 'חשמל' FROM contacts WHERE email='cons@test'")
+            A.db().commit()
+        c = self.login("cons@test")
+        with mock.patch.object(P, "tell_supervisor") as tell:
+            for n in range(3):
+                r = self.send(c, sheet(f"חשמל {n}", "", f"E{n}", discipline="חשמל"), f"{n}.pdf", discipline="חשמל", part="1", **({"sent": "3"} if n == 2 else {}))
+                self.assertEqual({"ok": True, "words": []}, r.get_json())
+            self.assertEqual(1, tell.call_count)
+            self.assertIn("הועלו 3 תוכניות", tell.call_args[0][1])
+        self.assertEqual(403, c.get("/sites/1/plans/intake").status_code)
 
     def test_every_role_opens_the_pages(self):
         c = self.login("sup@test")
