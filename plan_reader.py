@@ -225,6 +225,16 @@ def _cache_path(data):
     return os.path.join(CACHE_DIR, f"{hashlib.sha256(data).hexdigest()}-{VERSION}.json") if CACHE_DIR else None
 
 
+def read_before(sha):
+    """What the file with this content said when it was read, or None. Costs nothing."""
+    path = os.path.join(CACHE_DIR, f"{sha}-{VERSION}.json") if CACHE_DIR and sha else ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 def ask_claude(content):
     """The fields Claude finds in the document (content blocks). Raises ReaderUnavailable when there is no answer to use."""
     import anthropic  # only needed when a file is read
@@ -341,8 +351,8 @@ def read_apart(data, ext, hint=""):
     return got["fields"], got["how"]
 
 
-def _child(source, ext, answer, cache, most):
-    global CACHE_DIR
+def limit_process(most, cpu):
+    """This process gives way to the site: last for the processor, first to go, and with a ceiling on memory (MB) and work."""
     import resource
     os.nice(15)
     try:
@@ -350,8 +360,13 @@ def _child(source, ext, answer, cache, most):
             fh.write("1000")  # if the server runs out of memory after all, this process goes and not the site
     except OSError:
         pass
-    resource.setrlimit(resource.RLIMIT_DATA, (int(most) * 2 ** 20,) * 2)
-    resource.setrlimit(resource.RLIMIT_CPU, (CHILD_CPU,) * 2)
+    resource.setrlimit(resource.RLIMIT_DATA, (most * 2 ** 20,) * 2)
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu,) * 2)
+
+
+def _child(source, ext, answer, cache, most):
+    global CACHE_DIR
+    limit_process(int(most), CHILD_CPU)
     CACHE_DIR = cache or None
     hint = sys.stdin.buffer.read().decode("utf-8")
     with open(source, "rb") as fh:

@@ -5,6 +5,7 @@ plan it is an edition of (plan_rules) and waits for the supervisor. Only an appr
 the one before it stays in the history. What does not agree inside a file opens one task for the supervisor.
 Registered on the application at the end of app.py; core = that module."""
 import datetime as dt
+import difflib
 import hashlib
 import json
 import os
@@ -84,7 +85,8 @@ STALE_READ_MINUTES = 20
 SCAN_EVERY_MINUTES = 55
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
-             "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop")
+             "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop",
+             "plan_open", "plan_sheet", "plan_sheet_state", "plan_tile")
 MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view")
 READERS = 1            # files read at the same time; the site runs on the same small server
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
@@ -504,7 +506,15 @@ def _level_of(f):
 
 
 def office_key(name):
-    return R.norm_title(name)
+    """One office however its name is written: with 'בע"מ' or without, with a dash or a space."""
+    t = re.sub(r"\b(בע ?מ|ltd|limited)\b", " ", R.norm_title(re.sub(r"[\"'׳״.]", "", R.clean(name))))
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def office_known(site_id, name):
+    key = office_key(name)
+    keys = {office_key(r["office"]) for r in db().execute("SELECT office FROM plan_offices WHERE site_id=?", (site_id,))}
+    return key in keys or bool(difflib.get_close_matches(key, keys, 1, 0.9))
 
 
 def _identity(f, bid):
@@ -529,7 +539,7 @@ def place(eid, f, how="", trouble=""):
     for k in ("title", "discipline", "edition", "stage", "kind", "track"):  # what a person wrote wins over what was read
         if hints.get(k):
             f[k] = hints[k]
-    f["kind"] = f["kind"] or ("תוכנית" if hints.get("title") else "")
+    f["kind"] = f["kind"] or hints.get("folder_kind", "") or ("תוכנית" if hints.get("title") else "")
     f["discipline"] = f["discipline"] or hints.get("folder_discipline", "")
     f["track"] = f["track"] or hints.get("folder_track", "")
     if trouble:
@@ -546,12 +556,9 @@ def place(eid, f, how="", trouble=""):
     if bid is None and f["kind"] in ("תוכנית", "רשימה"):
         reasons.append(["building", "לא ברור לאיזה בניין הקובץ שייך"])
     if how == "claude" and f["title"]:
-        if not f["office"]:
-            reasons.append(["office", "לא נמצא מי הוציא את הקובץ"])
-        elif not d.execute("SELECT 1 FROM plan_offices WHERE site_id=? AND office_key=?", (e["site_id"], office_key(f["office"]))).fetchone():
+        # a small detail often has no title block: who issued it is then not known, and that alone holds nothing back
+        if f["office"] and not office_known(e["site_id"], f["office"]):
             reasons.append(["office", f"קובץ ראשון של {f['office']}. אישור אחד של הפרטים, והבאים ייקלטו לפיו"])
-    if f["note"]:
-        reasons.append(["note", f["note"]])
     verdict, ids, why = R.match_doc(_identity(f, bid), _docs_for_match(e["site_id"])) if f["title"] and f["kind"] else ("doubt", [], "")
     if verdict == "doubt" and why:
         reasons.append(["doubt", why])
@@ -733,17 +740,36 @@ def confirm_fields(e, f, bid, doc_choice):
     hint = f"{f['office']} ({f['discipline']})" + (f": sheet numbers look like {f['sheet_no']}." if f["sheet_no"] else ".")
     d.execute("INSERT OR REPLACE INTO plan_offices(site_id, office_key, office, discipline, hint, confirmed_by, confirmed_at) VALUES (?,?,?,?,?,?,?)",
               (e["site_id"], key, f["office"], f["discipline"], hint, _who(me), _now()))
-    # files that waited only because the office was new are clear now
-    for o in d.execute("SELECT * FROM plan_editions WHERE site_id=? AND state='review' ORDER BY id", (e["site_id"],)).fetchall():
-        reasons, of = json.loads(o["reasons"] or "[]"), edition_fields(o)
-        if office_key(of["office"]) != key or any(r[0] != "office" for r in reasons):
+    reconsider(e["site_id"])  # files that waited only because the office was new are clear now
+
+
+def reconsider(site_id, root=None):
+    """Puts the files that wait for a check in their place again, by the rules and the settings of now. Nothing is read
+    again: what each file said is kept. root = the name of the linked Drive folder, when what the folders say is to be
+    looked at again too. Returns how many files no longer wait for a check."""
+    d, n = db(), 0
+    for e in d.execute("SELECT * FROM plan_editions WHERE site_id=? AND state IN ('review','pending') AND read_how='claude' ORDER BY id", (site_id,)).fetchall():
+        hints, was = json.loads(e["hints"] or "{}"), json.loads(e["fields"] or "{}")
+        old = hints.get("folder_discipline", "")
+        if root is not None and e["source"] == "drive":
+            seen = d.execute("SELECT path FROM plan_drive_seen WHERE site_id=? AND edition_id=? ORDER BY missing, seen_at DESC LIMIT 1", (site_id, e["id"])).fetchone()
+            if seen:
+                hints = {k: v for k, v in hints.items() if not k.startswith("folder_")}
+                hints.update(path_hints(site_id, seen["path"].split("/")[:-1], root))
+        now = hints.get("folder_discipline", "")
+        if e["state"] == "pending" and not (old and old != now and was.get("discipline") == old and not e["decided_at"]):
+            continue  # already clear; only a trade that came from a folder read wrongly is put right
+        if any(r[0] == "read" for r in json.loads(e["reasons"] or "[]")):
             continue
-        verdict, ids, why = R.match_doc(_identity(of, of.get("building_id")), _docs_for_match(e["site_id"]))
-        reasons = [["doubt", why]] if verdict == "doubt" else _order_reasons(ids[0], o["id"], of) if ids else []
-        oid = None if verdict == "doubt" else ids[0] if ids else None if reasons else new_doc(e["site_id"], of, of.get("building_id"))
-        d.execute("UPDATE plan_editions SET state=?, reasons=?, doc_id=? WHERE id=?",
-                  ("review" if reasons else "pending", json.dumps(reasons, ensure_ascii=False), oid, o["id"]))
-        d.execute("UPDATE plan_issues SET doc_id=? WHERE edition_id=?", (oid, o["id"]))
+        raw = plan_reader.read_before(e["sha256"])
+        f = R.normalize(raw, core.PLAN_DISCIPLINES) if raw else edition_fields(e)
+        if not raw and old and f["discipline"] == old != now:
+            f["discipline"] = ""
+        d.execute("UPDATE plan_editions SET hints=?, doc_id=NULL WHERE id=?", (json.dumps(hints, ensure_ascii=False), e["id"]))
+        drop_empty_docs(site_id)
+        place(e["id"], f, "claude")
+        n += e["state"] == "review" and d.execute("SELECT state FROM plan_editions WHERE id=?", (e["id"],)).fetchone()[0] == "pending"
+    return n
 
 
 def approve(e):
@@ -972,7 +998,7 @@ def folder_id_of(text):
 
 
 def path_hints(site_id, folders, root=""):
-    """What the folders say about a file: discipline, track and building. Only fills what the file itself does not say.
+    """What the folders say about a file: discipline, track, kind and building. Only fills what the file itself does not say.
     root is the linked folder itself: it may be the folder of one discipline."""
     out = {}
     disc = R.discipline_of(root, core.PLAN_DISCIPLINES)
@@ -984,6 +1010,9 @@ def path_hints(site_id, folders, root=""):
             out["folder_discipline"] = disc
         if name.strip() in R.TRACKS:
             out["folder_track"] = name.strip()
+        kind = R.folder_kind(name)
+        if kind:
+            out["folder_kind"] = kind
     named = folder_building(site_id, folders)
     if named:
         out["folder_building"] = named
@@ -1077,6 +1106,9 @@ def scan_drive(site_id):
             d.commit()
             if what == "new" and not core.app.config.get("TESTING"):
                 kick_reader()  # reading goes on while the rest is fetched
+        with _place_lock:
+            reconsider(site_id, root)
+            d.commit()
         for r in d.execute("SELECT DISTINCT file_id FROM plan_drive_seen WHERE site_id=?", (site_id,)).fetchall():
             d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
         words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
