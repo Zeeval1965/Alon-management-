@@ -136,7 +136,7 @@ REVIEW_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_
 
 SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a></p>
 <section class="pl-box"><h2>בניינים</h2><form method="post"><input type="hidden" name="action" value="buildings">
-{% for b in blds %}<div class="pl-row"><label class="g">שם<br><input name="name-{{ b['id'] }}" value="{{ b['name'] }}" required></label><span class="note">{% for z in zeros[b['id']] %}<bdi dir="ltr">±0.00 = {{ z.abs }}</bdi>, כתוב {{ 'בתוכנית אחת' if z.n == 1 else 'ב-' ~ z.n ~ ' תוכניות' }}{{ '; ' if not loop.last }}{% else %}גובה ±0.00 לא נמצא בתוכניות שבתוקף{% endfor %}</span></div>{% endfor %}
+{% for b in blds %}<div class="pl-row"><label class="g">שם<br><input name="name-{{ b['id'] }}" value="{{ b['name'] }}" required></label><label class="g">שם נוסף בתיקיות ובקבצים<br><input name="aka-{{ b['id'] }}" value="{{ aka(b) }}"></label><span class="note">{% for z in zeros[b['id']] %}<bdi dir="ltr">±0.00 = {{ z.abs }}</bdi>, כתוב {{ 'בתוכנית אחת' if z.n == 1 else 'ב-' ~ z.n ~ ' תוכניות' }}{{ '; ' if not loop.last }}{% else %}גובה ±0.00 לא נמצא בתוכניות שבתוקף{% endfor %}</span></div>{% endfor %}
 <div class="pl-row"><label class="g">בניין נוסף<br><input name="new" placeholder="שם הבניין"></label></div><button>שמירה</button></form></section>
 <section class="pl-box" id="floors"><h2>שמות הקומות</h2><p class="note">המפלסים והגבהים נלקחים רק מהתוכניות. שם הקומה נלקח מהתוכנית, במלל או לפי המפלס. כאן אפשר לתקן רק את השם.</p>
 {% for b, rows in floors %}{% if rows %}<h3>{{ b['name'] }}</h3><form method="post"><input type="hidden" name="action" value="floors"><input type="hidden" name="building" value="{{ b['id'] }}">
@@ -510,7 +510,7 @@ def plan_settings(site_id):
         "SELECT DISTINCT c.* FROM contacts c JOIN memberships m ON m.contact_id=c.id WHERE m.site_id=? AND COALESCE(c.is_guest,0)=0 ORDER BY c.first_name, c.last_name", (site_id,))]
     people = [{"id": r["id"], "name": P._who(r), "discipline": r["discipline"]} for r in d.execute(
         "SELECT p.discipline, c.* FROM plan_people p JOIN contacts c ON c.id=p.contact_id WHERE p.site_id=? ORDER BY p.discipline", (site_id,))]
-    return P.core.page("הגדרות תוכניות", SETTINGS_TPL, s=s, blds=blds, floors=floors, zeros={b["id"]: P.zeros_of(site_id, b) for b in blds}, people=people,
+    return P.core.page("הגדרות תוכניות", SETTINGS_TPL, s=s, blds=blds, aka=P.aka_of, floors=floors, zeros={b["id"]: P.zeros_of(site_id, b) for b in blds}, people=people,
                        contacts=contacts, discs=P.core.PLAN_DISCIPLINES, kinds=R.KINDS, links=P.links_of(site_id), label=P.floor_label,
                        keys=["roof"] + [f"f{i}" for i in range(40, 0, -1)] + ["g"] + [f"b{i}" for i in range(1, 8)] + ["raft"],
                        offices=d.execute("SELECT * FROM plan_offices WHERE site_id=? ORDER BY office", (site_id,)).fetchall(),
@@ -526,7 +526,7 @@ def _save_settings(site_id, blds):
         for b in blds:
             name = R.clean(form.get(f"name-{b['id']}"))
             if name:
-                d.execute("UPDATE plan_buildings SET name=? WHERE id=?", (name, b["id"]))
+                d.execute("UPDATE plan_buildings SET name=?, aka=? WHERE id=?", (name, R.clean(form.get(f"aka-{b['id']}")), b["id"]))
         if R.clean(form.get("new")):
             d.execute("INSERT INTO plan_buildings(site_id, name) VALUES (?,?)", (site_id, R.clean(form.get("new"))))
     elif action == "floors":

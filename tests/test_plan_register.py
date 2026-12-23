@@ -409,6 +409,24 @@ class Register(AppTestCase):
         self.assertEqual((2, [("DWG בלי PDF באותו שם", ["נ 17.dwg"])]), (i["total"], [(k["why"], k["names"]) for k in i["skipped"]]))
         self.assertEqual("אינסטלציה", json.loads(self.rows("SELECT fields FROM plan_editions")[0][0])["discipline"])
 
+    def test_a_building_with_two_names(self):
+        """בית העמודים is the site and also what the folders call התבור 46."""
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().commit()
+            of = lambda *folders, **kw: P.building_of(1, "בית העמודים", folder=P.folder_building(1, folders), **kw)
+            self.assertEqual([2, 1, 1, 2, 2, None], [
+                of("אדריכלות ", "בית העמודים"), of("אדריכלות ", "התבור 44 "), of("התבור 44", "בית העמודים - תוכניות ממדים"),
+                of("התבור 46  תכנית חיזוקים"), of(building="בית העמודים"), of("אינסטצליה ")])
+            self.assertEqual(1, of("התבור 44", building="בית העמודים"))  # the project's name in the building field
+        c = self.login("sup@test")
+        self.assertIn('value="בית העמודים"', c.get("/sites/1/plans/settings").get_data(as_text=True))
+        c.post("/sites/1/plans/settings", data={"action": "buildings", "name-1": "התבור 44", "aka-1": "מגדל צפוני", "name-2": "התבור 46", "aka-2": ""})
+        self.assertEqual([("מגדל צפוני",), ("",)], self.rows("SELECT aka FROM plan_buildings"))
+        with A.app.app_context():
+            self.assertEqual(["התבור 44", ""], [P.folder_building(1, [x]) for x in ("מגדל צפוני", "בית העמודים")])
+
     def test_a_full_server_leaves_the_file_in_drive_and_never_opens_another_content(self):
         content = {"f": b"%PDF-1.4 a"}
         self.sheets[content["f"]] = sheet("תקרה", "+4.50", "1")

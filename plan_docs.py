@@ -24,7 +24,8 @@ intake = None  # plan_intake, which counts how the intake goes, set by register(
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plan_buildings (
-  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, key TEXT DEFAULT '', name TEXT NOT NULL
+  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, key TEXT DEFAULT '', name TEXT NOT NULL,
+  aka TEXT  -- another name of the building in folders and files; NULL = never set by hand, see KNOWN_AKA
 );
 CREATE TABLE IF NOT EXISTS plan_levels (  -- a floor named by hand for a relative level of a building
   site_id INTEGER NOT NULL, building_id INTEGER NOT NULL, rel REAL NOT NULL, floor_key TEXT, label TEXT, PRIMARY KEY(building_id, rel)
@@ -144,17 +145,41 @@ def buildings(site_id):
     return d.execute("SELECT * FROM plan_buildings WHERE site_id=? ORDER BY id", (site_id,)).fetchall()
 
 
-def building_of(site_id, *texts):
-    """The building a file names, by its name or number; the only one when the site has one; None when it is not clear."""
+KNOWN_AKA = {"התבור 46": "בית העמודים"}  # said by the user, 2026-12-23
+
+
+def aka_of(b):
+    return KNOWN_AKA.get(R.clean(b["name"]), "") if b["aka"] is None else b["aka"]
+
+
+def folder_building(site_id, folders):
+    """The building the folders of a file name, the innermost first. Another name (which may be the name of the whole site
+    too) counts only when no folder says the building's own name."""
+    rows = buildings(site_id)
+    for name_of in (lambda b: b["name"], aka_of):
+        for folder in reversed(folders):
+            t = R.norm_title(folder)
+            hit = [b for b in rows if R.norm_title(name_of(b)) and R.norm_title(name_of(b)) in t]
+            if len(hit) == 1:
+                return hit[0]["name"]
+    return ""
+
+
+def building_of(site_id, *texts, building="", folder=""):
+    """The building a file names, by its name or number; the only one when the site has one; None when it is not clear.
+    Another name of a building is looked for only where a building is named, never in a project or a title: there it can
+    be the name of the whole site."""
     rows = buildings(site_id)
     if len(rows) == 1:
         return rows[0]["id"]
-    for text in texts:
+    for text in (building, folder, *texts):
         t = R.norm_title(text)
         hit = [b["id"] for b in rows if t and (R.norm_title(b["name"]) in t or (b["key"] and re.search(rf"(?<!\d){re.escape(b['key'])}(?!\d)", t)))]
         if len(hit) == 1:
             return hit[0]
-    return None
+    t = R.norm_title(building)
+    hit = [b["id"] for b in rows if R.norm_title(aka_of(b)) and R.norm_title(aka_of(b)) in t]
+    return hit[0] if len(hit) == 1 else None
 
 
 def doc_floors(f):
@@ -490,7 +515,7 @@ def place(eid, f, how="", trouble=""):
         reasons.append(["kind", "לא ברור אם זו תוכנית, רשימה, נספח או מפרט"])
     if f["title"] and not f["discipline"]:
         reasons.append(["discipline", "התחום לא נמצא בקובץ"])
-    bid = building_of(e["site_id"], f["building"], hints.get("folder_building", ""), f["project"], f["title"], e["original_name"])
+    bid = building_of(e["site_id"], f["project"], f["title"], e["original_name"], building=f["building"], folder=hints.get("folder_building", ""))
     if bid is None and f["kind"] in ("תוכנית", "רשימה"):
         reasons.append(["building", "לא ברור לאיזה בניין הקובץ שייך"])
     if how == "claude" and f["title"]:
@@ -928,8 +953,9 @@ def path_hints(site_id, folders):
             out["folder_discipline"] = disc
         if name.strip() in R.TRACKS:
             out["folder_track"] = name.strip()
-        if any(R.norm_title(b["name"]) and R.norm_title(b["name"]) in R.norm_title(name) for b in buildings(site_id)):
-            out["folder_building"] = name
+    named = folder_building(site_id, folders)
+    if named:
+        out["folder_building"] = named
     return out
 
 
