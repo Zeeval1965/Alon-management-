@@ -10,8 +10,6 @@ TRACKS = ("ביצוע", "היתר")
 STAGES = ("לא מוגדר", "פנימי", "לעיון", "להתייחסות יועצים", "לאישור", "למכרז", "לביצוע")
 EXECUTION = "לביצוע"
 SAME_FLOOR = 0.35      # two levels closer than this (concrete and finish) are one floor
-GROUND_WITHIN = 1.2    # the level nearest to ±0.00, up to this far, is the ground floor
-FLOOR_GAP = 5.5        # a bigger step means a floor is missing between two levels: the count stops there
 FILE_DATE_GAP = 30     # days between the date in the file's name and every date inside it, before it is worth asking
 
 _MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
@@ -301,37 +299,19 @@ def compare(new, old):
 # ---------- floors of a building from its levels ----------
 
 def floor_rows(levels, named):
-    """The floors of one building, top down, from relative levels and floor keys set by hand.
-    levels: [float]; named: [{'rel', 'key', 'label'}] (set by the supervisor, or named beside the level on a sheet).
-    Each row: {'rel', 'key', 'label', 'by'}; by = 'hand' or 'order' (counted from the ground floor), '' = not known."""
+    """The floors of one building, top down, from the levels its plans write.
+    levels: [float]; named: [{'rel', 'key', 'label'}] (named on a plan of that level, or corrected by the supervisor).
+    Each row: {'rel', 'key', 'label', 'all'}. A floor no plan names keeps an empty key: it is never counted by order."""
     rows = []
     for rel in sorted(list(levels) + [n["rel"] for n in named if n.get("rel") is not None]):
         if rows and rel - rows[-1]["all"][0] <= SAME_FLOOR:
             rows[-1]["all"].append(rel)
         else:
-            rows.append({"all": [rel], "key": "", "label": "", "by": ""})
+            rows.append({"all": [rel], "key": "", "label": ""})
     for r in rows:
         r["rel"] = max(set(r["all"]), key=r["all"].count)
         n = next((n for n in reversed(named)  # the last one wins: set by the supervisor over written on a plan
                   if n.get("rel") is not None and any(abs(n["rel"] - x) < 0.02 for x in r["all"])), None)
         if n:
-            r.update(key=n.get("key") or "", label=n.get("label") or "", by="hand", rel=n["rel"])
-    if rows:
-        g = next((i for i, r in enumerate(rows) if r["key"] == "g"), None)
-        if g is None:
-            i = min(range(len(rows)), key=lambda i: abs(rows[i]["rel"]))
-            if abs(rows[i]["rel"]) <= GROUND_WITHIN and not rows[i]["key"]:
-                rows[i].update(key="g", by="order")
-                g = i
-        if g is not None:
-            used = {r["key"] for r in rows if r["by"] == "hand"}
-            for step, name in ((1, "f"), (-1, "b")):
-                i, n = g + step, 1
-                while 0 <= i < len(rows) and abs(rows[i]["rel"] - rows[i - step]["rel"]) <= FLOOR_GAP:
-                    if rows[i]["by"] == "hand":
-                        m = re.fullmatch(name + r"(\d+)", rows[i]["key"])
-                        n = int(m.group(1)) if m else n
-                    elif f"{name}{n}" not in used:
-                        rows[i].update(key=f"{name}{n}", by="order")
-                    i, n = i + step, n + 1
+            r.update(key=n.get("key") or "", label=n.get("label") or "", rel=n["rel"])
     return rows[::-1]

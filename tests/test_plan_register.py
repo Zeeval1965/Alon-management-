@@ -53,9 +53,9 @@ class Rules(AppTestCase):
         self.assertEqual(["פריט 2.10B: בטבלה 112x205, בגיליון הפריט 112/143", "פריט 1.12B: כמות 2 בטבלה, סימון אחד בתוכנית"], [i["text"] for i in got])
         self.assertTrue(all(i["order"] for i in got))
 
-    def test_floor_names_by_order_stop_at_a_gap(self):
-        rows = R.floor_rows([-8.25, -4.55, 0.10, 4.5, 7.8, 17.73], [])
-        self.assertEqual(["", "f2", "f1", "g", "b1", "b2"], [r["key"] for r in rows])
+    def test_floors_are_never_named_by_order(self):
+        rows = R.floor_rows([-4.55, 0.10, 4.5, 7.8], [{"rel": 0.1, "key": "g", "label": ""}])
+        self.assertEqual([(7.8, ""), (4.5, ""), (0.1, "g"), (-4.55, "")], [(r["rel"], r["key"]) for r in rows])
         self.assertEqual("roof", R.floor_rows([0.1, 4.5], [{"rel": 4.5, "key": "roof", "label": ""}])[0]["key"])
         self.assertEqual([""], [r["key"] for r in R.floor_rows([7.8], [])])
 
@@ -111,8 +111,23 @@ class Register(AppTestCase):
         self.assertEqual("pending", self.states()[2][2])
         c.post("/sites/1/plans/approve", data={"edition": ["2", "3"]})
         html = c.get("/sites/1/plans").get_data(as_text=True)
-        for words in ("קרקע", "קומה 1", "+4.50", "19.20", "14.80", "10.15", "מרתף"):
+        for words in ("+4.50", "19.20", "14.80", "10.15"):
             self.assertIn(words, html)
+        for words in ("<b>קומה", "<b>מרתף", "<b>קרקע"):  # no plan names the floors: the level stands for the name
+            self.assertNotIn(words, html)
+
+    def test_floor_name_comes_from_the_words_of_a_plan(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תכנית תקרה במפלס +4.50", "+4.50", "1"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("תכנית קומה 2", "+4.50", "A-1", office="אדריכלי דוגמה", discipline="אדריכל"), "b.pdf")
+        self.confirm(c, 2)
+        self.assertIn("<b>קומה 2</b>", c.get("/sites/1/plans").get_data(as_text=True))
+        self.send(c, sheet("תכנית קומה 3", "+4.50", "E-1", office="חשמל דוגמה", discipline="חשמל"), "c.pdf")
+        self.confirm(c, 3)
+        html = c.get("/sites/1/plans").get_data(as_text=True)  # two plans disagree: no name is picked
+        self.assertNotIn("<b>קומה 2</b>", html)
+        self.assertNotIn("<b>קומה 3</b>", html)
 
     def test_height_is_never_carried_over(self):
         c = self.login("sup@test")

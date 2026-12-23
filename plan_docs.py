@@ -171,7 +171,10 @@ def building_floors(site_id, b):
         if not any(x["id"] == r["id"] for x in found):  # the valid edition speaks for its plan; before the first approval, the waiting one
             found.append({"id": r["id"], "level": r["level"], "title": r["title"], "f": json.loads(r["fields"] or "{}")})
     named = []
-    for x in found:  # a floor's name written beside its level on a plan
+    for x in found:  # a floor's name, as a plan of that level writes it: in its title or text, or beside the level
+        keys = doc_floors(x["f"])
+        if x["level"] is not None and len(keys) == 1:
+            named.append({"rel": x["level"], "key": keys[0], "label": ""})
         for lv in x["f"].get("levels") or []:
             keys = core.floors_in(lv.get("name") or "")
             if len(keys) == 1:
@@ -183,7 +186,7 @@ def building_floors(site_id, b):
     rows = R.floor_rows(levels, [n for n in named if any(abs(n["rel"] - v) < 0.02 for v in levels)] + by_hand)
     for r in rows:
         here = [x for x in found if x["level"] is not None and any(abs(x["level"] - v) < 0.02 for v in r["all"])]
-        r["name"] = floor_label(r["key"], r["label"]) or "קומה לא מזוהה"
+        r["name"] = floor_label(r["key"], r["label"])  # '' = no plan names it: the level stands for it
         r["level"], r["abs"], r["abs_from"] = R.level_text(r["rel"]), None, ""
         for x in here:
             height = R.height_of(x["f"], x["level"])
@@ -211,8 +214,16 @@ def _row_of(rows, level):
     return next((r for r in rows if level is not None and any(abs(x - level) < 0.02 for x in r["all"])), None)
 
 
-def _sort_no(key, rel=None):
-    return core.FLOOR_ORDER(key) if key else (rel or 0) / 3.3
+def _height_no(row, rows):
+    """Where a floor stands in the section: by its level; one known only by name, next to the named floors around it."""
+    if row["rel"] is not None:
+        return row["rel"], 0
+    no = core.FLOOR_ORDER(row["key"])
+    if row["key"] in ("roof", "raft"):
+        return no * 100, no
+    known = [(core.FLOOR_ORDER(r["key"]), r["rel"]) for r in rows if r["key"] and r["rel"] is not None]
+    under, over = [rel for n, rel in known if n < no], [rel for n, rel in known if n > no]
+    return (max(under) + 0.01 if under else min(over) - 0.01 if over else no * 3.3), no
 
 
 # ---------- taking a file in ----------
@@ -783,11 +794,11 @@ def building_view(site_id, b, plans, many):
                 k = p["floors"][0]
                 if k not in by_key:
                     by_key[k] = {"key": k, "name": floor_label(k), "rel": None, "level": "", "abs": None, "abs_from": "", "low": core._floor_zone(k) == "basement",
-                                 "by": "name", "plans": [], "all": []}
+                                 "plans": [], "all": []}
                     rows.append(by_key[k])
                 row = by_key[k]
         (row["plans"] if row else groups.setdefault(_group_of(p), [])).append(p)
-    rows.sort(key=lambda r: _sort_no(r["key"], r["rel"]), reverse=True)
+    rows.sort(key=lambda r: _height_no(r, rows), reverse=True)
     lists = [p for p in mine if p["kind"] == "רשימה" and p["current"] and p["floors"]]
     missing = []
     for trade in sorted({p["discipline"] for p in lists}):
@@ -796,8 +807,7 @@ def building_view(site_id, b, plans, many):
         if gaps:
             missing.append({"trade": trade, "floors": gaps})
     return {"b": b, "up": [r for r in rows if not r["low"]], "low": [r for r in rows if r["low"]],
-            "groups": [(name, groups[name]) for name in GROUPS if name in groups], "missing": missing, "many": many, "n": len(mine),
-            "guess": any(r["by"] == "order" for r in rows)}
+            "groups": [(name, groups[name]) for name in GROUPS if name in groups], "missing": missing, "many": many, "n": len(mine)}
 
 
 def plan_links_for(site_id, building_key, floors):
