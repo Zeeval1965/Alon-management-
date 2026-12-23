@@ -602,7 +602,7 @@ class Register(AppTestCase):
     def test_the_folders_of_an_architect(self):
         """discipline / building / {OLD, sets, lists, details}: the folder fills only what the sheet does not say."""
         with A.app.app_context():
-            hints = {n: P.path_hints(1, ["התבור 44", n], "אדריכלות") for n in ("רשימות", "סט לביצוע 2026", "פרטים יניב")}
+            hints = {n: P.path_hints(1, ["התבור 44", n], "אדריכלות") for n in ("רשימות", "סט לביצוע 2026", "פרטים דני")}
         self.assertEqual({"אדריכל"}, {h["folder_discipline"] for h in hints.values()})
         self.assertEqual(1, len({h.get("folder_building") for h in hints.values()}))
         self.assertEqual(["רשימה", None, None], [h.get("folder_kind") for h in hints.values()])
