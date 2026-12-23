@@ -82,6 +82,8 @@ NEW_DAYS = 7
 GROUPS = ("חזיתות וחתכים", "מדרגות ופרטים", "תוכניות נוספות", "רשימות, נספחים ומפרטים")
 DEFAULT_LINKS = [["אדריכל", "רשימה", ""], ["אדריכל", "נספח", ""]]
 STALE_READ_MINUTES = 20
+RETRY_MINUTES = 5      # a file the reading service did not answer for is tried again after this long
+WAIT_LIMIT_MINUTES = 45  # a file that found no free memory for this long goes to a person
 SCAN_EVERY_MINUTES = 55
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
@@ -363,6 +365,10 @@ def edition_bytes(e):
 
 # ---------- reading in the background ----------
 
+def _minutes_ago(n):
+    return (dt.datetime.now() - dt.timedelta(minutes=n)).isoformat(timespec="minutes")
+
+
 def stopped():
     """The intake was stopped by a person, or in the server's settings (PLAN_INTAKE_OFF=1), for all the sites."""
     return os.environ.get("PLAN_INTAKE_OFF", "").strip() not in ("", "0") or bool(db().execute("SELECT 1 FROM app_settings WHERE key=? AND value='1'", (STOP_KEY,)).fetchone())
@@ -375,7 +381,7 @@ def set_stopped(on):
 
 def _claim():
     d = db()
-    stale = (dt.datetime.now() - dt.timedelta(minutes=STALE_READ_MINUTES)).isoformat(timespec="minutes")
+    stale = _minutes_ago(STALE_READ_MINUTES)
     r = d.execute("SELECT id FROM plan_editions WHERE state='reading' AND (read_started IS NULL OR read_started<?) ORDER BY id LIMIT 1", (stale,)).fetchone()
     if r is None:
         return None
@@ -430,7 +436,7 @@ def read_edition(e):
     """Reads one file and puts it in its place. A file that cannot be read goes to the supervisor with the reason.
     False when the reading service did not answer."""
     raw, how, trouble, answered = {}, "", "", True
-    finished = lambda: db().execute("UPDATE plan_editions SET read_starts=0 WHERE id=?", (e["id"],))  # it ended, well or not: the server stood
+    finished = lambda: db().execute("UPDATE plan_editions SET read_starts=0, wait_since=NULL WHERE id=?", (e["id"],))  # it ended, well or not: the server stood
     hint = " ".join(r["hint"] for r in db().execute("SELECT hint FROM plan_offices WHERE site_id=? ORDER BY confirmed_at DESC LIMIT 10", (e["site_id"],)) if r["hint"])
     try:
         data = edition_bytes(e) if (e["read_starts"] or 0) <= MAX_STARTS else None
@@ -445,14 +451,20 @@ def read_edition(e):
         trouble = TOO_HEAVY
     except plan_reader.ServerBusy as exc:
         core.app.logger.warning("plan %s waits: %s", e["id"], exc)
-        db().execute("UPDATE plan_editions SET read_started=NULL, read_starts=0 WHERE id=?", (e["id"],))
-        db().commit()
-        return False
+        if not e["wait_since"] or e["wait_since"] > _minutes_ago(WAIT_LIMIT_MINUTES):
+            db().execute("UPDATE plan_editions SET read_started=NULL, read_starts=0, wait_since=COALESCE(wait_since,?) WHERE id=?", (_now(), e["id"]))
+            db().commit()
+            return False
+        trouble = "לא היה בשרת מספיק זיכרון פנוי לקריאת הקובץ. אפשר לנסות שוב או למלא ידנית"
+    except plan_reader.NoSecondTry as exc:
+        core.app.logger.warning("plan %s was read to no use: %s", e["id"], exc)
+        trouble = "הקובץ נקרא ולא התקבלו ממנו פרטים, או שהקריאה ארכה יותר מדי. יש למלא את הפרטים ידנית"
     except plan_reader.ReaderUnavailable as exc:
         core.app.logger.warning("plan %s was not read: %s", e["id"], exc)
         answered = False
-        if intake.try_later(e["id"]):  # stays in line: _claim takes it again after STALE_READ_MINUTES
+        if intake.try_later(e["id"]):  # stays in line: _claim takes it again after RETRY_MINUTES
             finished()
+            db().execute("UPDATE plan_editions SET read_started=? WHERE id=?", (_minutes_ago(STALE_READ_MINUTES - RETRY_MINUTES), e["id"]))
             db().commit()
             return False
         trouble = "קריאת הקובץ לא הצליחה כרגע. אפשר לנסות שוב או למלא ידנית"

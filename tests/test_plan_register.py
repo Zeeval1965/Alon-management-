@@ -532,6 +532,55 @@ class Register(AppTestCase):
                     self.assertFalse(P.read_edition(P._claim()))
             self.assertEqual(("reading", 0), tuple(d.execute("SELECT state, read_starts FROM plan_editions").fetchone()))
 
+    def test_no_file_stays_in_reading_for_ever(self):
+        """No free memory, no answer, or a reading that gave nothing: each ends with a person, and the screens say what it waits for."""
+        c = self.login("sup@test")
+        with mock.patch.object(P, "kick_reader"):
+            self.send(c, sheet("תקרה", "+4.50", "1"), "a.pdf")
+        row = lambda: A.db().execute("SELECT state, reasons, wait_since, read_started FROM plan_editions").fetchone()
+
+        def once(trouble):
+            with mock.patch.object(plan_reader, "read", side_effect=trouble):
+                P.read_edition(P._claim())
+            return row()
+
+        def again():
+            A.db().execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, wait_since=NULL")
+            A.db().execute("UPDATE plan_intake SET state='reading', tries=0, done_at=NULL")
+            A.db().commit()
+
+        def pages():
+            with mock.patch.object(P, "kick_reader"):
+                return [c.get(u).get_data(as_text=True) for u in ("/sites/1/plans", "/sites/1/plans/intake")]
+        with A.app.app_context():
+            self.assertEqual("reading", once(plan_reader.ServerBusy("x"))["state"])
+            for html in pages():
+                self.assertIn("מחכה לזיכרון פנוי", html)
+                self.assertNotIn("נשארו כמה דקות", html)
+            A.db().execute("UPDATE plan_editions SET wait_since=?", (P._minutes_ago(P.WAIT_LIMIT_MINUTES + 1),))
+            r = once(plan_reader.ServerBusy("x"))
+            self.assertEqual(("review", None), (r["state"], r["wait_since"]))
+            self.assertIn("זיכרון פנוי", r["reasons"])
+            again()  # read once and to no use: not paid for again
+            with mock.patch.object(P.intake, "BIG_BATCH", 1):
+                self.assertIn("יש למלא את הפרטים ידנית", once(plan_reader.NoSecondTry("x"))["reasons"])
+                again()  # no answer: tried again in a few minutes, three times in all
+                for n in (2, 3):
+                    self.assertEqual("reading", once(plan_reader.ReaderUnavailable("x"))["state"])
+                    self.assertIsNone(P._claim())
+                    for html in pages():
+                        self.assertIn(f"ניסיון {n} מתוך 3", html)
+                    A.db().execute("UPDATE plan_editions SET read_started=?", (P._minutes_ago(P.STALE_READ_MINUTES + 1),))
+                self.assertEqual("review", once(plan_reader.ReaderUnavailable("x"))["state"])
+            again()
+            P._claim()
+            A.db().execute("UPDATE plan_editions SET read_started=?", (P._minutes_ago(6),))
+            A.db().commit()
+            self.assertIn("בקריאה מאז", pages()[0])
+        with mock.patch.object(P, "kick_reader") as kick:  # the plans page, left open, goes on with the file by itself
+            self.assertEqual({"n": 1, "slow": 1}, c.get("/sites/1/plans/reading").get_json())
+            kick.assert_called_once()
+
     def test_the_intake_can_be_stopped(self):
         content = {f"f{i}": b"%PDF-1.4 " + str(i).encode() for i in range(3)}
         for i, x in enumerate(content.values()):

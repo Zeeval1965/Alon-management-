@@ -13,6 +13,7 @@ PACE_MINUTES = 30         # the pace is measured over the last half hour
 STUCK_MINUTES = 15        # nothing moved for this long while files wait: say so
 BIG_BATCH = 10            # from here on a file the reading service did not answer for is tried again by itself
 MAX_TRIES = 3
+SLOW_MINUTES = 4          # most files are read in a minute or two: from here on the screen says what one waits for
 
 
 def now():
@@ -119,13 +120,31 @@ def pace(rows, at=None):
     return n / minutes * 60 if n >= 3 and minutes >= 1 else None
 
 
+def _slow(r, at):
+    """Why a file is still not read, in words, once it takes longer than usual; '' before that. The time it says is when
+    the file goes to a person at the latest."""
+    if r["now_state"] != "reading":
+        return ""
+    when = lambda text, minutes: _clock(dt.datetime.fromisoformat(text) + dt.timedelta(minutes=minutes)).strftime("%H:%M")
+    if r["wait_since"]:
+        return f"מחכה לזיכרון פנוי בשרת. אם לא יתפנה עד {when(r['wait_since'], P.WAIT_LIMIT_MINUTES)}, יעבור לבדיקה ידנית"
+    if not r["read_started"]:
+        return ""
+    past = (at - dt.datetime.fromisoformat(r["read_started"])).total_seconds() / 60
+    most = P.plan_reader.CHILD_SECONDS // 60
+    if past >= most:  # nobody reads it now: _claim takes it when its time comes
+        again = when(r["read_started"], P.STALE_READ_MINUTES)
+        return f"הקריאה לא הצליחה, ניסיון {r['tries'] + 1} מתוך {MAX_TRIES} אחרי {again}" if r["tries"] else f"הקריאה נקטעה, ותתחיל שוב אחרי {again}"
+    return f"בקריאה מאז {when(r['read_started'], 0)}. אם לא תסתיים עד {when(r['read_started'], most)}, יעבור לבדיקה ידנית" if past >= SLOW_MINUTES else ""
+
+
 def progress(site_id):
     """The last batch of the site in numbers, or None when nothing was ever taken in this way."""
     d = P.db()
     last = d.execute("SELECT MAX(batch) FROM plan_intake WHERE site_id=?", (site_id,)).fetchone()[0]
     if last is None:
         return None
-    rows = d.execute("""SELECT i.*, e.state AS now_state, e.fields, e.reasons, e.title AS e_title, e.file_path FROM plan_intake i LEFT JOIN plan_editions e ON e.id=i.edition_id
+    rows = d.execute("""SELECT i.*, e.state AS now_state, e.fields, e.reasons, e.title AS e_title, e.file_path, e.read_started, e.wait_since FROM plan_intake i LEFT JOIN plan_editions e ON e.id=i.edition_id
                         WHERE i.site_id=? AND i.batch=? ORDER BY i.id""", (site_id, last)).fetchall()
     of = lambda *states: [r for r in rows if r["state"] in states]
     wanted = [r for r in rows if r["state"] != "skipped"]
@@ -136,7 +155,8 @@ def progress(site_id):
            "same": len(of("same")), "pct": int(100 * (len(wanted) - len(left)) / len(wanted)) if wanted else 100,
            "started": _clock(dt.datetime.fromisoformat(rows[0]["found_at"])), "moved": _clock(dt.datetime.fromisoformat(moved)), "at": _clock(at),
            "speed": max(round(speed), 1) if speed else None, "left_words": "", "until": None, "stuck": bool(left) and moved < _ago(STUCK_MINUTES)}
-    if left and speed and not out["stuck"]:
+    out["slow"] = [{"name": r["name"], "why": why} for r in left for why in [_slow(r, at)] if why]
+    if left and speed and not out["stuck"] and len(out["slow"]) < len(left):  # the pace says nothing about files that are held up
         minutes = len(left) / speed * 60
         out.update(left_words=time_left(minutes), until=_clock(at + dt.timedelta(minutes=minutes)))
     live = [r["now_state"] for r in rows if r["state"] in ("read", "unread")]

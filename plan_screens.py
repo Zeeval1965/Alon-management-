@@ -59,8 +59,8 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 <div class="pl-top">{% if views|length > 1 %}<nav class="pl-seg" aria-label="בניין">{% for b in views %}<a href="{{ url_for('plans_view', site_id=s['id'], b=b['id']) }}"{% if b['id'] == v.b['id'] %} aria-current="page"{% endif %}>{{ b['name'] }}</a>{% endfor %}</nav>{% endif %}
 {% if manage %}<span class="sp">{% if intake %}<a href="{{ url_for('plan_intake_view', site_id=s['id']) }}">קצב הקליטה</a> &nbsp; {% endif %}<a href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a></span>{% endif %}</div>
 {% if intake and intake.left %}<a class="pl-box in-mini" href="{{ url_for('plan_intake_view', site_id=s['id']) }}"><b>{{ intake.done }} מתוך {{ intake.total }} קבצים עברו קליטה</b>{% if intake.left_words %} <span>נשארו {{ intake.left_words }}</span>{% endif %}<span class="in-bar"><i style="width:{{ intake.pct }}%"></i></span></a>{% endif %}
-{% if reading and not (intake and intake.left > 5) %}<p class="pl-box" role="status" id="pl-read">{{ 'קובץ אחד בקריאה' if reading == 1 else reading ~ ' קבצים בקריאה' }}. הדף יתעדכן לבד.</p>
-<script>(function(){function t(){fetch({{ url_for('plans_reading', site_id=s['id'])|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.n<{{ reading }})location.reload();else setTimeout(t,6000)}).catch(function(){setTimeout(t,20000)})}setTimeout(t,5000)})();</script>{% endif %}
+{% if reading and not (intake and intake.left > 5) %}<p class="pl-box" role="status" id="pl-read">{{ 'קובץ אחד בקריאה' if reading == 1 else reading ~ ' קבצים בקריאה' }}. הדף יתעדכן לבד.{% for x in (intake.slow if intake else []) %}<br><small><bdi>{{ x.name }}</bdi>: {{ x.why }}</small>{% endfor %}</p>
+<script>(function(){function t(){fetch({{ url_for('plans_reading', site_id=s['id'])|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.n<{{ reading }}||d.slow>{{ intake.slow|length if intake else 0 }}&&{{ 'true' if manage else 'false' }})location.reload();else setTimeout(t,6000)}).catch(function(){setTimeout(t,20000)})}setTimeout(t,5000)})();</script>{% endif %}
 {% if counts.check or counts.wait or counts.new %}<div class="pl-do">
 {% for k, name in (('check', 'לברר'), ('wait', 'מחכות לאישור'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=v.b['id'] if v, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
 {% if show == 'wait' %}<section class="pl-box"><h2>מחכות לאישור מפקח</h2>
@@ -171,6 +171,7 @@ INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ 0 if stopped els
 {% else %}<dl class="pl-facts"><div><dt>קצב</dt><dd>{{ i.speed ~ ' קבצים בשעה' if i.speed else 'נמדד אחרי הקבצים הראשונים' }}</dd></div>
 <div><dt>זמן שנשאר</dt><dd>{{ i.left_words or 'עוד לא ידוע' }}</dd></div>{% if i.until %}<div><dt>סיום משוער</dt><dd>{{ i.until.strftime('%H:%M') }}{% if i.until.date() != i.at.date() %}, {{ i.until.strftime('%d.%m.%y') }}{% endif %}</dd></div>{% endif %}</dl>{% endif %}
 <p class="note">התחיל ב-{{ i.started.strftime('%H:%M, %d.%m.%y') }}{% if i.left %} · {% if i.found %}{{ i.found }} מחכים להורדה מהדרייב, {% endif %}{{ i.reading }} מחכים לקריאה · עודכן ב-{{ i.at.strftime('%H:%M:%S') }}{% endif %}</p>
+{% for x in i.slow %}<p class="in-warn"><bdi>{{ x.name }}</bdi>: {{ x.why }}</p>{% endfor %}
 {% if manage and i.left and i.stuck and drive and i.found %}<form method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}"><button>להמשיך את הקליטה</button></form>{% endif %}
 {% if not reader_ok %}<p class="in-warn">קריאת תוכניות אוטומטית לא מופעלת בשרת. הקבצים נשמרים, ואת הפרטים יש למלא ידנית.</p>{% endif %}
 {% if i.drive_only %}<p class="in-warn">המקום בשרת נגמר. {{ i.drive_only }} קבצים נפתחים ישירות מהדרייב, ואין להם עותק נוסף.</p>{% endif %}</section>
@@ -333,7 +334,9 @@ def plans_view(site_id):
 
 
 def plans_reading(site_id):
-    return jsonify(n=P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0])
+    P.kick_reader()  # a file that waits for another try is taken up when its time comes, also while this page only stays open
+    n = P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0]
+    return jsonify(n=n, slow=len((I.progress(site_id) or {"slow": []})["slow"]) if n else 0)
 
 
 def plan_upload(site_id):
