@@ -336,7 +336,7 @@ class Register(AppTestCase):
                 {"id": "f2", "name": "o.pdf", "size": "12", "md5Checksum": "m2", "folders": ["קונסטרוקטור", "OLD"]},
                 {"id": "f3", "name": "x.zip", "size": "1", "md5Checksum": "m3", "folders": []}]
         c = self.login("sup@test")
-        with mock.patch.object(P.drive_storage, "can_read", return_value=True), mock.patch.object(P.drive_storage, "list_tree", return_value=tree), \
+        with mock.patch.object(P.drive_storage, "can_read", return_value=True), mock.patch.object(P.drive_storage, "folder_name", return_value="בית"), mock.patch.object(P.drive_storage, "list_tree", return_value=tree), \
                 mock.patch.object(P.drive_storage, "download", side_effect=lambda i: content[i]):
             c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "https://drive.google.com/drive/folders/1AbCdEfGhIjKl?usp=sharing"})
             c.post("/sites/1/plans/scan")
@@ -361,7 +361,7 @@ class Register(AppTestCase):
             return P.intake.progress(site)
 
     def drive(self, tree, content):
-        for p in (mock.patch.object(P.drive_storage, "can_read", return_value=True), mock.patch.object(P.drive_storage, "list_tree", side_effect=lambda i: list(tree)),
+        for p in (mock.patch.object(P.drive_storage, "can_read", return_value=True), mock.patch.object(P.drive_storage, "folder_name", return_value="בית"), mock.patch.object(P.drive_storage, "list_tree", side_effect=lambda i: list(tree)),
                   mock.patch.object(P.drive_storage, "download", side_effect=lambda i: content[i])):
             p.start()
             self.addCleanup(p.stop)
@@ -452,14 +452,131 @@ class Register(AppTestCase):
             self.assertIn("המפתח של גוגל לא תקין", page)
             self.assertIn(why, page)
 
+    def test_the_intake_screen_says_why_nothing_came(self):
+        from googleapiclient.errors import HttpError
+        c = self.login("sup@test")
+        page = lambda: c.get("/sites/1/plans/intake").get_data(as_text=True)
+        self.assertIn("לא הוגדרה לאתר תיקייה", page())
+        self.drive([], {})
+
+        def answer(status, body):
+            return mock.patch.object(P.drive_storage, "folder_name", side_effect=HttpError(mock.Mock(status=status, reason="x"), json.dumps({"error": {"message": body}}).encode()))
+        with answer(403, "Google Drive API has not been used in project 5 before or it is disabled."):
+            html = c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"}, follow_redirects=True).get_data(as_text=True)
+        for words in ("הסריקה נכשלה", "Google Drive API לא מופעל", "console.cloud.google.com/apis/library/drive", "סרוק עכשיו"):
+            self.assertIn(words, html)  # saving the link scans at once and leads to the answer
+        self.assertIn("להפעלה בגוגל", c.get("/sites/1/plans/settings").get_data(as_text=True))
+        with A.app.app_context():  # the server's clock is UTC, the people's is not
+            row = {"folder_id": "x", "last_scan": "2026-12-23T21:36", "last_result": "2 קבצים חדשים"}
+            with mock.patch.object(P.intake, "_clock", side_effect=lambda w: w + dt.timedelta(hours=2)):
+                self.assertEqual({"kind": "done", "words": "2 קבצים חדשים", "at": "23.12.26 23:36"}, P.scan_state(row))
+        for status, words in ((404, "אין גישה לתיקייה"), (503, "גוגל לא זמין")):
+            with answer(status, "File not found: ."):
+                self.assertIn(words, c.post("/sites/1/plans/scan", follow_redirects=True).get_data(as_text=True))
+        self.assertNotIn("console.cloud", page())
+        self.assertIn("אין קבצים בתיקייה", c.post("/sites/1/plans/scan", follow_redirects=True).get_data(as_text=True))
+        with A.app.app_context():
+            A.db().execute("UPDATE plan_drive SET last_result=NULL")
+            A.db().commit()
+        self.assertIn("נקטעה", page())
+
+    def test_a_linked_folder_of_one_discipline(self):
+        with A.app.app_context():
+            self.assertEqual("קונסטרוקטור", P.path_hints(1, ["בית העמודים ", "קומה 2"], "קונסטרוקציה ")["folder_discipline"])
+            self.assertEqual("אדריכל", P.path_hints(1, ["אדריכלות "], "קונסטרוקציה ")["folder_discipline"])
+
+    def test_scans_asked_for_during_a_scan_are_done_after_it(self):
+        ran = []
+        with A.app.app_context(), mock.patch.dict(A.app.config, TESTING=False), mock.patch.object(P, "kick_reader"), mock.patch.object(P.threading, "Thread"), \
+                mock.patch.object(P, "scan_drive", side_effect=lambda i: ran.append(i) or (i == 1 and P.start_scan([2, 2]))):
+            P.start_scan([1])
+            P._scan_job()
+        self.assertEqual(([1, 2], [], False), (ran, P._scan_wanted, P._scan_lock.locked()))
+
+    def test_a_file_is_read_in_a_process_of_its_own(self):
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        page = canvas.Canvas(buf, pagesize=(3370, 2384))
+        page.drawString(100, 100, "sheet no: K-12")
+        page.save()
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+            self.assertEqual(("K-12", "text"), (lambda got: (got[0]["sheet_no"], got[1]))(plan_reader.read_apart(buf.getvalue(), ".pdf")))
+            with self.assertRaises(plan_reader.ReaderUnavailable):
+                plan_reader.read_apart(b"%PDF-1.4 broken", ".pdf")
+            with mock.patch.object(plan_reader, "CHILD_MB", 1), self.assertRaises(plan_reader.TooHeavy):
+                plan_reader.read_apart(buf.getvalue(), ".pdf")
+        with mock.patch.object(plan_reader, "memory_left", return_value=100), self.assertRaises(plan_reader.ServerBusy):
+            plan_reader.read_apart(buf.getvalue(), ".pdf")
+
+    def test_a_file_that_takes_the_server_down_is_not_read_forever(self):
+        """The server went down in the middle twice: the third time the file goes to a person. A busy server only waits."""
+        c = self.login("sup@test")
+        with mock.patch.object(P, "kick_reader"):
+            self.send(c, sheet("תקרה", "+4.50", "1"), "a.pdf")
+        with A.app.app_context():
+            d = A.db()
+            for n in (1, 2):  # started, and nothing after it
+                self.assertEqual(n, P._claim()["read_starts"])
+                self.assertIsNone(P._claim())
+                d.execute("UPDATE plan_editions SET read_started='2020-01-01T00:00'")
+            d.commit()
+            row = P._claim()
+            with mock.patch.object(plan_reader, "read", side_effect=AssertionError("must not be read")):
+                P.read_edition(row)
+            self.assertEqual("review", d.execute("SELECT state FROM plan_editions").fetchone()[0])
+            self.assertIn("כבד מדי", d.execute("SELECT reasons FROM plan_editions").fetchone()[0])
+            d.execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0")
+            for _ in range(5):
+                with mock.patch.object(plan_reader, "read", side_effect=plan_reader.ServerBusy("x")):
+                    self.assertFalse(P.read_edition(P._claim()))
+            self.assertEqual(("reading", 0), tuple(d.execute("SELECT state, read_starts FROM plan_editions").fetchone()))
+
+    def test_the_intake_can_be_stopped(self):
+        content = {f"f{i}": b"%PDF-1.4 " + str(i).encode() for i in range(3)}
+        for i, x in enumerate(content.values()):
+            self.sheets[x] = sheet(f"תוכנית {i}", "", f"A{i}")
+        self.drive([{"id": k, "name": k + ".pdf", "size": "9", "md5Checksum": k, "folders": []} for k in content], content)
+        c = self.login("sup@test")
+        real, seen = P.drive_storage.download, []
+
+        def fetch(i):
+            seen.append(i)
+            if len(seen) == 1:
+                P.set_stopped(True)
+            return real(i)
+        with mock.patch.object(P.drive_storage, "download", side_effect=fetch):
+            html = c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"}, follow_redirects=True).get_data(as_text=True)
+            self.assertIn("הקליטה נעצרה", html)
+            self.assertEqual((1, 2), (len(seen), self.intake()["found"]))
+            with A.app.app_context():
+                self.assertEqual([], P.scan_due())
+            c.post("/sites/1/plans/intake/stop", data={"on": "0"})
+        self.assertEqual((0, 3), (self.intake()["left"], len(seen)))
+        with mock.patch.dict(os.environ, PLAN_INTAKE_OFF="1"), A.app.app_context():
+            self.assertTrue(P.stopped())
+
+    def test_a_drive_file_goes_through_the_disk(self):
+        class Parts:
+            def __init__(self, fh, request, chunksize):
+                self.fh, self.left = fh, [b"%PDF-1.4 ", b"abc"]
+
+            def next_chunk(self):
+                self.fh.write(self.left.pop(0))
+                return None, not self.left
+        with mock.patch.object(P.drive_storage, "MediaIoBaseDownload", Parts), mock.patch.object(P.drive_storage, "_service"):
+            got = P.drive_storage.download("x")
+        self.assertEqual((b"%PDF-1.4 abc", ""), (bytes(got), P.file_problem(got, ".pdf")))
+        with A.app.app_context():
+            self.assertEqual("new", P.ingest(1, got, "a.pdf")[0])
+
     def test_a_full_server_leaves_the_file_in_drive_and_never_opens_another_content(self):
         content = {"f": b"%PDF-1.4 a"}
         self.sheets[content["f"]] = sheet("תקרה", "+4.50", "1")
         self.drive([{"id": "f", "name": "a.pdf", "size": "9", "md5Checksum": "m", "folders": [], "webViewLink": "https://drive.google.com/x"}], content)
         c = self.login("sup@test")
-        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
         with mock.patch.object(P, "_store", side_effect=OSError):
-            c.post("/sites/1/plans/scan")
+            c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
         self.assertEqual(1, self.intake()["drive_only"])
         self.assertEqual(b"%PDF-1.4 a", c.get("/plan-editions/1/file").data)
         content["f"] = b"%PDF-1.4 b"

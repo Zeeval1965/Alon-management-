@@ -7,11 +7,17 @@ account (Editor). Files are stored as root / site / discipline / file name.
 """
 import io
 import json
+import mmap
 import os
+import re
+import tempfile
+from urllib.parse import quote
 
+from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -72,6 +78,46 @@ def account_status():
         return "", str(exc)
 
 
+def api_page():
+    """Where the Drive API of the account's own Google project is turned on."""
+    try:
+        project = _account_info().get("project_id") or ""
+    except DriveNotConfigured:
+        project = ""
+    return "https://console.cloud.google.com/apis/library/drive.googleapis.com" + (f"?project={quote(project)}" if project else "")
+
+
+API_OFF = "Google Drive API לא מופעל בפרויקט של גוגל"
+
+
+def explain(exc):
+    """What went wrong in talking to Drive, in words that say what to do."""
+    if isinstance(exc, DriveNotConfigured):
+        return str(exc)
+    if isinstance(exc, HttpError):
+        code, said = exc.resp.status, exc.content.decode("utf-8", "replace")
+        if code == 403 and re.search(r"accessNotConfigured|SERVICE_DISABLED|has not been used in project", said):
+            return API_OFF
+        if code == 429 or code >= 500 or (code == 403 and re.search(r"[rR]ateLimitExceeded", said)):
+            return "גוגל לא זמין כרגע. ננסה שוב בסריקה הבאה"
+        if code in (403, 404):
+            return "אין גישה לתיקייה. יש לשתף אותה בהרשאת צפייה עם הכתובת שבהגדרות, ולבדוק שהקישור נכון"
+        return f"גוגל החזיר שגיאה {code}: {exc.reason[:150]}"
+    if isinstance(exc, RefreshError):
+        return "גוגל לא מקבל את המפתח. ייתכן שהוא נמחק. יש ליצור מפתח חדש ולהדביק אותו ב-Render"
+    if isinstance(exc, (OSError, TransportError)):
+        return "לא הייתה תקשורת עם גוגל. ננסה שוב בסריקה הבאה"
+    return f"שגיאה לא צפויה ({type(exc).__name__})"
+
+
+def folder_name(folder_id):
+    """The folder's own name. Raises when the account cannot see it (a listing of such a folder may just come back empty)."""
+    got = _service().files().get(fileId=folder_id, fields="name, mimeType", supportsAllDrives=True).execute()
+    if got.get("mimeType") != FOLDER_MIME:
+        raise DriveNotConfigured("הקישור הוא לקובץ ולא לתיקייה")
+    return got["name"]
+
+
 def list_tree(folder_id):
     """Every file under a folder, at any depth: [{id, name, size, md5Checksum, modifiedTime, webViewLink, folders}] where
     folders is the path of folder names down to the file. Read only."""
@@ -100,8 +146,13 @@ def list_tree(folder_id):
 
 
 def download(file_id):
-    """A file's content."""
-    return _service().files().get_media(fileId=file_id, supportsAllDrives=True).execute()
+    """A file's content, fetched in parts to the disk: a large file never sits whole in memory."""
+    with tempfile.TemporaryFile() as fh:
+        got, done = MediaIoBaseDownload(fh, _service().files().get_media(fileId=file_id, supportsAllDrives=True), chunksize=4 * 1024 * 1024), False
+        while not done:
+            _status, done = got.next_chunk()
+        fh.flush()
+        return mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) if fh.seek(0, os.SEEK_END) else b""
 
 
 def _root_folder_id():

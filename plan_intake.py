@@ -72,7 +72,7 @@ def retry(site_id):
     ids = [r[0] for r in d.execute("""SELECT i.edition_id FROM plan_intake i JOIN plan_editions e ON e.id=i.edition_id
                                       WHERE i.site_id=? AND i.batch=? AND i.state='unread' AND e.state='review'""", (site_id, last))]
     for eid in ids:
-        d.execute("UPDATE plan_editions SET state='reading', read_started=NULL, doc_id=NULL WHERE id=?", (eid,))
+        d.execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (eid,))
         d.execute("UPDATE plan_intake SET state='reading', why='', tries=0, done_at=NULL WHERE edition_id=?", (eid,))
     drive = [r[0] for r in d.execute("SELECT file_id FROM plan_intake WHERE site_id=? AND batch=? AND state='failed' AND file_id IS NOT NULL", (site_id, last))]
     for f in drive:

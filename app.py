@@ -700,6 +700,7 @@ def init_db():
                  # set once, when a person whose login was opened from a contacts list signs in for the first time
                  "ALTER TABLE contacts ADD COLUMN first_login_at TEXT",
                  "ALTER TABLE plan_buildings ADD COLUMN aka TEXT",
+                 "ALTER TABLE plan_editions ADD COLUMN read_starts INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN is_guest INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN guest_token_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
