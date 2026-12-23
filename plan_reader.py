@@ -64,7 +64,7 @@ do not find, or cannot read with confidence, stays "" (or an empty list): a pers
   abs is that level's height above sea level, only when it is written as such. Not every level mark inside the drawing. For a section or an elevation: the floor levels marked on its level scale.
 - floors: names of the floors the document covers (מרתף -1, קומת קרקע, קומה 3, גג), as written.
 - zero_abs: the height above sea level of ±0.00 (it differs from building to building), only when this document writes it,
-  often as one of the notes, e.g. for "±0.00=+14.70" return "14.70". When it writes different values, return "" and
+  often as one of the notes, e.g. for "±0.00=+52.35" return "52.35". When it writes different values, return "" and
   say so in mismatches.
 - report_nos: every report or job number that identifies the document itself, if there are several.
 - changes: every row of the changes (revisions) table.
