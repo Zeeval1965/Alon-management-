@@ -33,12 +33,43 @@ def can_read():
     return bool(os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip())
 
 
-def account_email():
-    """The address a site's Drive folder has to be shared with (viewer), or ''."""
+def _account_info():
+    """The key file as a dict. Forgives what a paste adds around it (quotes, a hidden mark, a name before it) and line
+    breaks that became real ones inside the key. Raises DriveNotConfigured in words that never quote the value."""
+    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not raw:
+        raise DriveNotConfigured("המפתח של גוגל לא הוגדר")
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0:
+        raise DriveNotConfigured("הודבק טקסט שאינו קובץ המפתח, או שההתחלה שלו חסרה (הקובץ מתחיל בסימן { )")
+    if end < start:
+        raise DriveNotConfigured("הסוף של קובץ המפתח חסר (הקובץ מסתיים בסימן } )")
     try:
-        return json.loads(os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "") or "{}").get("client_email", "")
+        info = json.loads(raw[start:end + 1], strict=False)
     except ValueError:
-        return ""
+        raise DriveNotConfigured("קובץ המפתח הודבק פגום: חסר בו חלק או שהשתנו בו סימנים") from None
+    if "installed" in info or "web" in info:
+        raise DriveNotConfigured("זה קובץ מסוג OAuth. צריך מפתח JSON של Service Account")
+    missing = [k for k in ("client_email", "private_key", "token_uri") if not info.get(k)]
+    if missing:
+        raise DriveNotConfigured("בקובץ המפתח חסר: " + ", ".join(missing))
+    return info
+
+
+def _credentials():
+    info = _account_info()
+    try:
+        return service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+    except Exception:  # whatever the crypto library raises; its words may quote the key
+        raise DriveNotConfigured("החלק private_key בקובץ המפתח פגום") from None
+
+
+def account_status():
+    """(the address a site's Drive folder has to be shared with, what is wrong with the key); one of them is ''."""
+    try:
+        return _credentials().service_account_email, ""
+    except DriveNotConfigured as exc:
+        return "", str(exc)
 
 
 def list_tree(folder_id):
@@ -81,15 +112,7 @@ def _root_folder_id():
 
 
 def _service():
-    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not raw:
-        raise DriveNotConfigured("GOOGLE_SERVICE_ACCOUNT_JSON לא מוגדר")
-    try:
-        info = json.loads(raw)
-    except ValueError as exc:
-        raise DriveNotConfigured("GOOGLE_SERVICE_ACCOUNT_JSON אינו JSON תקין") from exc
-    creds = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
-    return build("drive", "v3", credentials=creds, cache_discovery=False)
+    return build("drive", "v3", credentials=_credentials(), cache_discovery=False)
 
 
 def _escape_query(value):
