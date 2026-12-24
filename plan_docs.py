@@ -705,6 +705,8 @@ def save_marks(site_id, marks):
 
 def _learn(marks, f):
     for key, val in (("names", f.get("project")), ("names", f.get("address")), ("jobs", f.get("job_no"))):
+        if key == "jobs" and re.fullmatch(r"(\d)\1{2,}", val or ""):
+            continue  # '9999' stands where an office has no number yet: it would fit plans of its other projects
         if val and val not in marks[key] and not (key == "names" and R.names_place(val, marks["names"])):
             marks[key].append(val)
 
@@ -874,8 +876,19 @@ def _answers_for(site_id, f):
     return lead, _who(lead) if lead else ""
 
 
+def _place_of(site_id, f):
+    """(building key, floor key) of a file as its plan writes them; None for what it does not say, or for several floors."""
+    b = next((x for x in buildings(site_id) if x["id"] == f.get("building_id")), None)
+    keys = doc_floors(f)
+    if not keys and b:
+        row = _row_of(building_floors(site_id, b), _level_of(f))
+        keys = [row["key"]] if row and row["key"] else []
+    return (b["key"] or None) if b else None, keys[0] if len(keys) == 1 else None
+
+
 def reassign_issue_tasks(site_id):
-    """Open tasks of plans whose responsible was set by the system get the planner known now. One a person changed stays."""
+    """Open tasks of plans whose responsible was set by the system get the planner known now, and the plan's floor when the
+    system left it out. What a person changed stays."""
     d, n = db(), 0
     for t in d.execute(f"""SELECT * FROM tasks WHERE site_id=? AND id IN (SELECT task_id FROM plan_issues WHERE site_id=?)
                            AND status NOT IN ({','.join('?' * len(core.CLOSED_STATUSES))})""", (site_id, site_id, *core.CLOSED_STATUSES)).fetchall():
@@ -883,6 +896,10 @@ def reassign_issue_tasks(site_id):
         if e is None:
             continue
         f, was = edition_fields(e), t["assignee_text"] or ""
+        if t["place_building"] is not None and t["place_floor"] is None:  # a person who chooses "no floor" leaves '' here
+            building, floor = _place_of(site_id, f)
+            if floor and building == t["place_building"]:
+                d.execute("UPDATE tasks SET place_floor=? WHERE id=?", (floor, t["id"]))
         links = d.execute("SELECT a.raw_name, a.is_cc, c.* FROM task_assignments a JOIN contacts c ON c.id=a.contact_id WHERE a.task_id=?", (t["id"],)).fetchall()
         # the system writes the person's name both on the task and on the link; an assignment by hand does not
         ours = len(links) == 1 and links[0]["raw_name"] == was == _who(links[0]) if links else was in ("", f["office"], f["discipline"])
@@ -922,11 +939,11 @@ def open_issues(eid, issues):
     head = f"לברר ב\"{title}\"" + (f" מהדורה {f['edition']}" if f["edition"] else "") + ": "
     lines = [i["text"] + (" (לברר לפני הזמנה)" if i["order"] else "") for i in fresh]
     text = head + (lines[0] if len(lines) == 1 else " ".join(f"{k}. {x}." for k, x in enumerate(lines, 1)))
-    b = d.execute("SELECT key FROM plan_buildings WHERE id=?", (f.get("building_id"),)).fetchone()
+    building, floor = _place_of(e["site_id"], f)
     who, name = _answers_for(e["site_id"], f)
     tid = d.execute(
-        "INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, assignee_text, place_building) VALUES (?,?,'תוכניות',?,'פתוחה',?,?,?)",
-        (e["site_id"], f"{today}#ת{n}", text, today, name, b["key"] if b and b["key"] else None)).lastrowid
+        "INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, assignee_text, place_building, place_floor) VALUES (?,?,'תוכניות',?,'פתוחה',?,?,?,?)",
+        (e["site_id"], f"{today}#ת{n}", text, today, name, building, floor)).lastrowid
     for k, x in enumerate(lines, 1):
         d.execute("INSERT INTO task_subitems(task_id, position, text) VALUES (?,?,?)", (tid, k, x))
     _link_responsible(tid, who)
@@ -1260,12 +1277,18 @@ def plan_links_for(site_id, building_key, floors):
     return out
 
 
-def task_plan(task_id):
-    """The plan a task was opened on: {title, url} or None."""
-    r = db().execute("SELECT i.doc_id, i.edition_id, e.title FROM plan_issues i JOIN plan_editions e ON e.id=i.edition_id WHERE i.task_id=? LIMIT 1", (task_id,)).fetchone()
-    if r is None:
+def task_plan(task_id, me):
+    """The plan a task was opened on, or None: {title, edition, state, url (its page), open (the sheet itself), check (where it is approved), place}.
+    'open' is empty for whoever may not see this edition."""
+    e = db().execute("SELECT e.* FROM plan_issues i JOIN plan_editions e ON e.id=i.edition_id WHERE i.task_id=? ORDER BY i.id LIMIT 1", (task_id,)).fetchone()
+    if e is None:
         return None
-    return {"title": r["title"], "url": url_for("plan_doc_view", doc_id=r["doc_id"]) if r["doc_id"] else url_for("plan_edition_file", edition_id=r["edition_id"])}
+    manage = can_manage(me, e["site_id"])
+    seen = manage or e["state"] in ("current", "replaced", "pending")
+    return {"title": e["title"], "edition": e["edition"], "state": STATE_LABEL[e["state"]], "place": _place_of(e["site_id"], edition_fields(e)),
+            "url": url_for("plan_doc_view", doc_id=e["doc_id"]) if e["doc_id"] else "",
+            "open": url_for("plan_open", edition_id=e["id"]) if seen else "",
+            "check": url_for("plan_review", edition_id=e["id"]) if manage and e["state"] in ("review", "pending") else ""}
 
 
 def today_group(site_id, me, row, by_id):
@@ -1513,6 +1536,14 @@ def migrate(c, upload_dir):
             if f["stage"] in current:
                 c.execute("UPDATE plan_editions SET state='replaced', replaced_by=? WHERE id=?", (eid, current[f["stage"]]))
             current[f["stage"]] = eid
+    if not c.execute("SELECT 1 FROM app_settings WHERE key='plan_dates_by_table'").fetchone():  # once: files read before the table decided
+        for eid, raw in c.execute("SELECT id, fields FROM plan_editions WHERE read_how='claude'").fetchall():
+            f = {**R.normalize({}), **json.loads(raw or "{}")}
+            day = R.table_date(f)
+            if day != f["edition_date"]:
+                f["edition_date"] = day
+                c.execute("UPDATE plan_editions SET fields=?, edition_date=? WHERE id=?", (json.dumps(f, ensure_ascii=False), day, eid))
+        c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_dates_by_table', '1')")
 
 
 def register(app, module):

@@ -252,6 +252,57 @@ class Register(AppTestCase):
             self.assertEqual(0, P.reassign_issue_tasks(1))  # nothing more to change
         self.assertIn("eng@test", c.get("/tasks/1").get_data(as_text=True))
 
+    def test_date_of_an_edition_is_its_row_in_the_table_of_changes(self):
+        c = self.login("sup@test")
+        rows = [{"no": "1", "date": "22.01.26", "text": "לביצוע"}, {"no": "2", "date": "15.04.26", "text": "לביצוע"}, {"no": "3", "date": "13.08.26", "text": "לביצוע"}]
+        self.send(c, sheet("קומה6", "+17.50", "TA44-106", "3", edition_date="22/01/26", doc_date="22/01/26", changes=rows), "a.pdf")
+        date = lambda: self.rows("SELECT edition_date FROM plan_editions")
+        self.assertEqual([("2026-08-13",)], date())
+        self.confirm(c, 1)
+        html = c.get("/sites/1/plans/list").get_data(as_text=True)
+        self.assertIn("13.08.26</td>", html)
+        self.assertIn("2 שינויים קודמים", html)
+        self.assertEqual("2026-09-01", R.normalize({"edition": "3", "edition_date": "1.9.26", "changes": rows})["edition_date"])  # a date of its own stays
+        with A.app.app_context():  # as it was read until now
+            d = A.db()
+            f = json.loads(d.execute("SELECT fields FROM plan_editions").fetchone()[0])
+            d.execute("UPDATE plan_editions SET edition_date='2026-01-22', fields=?", (json.dumps({**f, "edition_date": "2026-01-22"}),))
+            d.execute("DELETE FROM app_settings WHERE key='plan_dates_by_table'")
+            d.commit()
+        A.init_db()
+        self.assertEqual([("2026-08-13",)], date())
+
+    def test_plan_task_opens_the_sheet_and_leads_to_its_approval(self):
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().commit()
+        c = self.login("sup@test")
+        # as the office writes them: no space before the number, and a number that only stands for a missing one
+        plan = sheet("קומה6", "+17.50", "TA44-106", "3", project="התבור44", job_no="9999", changes=[{"no": "1", "date": "10.1.24", "text": "לביצוע"}])
+        self.send(c, plan, "קומה 6 התבור 44.pdf")
+        self.assertEqual([("44", "f6")], self.rows("SELECT place_building, place_floor FROM tasks"))
+        self.assertNotIn("לא זוהתה", self.rows("SELECT reasons FROM plan_editions")[0][0] or "")
+        html = c.get("/tasks/1").get_data(as_text=True)
+        for words in ('href="/plan-editions/1/open"', "פתיחת התוכנית", 'href="/plan-editions/1/review"', "לפי התוכנית"):
+            self.assertIn(words, html)
+        self.assertEqual(302, c.get("/plan-editions/1/open").status_code)
+        self.assertIn('href="/plan-editions/1/open"', c.get("/sites/1/plans?show=check").get_data(as_text=True))
+        other = self.login("owner@test").get("/tasks/1").get_data(as_text=True)  # not checked yet: only who approves sees the sheet
+        self.assertNotIn("/plan-editions/1/", other)
+
+        def place(floor):
+            with A.app.app_context():
+                A.db().execute("UPDATE tasks SET place_floor=?", (floor,))
+                P.reassign_issue_tasks(1)
+                A.db().commit()
+            return self.rows("SELECT place_floor FROM tasks")
+        self.assertEqual([("f6",)], place(None))  # opened before the floor was kept
+        self.assertEqual([("",)], place(""))      # a person chose no floor
+        self.confirm(c, 1)
+        with A.app.app_context():
+            self.assertEqual([], P.site_marks(1)["jobs"])
+
     def test_changed_architect_plan_flags_the_list_of_its_floor(self):
         c = self.login("sup@test")
         self.send(c, sheet("קומה 1", "+4.50", "A1", office="אדריכלי דוגמה", discipline="אדריכל", floors=["קומה 1"]), "a.pdf")
