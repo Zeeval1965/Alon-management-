@@ -212,6 +212,14 @@ def find_issues(f, filename=""):
 
 # ---------- which plan the file is an edition of ----------
 
+LIST_TRADES = (("אלומיניום", "אלומיניום|alum"), ("נגרות", "נגרות|wood|lst_nag"), ("מסגרות", "מסגרות|lst_mas|steel"), ("זכוכית", "זכוכית|זגגות|glass"), ("תגמירים", "תגמיר|גמרים"))
+
+
+def list_trade(title):
+    """What a list is of, by its title: one architect issues the lists of several trades."""
+    return next((name for name, words in LIST_TRADES if re.search(words, clean(title).lower())), "")
+
+
 def match_doc(f, docs):
     """(verdict, ids, why): 'same' = an edition of that plan, 'new' = a plan not seen yet, 'doubt' = a person decides.
     f and docs carry kind, discipline, building_id, track, title, sheet_no, level, floors (a set of floor keys)."""
@@ -241,6 +249,8 @@ def match_doc(f, docs):
                 else:
                     same.append(d["id"])
         elif f["kind"] == "רשימה":
+            if list_trade(f["title"]) and list_trade(d["title"]) and list_trade(f["title"]) != list_trade(d["title"]):
+                continue
             a, b = set(f.get("floors") or ()), set(d.get("floors") or ())
             if a and a == b or (not a and not b and title == dt_):
                 same.append(d["id"])

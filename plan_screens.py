@@ -61,8 +61,9 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 {% if intake and intake.left %}<a class="pl-box in-mini" href="{{ url_for('plan_intake_view', site_id=s['id']) }}"><b>{{ intake.done }} מתוך {{ intake.total }} קבצים עברו קליטה</b>{% if intake.left_words %} <span>נשארו {{ intake.left_words }}</span>{% endif %}<span class="in-bar"><i style="width:{{ intake.pct }}%"></i></span></a>{% endif %}
 {% if reading and not (intake and intake.left > 5) %}<p class="pl-box" role="status" id="pl-read">{{ 'קובץ אחד בקריאה' if reading == 1 else reading ~ ' קבצים בקריאה' }}. הדף יתעדכן לבד.{% for x in (intake.slow if intake else []) %}<br><small><bdi>{{ x.name }}</bdi>: {{ x.why }}</small>{% endfor %}</p>
 <script>(function(){function t(){fetch({{ url_for('plans_reading', site_id=s['id'])|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.n<{{ reading }}||d.slow>{{ intake.slow|length if intake else 0 }}&&{{ 'true' if manage else 'false' }})location.reload();else setTimeout(t,6000)}).catch(function(){setTimeout(t,20000)})}setTimeout(t,5000)})();</script>{% endif %}
+{% if trades|length > 1 %}<nav class="pl-seg" style="margin-bottom:1rem;width:fit-content" aria-label="תחום">{% for t, n in [('', trades.values()|sum)] + trades.items()|list %}<a href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=t or None, show=show or None) }}"{% if t == trade %} aria-current="page"{% endif %}>{{ t or 'הכל' }} <small>{{ n }}</small></a>{% endfor %}</nav>{% endif %}
 {% if counts.check or counts.wait or counts.new %}<div class="pl-do">
-{% for k, name in (('check', 'לברר'), ('wait', 'מחכות לאישור'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=v.b['id'] if v, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
+{% for k, name in (('check', 'לברר'), ('wait', 'מחכות לאישור'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=trade or None, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
 {% if show == 'wait' %}<section class="pl-box"><h2>מחכות לאישור מפקח</h2>
 <form method="post" action="{{ url_for('plans_approve', site_id=s['id']) }}">
 {% for e in waiting %}<div class="pl-row">{% if manage %}<input type="checkbox" name="edition" value="{{ e.id }}" checked aria-label="{{ e.title }}">{% endif %}<span class="g"><a href="{{ e.url }}"><b>{{ e.title }}</b></a><br><small class="note">{{ e.sub }}</small></span>{% if e.issues %}<span class="pill check">{{ 'דבר אחד לברר' if e.issues == 1 else e.issues ~ ' דברים לברר' }}</span>{% endif %}<a href="{{ e.file }}" target="_blank" rel="noopener">פתיחת הקובץ</a></div>{% endfor %}
@@ -137,7 +138,7 @@ REVIEW_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_
 
 SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a></p>
 <section class="pl-box"><h2>בניינים</h2><form method="post"><input type="hidden" name="action" value="buildings">
-{% for b in blds %}<div class="pl-row"><label class="g">שם<br><input name="name-{{ b['id'] }}" value="{{ b['name'] }}" required></label><label class="g">שם נוסף בתיקיות ובקבצים<br><input name="aka-{{ b['id'] }}" value="{{ aka(b) }}"></label><span class="note">{% for z in zeros[b['id']] %}<bdi dir="ltr">±0.00 = {{ z.abs }}</bdi>, כתוב {{ 'בתוכנית אחת' if z.n == 1 else 'ב-' ~ z.n ~ ' תוכניות' }}{{ '; ' if not loop.last }}{% else %}גובה ±0.00 לא נמצא בתוכניות שבתוקף{% endfor %}</span></div>{% endfor %}
+{% for b in blds %}<div class="pl-row"><label class="g">שם<br><input name="name-{{ b['id'] }}" value="{{ b['name'] }}" required></label><label class="g">שמות נוספים בתיקיות ובקבצים, עם פסיק ביניהם<br><input name="aka-{{ b['id'] }}" value="{{ aka(b) }}"></label><span class="note">{% for z in zeros[b['id']] %}<bdi dir="ltr">±0.00 = {{ z.abs }}</bdi>, כתוב {{ 'בתוכנית אחת' if z.n == 1 else 'ב-' ~ z.n ~ ' תוכניות' }}{{ '; ' if not loop.last }}{% else %}גובה ±0.00 לא נמצא בתוכניות שבתוקף{% endfor %}</span></div>{% endfor %}
 <div class="pl-row"><label class="g">בניין נוסף<br><input name="new" placeholder="שם הבניין"></label></div><button>שמירה</button></form></section>
 <section class="pl-box" id="floors"><h2>שמות הקומות</h2><p class="note">המפלסים והגבהים נלקחים רק מהתוכניות. שם הקומה נלקח מהתוכנית, במלל או לפי המפלס. כאן אפשר לתקן רק את השם.</p>
 {% for b, rows in floors %}{% if rows %}<h3>{{ b['name'] }}</h3><form method="post"><input type="hidden" name="action" value="floors"><input type="hidden" name="building" value="{{ b['id'] }}">
@@ -184,7 +185,8 @@ INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ 0 if stopped els
 {% if manage %}<form method="post" action="{{ url_for('plan_retry', site_id=s['id']) }}"><button>ניסיון נוסף לכולם</button></form>{% endif %}
 {% for x in i.bad[:30] %}<div class="pl-row"><span class="g"><b><bdi>{{ x.name }}</bdi></b><br><small class="note">{{ x.why }}{% if x.path %} · {{ x.path }}{% endif %}</small></span>{% if x.edition_id and manage %}<a href="{{ url_for('plan_review', edition_id=x.edition_id) }}">מילוי ידני</a>{% endif %}</div>{% endfor %}
 {% if i.bad|length > 30 %}<p class="note">ועוד {{ i.bad|length - 30 }}</p>{% endif %}</section>{% endif %}
-<section class="pl-box"><h2>לפי תחום</h2>{% for t in i.trades %}<div class="in-row"><span>{{ t.name }}</span><span class="in-bar"><i style="width:{{ (100 * t.done / t.n)|int }}%"></i></span><b>{{ t.done }} מתוך {{ t.n }}</b></div>{% endfor %}</section>
+{% if held %}<section class="pl-box"><h2>מה יש בכל בניין</h2>{% for x in held %}<h3>{{ x.name }}</h3>{% for r in x.rows %}<div class="pl-row"><span class="g">{{ r.name }}</span>{% if r.n %}<b>{{ 'קובץ אחד' if r.n == 1 else r.n ~ ' קבצים' }}</b>{% for k, word, c in (('current', 'בתוקף', 'new'), ('wait', 'מחכות לאישור', 'wait'), ('check', 'לברר', 'check'), ('reading', 'בקריאה', 'ok')) if r[k] %}<span class="pill {{ c }}">{{ r[k] }} {{ word }}</span>{% endfor %}{% else %}<span class="note">אין קבצים</span>{% endif %}</div>{% endfor %}{% endfor %}</section>{% endif %}
+<section class="pl-box"><h2>התקדמות לפי תחום</h2>{% for t in i.trades %}<div class="in-row"><span>{{ t.name }}</span><span class="in-bar"><i style="width:{{ (100 * t.done / t.n)|int }}%"></i></span><b>{{ t.done }} מתוך {{ t.n }}</b></div>{% endfor %}</section>
 {% if i.last %}<section class="pl-box"><h2>נקראו לאחרונה</h2>{% for x in i.last %}<div class="pl-row"><span class="g"><b>{{ x.title }}</b><br><small class="note">{{ x.at.strftime('%H:%M') }}{% if x.discipline %} · {{ x.discipline }}{% endif %}</small></span><span class="pill {{ css[x.state] }}">{{ label[x.state] }}</span></div>{% endfor %}</section>{% endif %}
 {% for k in i.skipped %}<details class="pl-box" id="sk{{ loop.index }}"><summary>{{ k.why }}: {{ 'קובץ אחד' if k.names|length == 1 else k.names|length ~ ' קבצים' }}</summary><ul>{% for x in k.names[:100] %}<li><bdi>{{ x }}</bdi></li>{% endfor %}</ul></details>{% endfor %}
 {% endif %}</div>
@@ -310,6 +312,16 @@ def plans_view(site_id):
     b = next((x for x in blds if x["id"] == request.args.get("b", type=int)), blds[0])
     everything = P.site_plans(site_id)
     plans = [p for p in everything if not p["cancelled"] and (manage or p["current"] or p["wait"])]
+    # each building has its own set of plans; what belongs to all of them, or to one not known yet, shows under each
+    trade, no_trade, trades = request.args.get("d", ""), "ללא תחום", {}
+    check = [(e, json.loads(e["fields"] or "{}")) for e in P.db().execute("SELECT * FROM plan_editions WHERE site_id=? AND state='review' ORDER BY id", (site_id,))] if manage else []
+    for bid, t in [(p["building_id"], p["discipline"]) for p in plans if p["current"] or p["wait"]] + [(f.get("building_id"), f.get("discipline") or no_trade) for _e, f in check]:
+        if bid in (None, b["id"]):
+            trades[t] = trades.get(t, 0) + 1
+    trades = dict(sorted(trades.items()))
+    trade = trade if trade in trades else ""
+    here = lambda bid, t: bid in (None, b["id"]) and trade in ("", t)
+    plans = [p for p in plans if here(p["building_id"], p["discipline"])]
     issue_n = {}
     for r in P.db().execute("SELECT edition_id, COUNT(*) FROM plan_issues WHERE site_id=? AND status='open' GROUP BY edition_id", (site_id,)):
         issue_n[r[0]] = r[1]
@@ -318,8 +330,8 @@ def plans_view(site_id):
                 "sub": " · ".join(x for x in (p["discipline"], f"מהדורה {e['edition']}" if e["edition"] else "", R._heb(e["edition_date"] or ""), e["stage"],
                                               f"במקום מהדורה {p['current']['edition']}" if p["current"] and p["current"]["edition"] else "", *_remarks(e)) if x)}
                for p in plans for e in p["wait"]]
-    review = [{"id": e["id"], "title": e["title"] or e["original_name"], "why": " · ".join(r[1] for r in json.loads(e["reasons"] or "[]"))}
-              for e in P.db().execute("SELECT * FROM plan_editions WHERE site_id=? AND state='review' ORDER BY id", (site_id,))] if manage else []
+    review = [{"id": e["id"], "title": e["title"] or e["original_name"], "why": " · ".join([f.get("discipline") or no_trade] + [r[1] for r in json.loads(e["reasons"] or "[]")])}
+              for e, f in check if here(f.get("building_id"), f.get("discipline") or no_trade)]
     counts = {"check": sum(1 for p in plans if p["issues"] or p["recheck"]) + len(review), "wait": len(waiting), "new": sum(p["fresh"] for p in plans)}
     show = request.args.get("show") if request.args.get("show") in ("check", "wait", "new") else ""
     discs = P.upload_disciplines(me, site_id)
@@ -328,7 +340,7 @@ def plans_view(site_id):
          "sub": " · ".join(x for x in (f"מהדורה {e['edition']}" if e["edition"] else "", R._heb((e["uploaded_at"] or "")[:10])) if x)}
         for e in P.db().execute("SELECT * FROM plan_editions WHERE site_id=? AND uploaded_by_id=? ORDER BY id DESC LIMIT 20", (site_id, me["id"]))]
     reading = P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0]
-    return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, s=s, views=blds, v=P.building_view(site_id, b, plans, len(blds) > 1), plans=plans,
+    return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, s=s, views=blds, b=b, trades=trades, trade=trade, v=P.building_view(site_id, b, plans, len(blds) > 1), plans=plans,
                        manage=manage, intake=I.progress(site_id) if manage else None, counts=counts, show=show, waiting=waiting, review=review, reading=reading, discs=discs,
                        all_discs=P.core.PLAN_DISCIPLINES, mine=mine, cancelled=[p for p in everything if p["cancelled"]] if manage else [])
 
@@ -585,7 +597,7 @@ def plan_intake_view(site_id):
     P.kick_reader()
     row = P.db().execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
     scan = P.scan_state(row)
-    return P.core.page("קליטת תוכניות - " + s["name"], INTAKE_TPL, s=s, scan=scan, stopped=P.stopped(), api_page=drive_storage.api_page() if drive_storage.API_OFF in scan["words"] else "", i=I.progress(site_id), label=P.STATE_LABEL, css=STATE_CSS, scanning=P.scanning(),
+    return P.core.page("קליטת תוכניות - " + s["name"], INTAKE_TPL, s=s, scan=scan, stopped=P.stopped(), api_page=drive_storage.api_page() if drive_storage.API_OFF in scan["words"] else "", i=I.progress(site_id), held=P.by_building(site_id), label=P.STATE_LABEL, css=STATE_CSS, scanning=P.scanning(),
                        manage=P.can_manage(P.core.current_contact(), site_id), reader_ok=plan_reader.available(),
                        drive=row if row and row["folder_id"] and drive_storage.can_read() else None)
 

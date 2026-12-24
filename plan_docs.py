@@ -159,34 +159,62 @@ def aka_of(b):
     return KNOWN_AKA.get(R.clean(b["name"]), "") if b["aka"] is None else b["aka"]
 
 
+def aka_names(b):
+    """The other names of a building, written with commas between them."""
+    return [x for x in (R.norm_title(x) for x in aka_of(b).split(",")) if x]
+
+
 def folder_building(site_id, folders):
     """The building the folders of a file name, the innermost first. Another name (which may be the name of the whole site
     too) counts only when no folder says the building's own name."""
     rows = buildings(site_id)
-    for name_of in (lambda b: b["name"], aka_of):
+    for names_of in (lambda b: [R.norm_title(b["name"])], aka_names):
         for folder in reversed(folders):
             t = R.norm_title(folder)
-            hit = [b for b in rows if R.norm_title(name_of(b)) and R.norm_title(name_of(b)) in t]
+            hit = [b for b in rows if any(n and n in t for n in names_of(b))]
             if len(hit) == 1:
                 return hit[0]["name"]
     return ""
 
 
+def _named_in(rows, text):
+    """The buildings a text names, by name or number."""
+    t = R.norm_title(text)
+    return [b["id"] for b in rows if t and (R.norm_title(b["name"]) in t or (b["key"] and re.search(rf"(?<!\d){re.escape(b['key'])}(?!\d)", t))
+                                            or any(re.search(r"\d", n) and re.search(rf"(?<!\d){re.escape(n)}(?!\d)", t) for n in aka_names(b)))]
+
+
 def building_of(site_id, *texts, building="", folder=""):
-    """The building a file names, by its name or number; the only one when the site has one; None when it is not clear.
-    Another name of a building is looked for only where a building is named, never in a project or a title: there it can
-    be the name of the whole site."""
+    """(the building a file belongs to, whether it is clear). The only building when the site has one; (None, True) for a
+    file of several buildings ('44-46'); (None, False) when nothing says. A name without a number that is only another name
+    of a building counts only where a building is named, never in a title: there it can be the name of the whole site."""
     rows = buildings(site_id)
     if len(rows) == 1:
-        return rows[0]["id"]
-    for text in (building, folder, *texts):
-        t = R.norm_title(text)
-        hit = [b["id"] for b in rows if t and (R.norm_title(b["name"]) in t or (b["key"] and re.search(rf"(?<!\d){re.escape(b['key'])}(?!\d)", t)))]
+        return rows[0]["id"], True
+    for text in (building, folder):
+        hit = _named_in(rows, text)
         if len(hit) == 1:
-            return hit[0]
+            return hit[0], True
+    for text in texts:  # the first that names a building decides, also when it names several
+        hit = _named_in(rows, text)
+        if hit:
+            return (hit[0] if len(hit) == 1 else None), True
+    if len(_named_in(rows, building)) > 1:
+        return None, True
     t = R.norm_title(building)
-    hit = [b["id"] for b in rows if R.norm_title(aka_of(b)) and R.norm_title(aka_of(b)) in t]
-    return hit[0] if len(hit) == 1 else None
+    hit = [b["id"] for b in rows if any(n in t for n in aka_names(b))]
+    return (hit[0], True) if len(hit) == 1 else (None, False)
+
+
+def building_clash(site_id, folder, *texts):
+    """The building's name written in the file, when it is not the building of the folder it lies in; else ''."""
+    rows = buildings(site_id)
+    for text in texts if folder and len(rows) > 1 else ():
+        t = R.norm_title(text)
+        hit = [b["name"] for b in rows if R.norm_title(b["name"]) in t]
+        if len(_named_in(rows, text)) == 1 and hit and hit != [folder]:
+            return hit[0]
+    return ""
 
 
 def doc_floors(f):
@@ -564,20 +592,25 @@ def place(eid, f, how="", trouble=""):
         reasons.append(["kind", "לא ברור אם זו תוכנית, רשימה, נספח או מפרט"])
     if f["title"] and not f["discipline"]:
         reasons.append(["discipline", "התחום לא נמצא בקובץ"])
-    bid = building_of(e["site_id"], f["project"], f["title"], e["original_name"], building=f["building"], folder=hints.get("folder_building", ""))
-    if bid is None and f["kind"] in ("תוכנית", "רשימה"):
+    folder = hints.get("folder_building", "")
+    bid, clear = building_of(e["site_id"], f["title"], e["original_name"], building=f["building"], folder=folder)
+    other = building_clash(e["site_id"], folder, f["building"], f["title"], e["original_name"])
+    if other:
+        reasons.append(["building", f"בקובץ כתוב {other}, והוא נמצא בתיקייה של {folder}"])
+    if not clear and f["kind"] in ("תוכנית", "רשימה"):
         reasons.append(["building", "לא ברור לאיזה בניין הקובץ שייך"])
     if how == "claude" and f["title"]:
         # a small detail often has no title block: who issued it is then not known, and that alone holds nothing back
         if f["office"] and not office_known(e["site_id"], f["office"]):
             reasons.append(["office", f"קובץ ראשון של {f['office']}. אישור אחד של הפרטים, והבאים ייקלטו לפיו"])
-    verdict, ids, why = R.match_doc(_identity(f, bid), _docs_for_match(e["site_id"])) if f["title"] and f["kind"] else ("doubt", [], "")
+    docs = [x for x in _docs_for_match(e["site_id"]) if not (clear and bid is None and x["building_id"])]  # a plan of all the buildings is no edition of one's
+    verdict, ids, why = R.match_doc(_identity(f, bid), docs) if f["title"] and f["kind"] else ("doubt", [], "")
     if verdict == "doubt" and why:
         reasons.append(["doubt", why])
     doc_id = ids[0] if verdict == "same" else None
     if doc_id:
         reasons += _order_reasons(doc_id, e["id"], f)
-    f["building_id"] = bid
+    f["building_id"], f["all_buildings"] = bid, bid is None and clear
     d.execute("UPDATE plan_editions SET fields=?, title=?, edition=?, edition_date=?, stage=?, read_how=? WHERE id=?",
               (json.dumps(f, ensure_ascii=False), f["title"] or e["title"], f["edition"], f["edition_date"], f["stage"], how, eid))
     if not reasons:
@@ -911,6 +944,28 @@ def site_plans(site_id):
     return out
 
 
+def by_building(site_id):
+    """What the app holds for each building and trade: [{name, rows: [{name, n, current, wait, check, reading}]}]. Every
+    trade shows under every building, so a trade that has nothing in one of them is seen."""
+    blds, cells, trades = buildings(site_id), {}, set()
+    for e in db().execute("SELECT state, hints, fields FROM plan_editions WHERE site_id=? AND state IN ('reading','review','pending','current')", (site_id,)):
+        f, hints = json.loads(e["fields"] or "{}"), json.loads(e["hints"] or "{}")
+        bid = f.get("building_id") or (building_of(site_id, folder=hints.get("folder_building", ""))[0] if not f else None)
+        trade = f.get("discipline") or hints.get("discipline") or hints.get("folder_discipline") or "תחום לא ידוע"
+        place_ = bid if bid or len(blds) == 1 else "all" if f.get("all_buildings") or e["state"] in ("pending", "current") else "?"
+        trades.add(trade)
+        c = cells.setdefault((place_ or blds[0]["id"], trade), {"n": 0, "current": 0, "wait": 0, "check": 0, "reading": 0})
+        c["n"] += 1
+        c[{"review": "check", "pending": "wait"}.get(e["state"], e["state"])] += 1
+    none = {"n": 0, "current": 0, "wait": 0, "check": 0, "reading": 0}
+    out = [{"name": b["name"], "rows": [{"name": t, **cells.get((b["id"], t), none)} for t in sorted(trades)]} for b in blds]
+    for key, name in (("all", "משותף לכל הבניינים"), ("?", "לא ידוע לאיזה בניין")):
+        rows = [{"name": t, **cells[(key, t)]} for t in sorted(trades) if (key, t) in cells]
+        if rows:
+            out.append({"name": name, "rows": rows})
+    return out if trades else []
+
+
 def _group_of(p):
     if p["kind"] != "תוכנית":
         return GROUPS[3]
@@ -1017,7 +1072,7 @@ def path_hints(site_id, folders, root=""):
     if disc:
         out["folder_discipline"] = disc
     for name in folders:
-        disc = R.discipline_of(name, core.PLAN_DISCIPLINES)
+        disc = "" if R.norm_title(name) == "קרקע" else R.discipline_of(name, core.PLAN_DISCIPLINES)  # a folder of the ground floor
         if disc:
             out["folder_discipline"] = disc
         if name.strip() in R.TRACKS:
@@ -1074,6 +1129,8 @@ def scan_drive(site_id):
             present.add(f["id"])
             ext, md5 = os.path.splitext(f["name"])[1].lower(), f.get("md5Checksum") or f.get("modifiedTime") or ""
             if d.execute("SELECT 1 FROM plan_drive_seen WHERE site_id=? AND file_id=? AND md5=?", (site_id, f["id"], md5)).fetchone():
+                # the file, or the link to the folder, may have moved since: what the folders say is taken from the path
+                d.execute("UPDATE plan_drive_seen SET path=? WHERE site_id=? AND file_id=? AND md5=?", ("/".join(f["folders"] + [f["name"]]), site_id, f["id"], md5))
                 continue
             hints, path = path_hints(site_id, f["folders"], root), "/".join(f["folders"])
             why = f"סוג שלא נקלט ({ext[1:].upper() or 'בלי סיומת'})" if ext not in EXTS else "גדול מ-50MB" if int(f.get("size") or 0) > MAX_FILE else ""
@@ -1125,6 +1182,8 @@ def scan_drive(site_id):
             d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
         words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
             + (f", {n['old']} בתיקיות ישנות" if n["old"] else "")
+        if R.discipline_of(root, core.PLAN_DISCIPLINES):
+            words += f". מחוברת רק התיקייה \"{root.strip()}\", ולכן אין כאן תחומים אחרים"
         if halted:
             words = "הסריקה נעצרה. " + words
         if not files:
