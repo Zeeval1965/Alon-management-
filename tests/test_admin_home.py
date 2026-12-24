@@ -49,9 +49,14 @@ class SupervisorMenuTests(AppTestCase):
     def test_supervisor_menu_order(self):
         nav = self.nav("sup@test")
         # the short menu of those who run the site (2026-12-20); the old dashboards moved under "כלים"
-        labels = ["היום", "משימות", "פרוטוקולים", "אינדקס החלטות", "ביצוע וכסף", "כלים"]
+        labels = ["היום", "משימות", "תוכניות", "פרוטוקולים", "אינדקס החלטות", "ביצוע וכסף", "כלים"]
         pos = [nav.index(f">{x}<") for x in labels]
         self.assertEqual(pos, sorted(pos))
+
+    def test_plans_are_in_the_main_bar_and_on_for_all_their_pages(self):
+        for who in ("sup@test", "admin@test"):
+            for url in ("/sites/1/plans", "/sites/1/plans/list"):
+                self.assertIn('class="on" aria-current="page" href="/sites/1/plans">תוכניות', self.nav(who, url), (who, url))
 
     def test_money_is_on_for_its_pages(self):
         nav = self.nav("sup@test", "/sites/1/building-map")

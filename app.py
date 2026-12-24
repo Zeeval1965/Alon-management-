@@ -8938,6 +8938,7 @@ SIDE_SITE_ITEMS = [
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
     ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
     ("משימות", "ביצוע וכסף", "site_payments", "tasks"),  # task managers only: invoices, schedule, building map
+    ("משימות", "תוכניות", "plans_view", "plans"),
     ("משימות", "פיקוח", "supervision_view", "supervision"),
     ("אתר", "ניהול אתר", "site_manage", "tasks"),
     # Every other site screen is reached from the site management page (SITE_HUB),
@@ -8952,6 +8953,7 @@ SIDE_SITE_ITEMS = [
 SIDE_MANAGER_ITEMS = [
     ("משימות", "היום", "site_today", "tasks"),
     ("משימות", "משימות", "site_search", "tasks"),
+    ("משימות", "תוכניות", "plans_view", "plans"),  # in the main bar since 2026-12-24 ; third, so a phone shows it without swiping
     ("משימות", "פרוטוקולים", "protocol_desk", "protocols"),  # those who approve protocols only
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols
     ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
@@ -9155,7 +9157,8 @@ def _side_menu():
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint or (endpoint == "site_payments" and request.endpoint in
                                                                          ("plan_vs_paid_page", "building_map_page", "invoice_refine"))
-                                 or (endpoint == "site_search" and request.endpoint == "task_view"),
+                                 or (endpoint == "site_search" and request.endpoint == "task_view")
+                                 or (endpoint == "plans_view" and request.endpoint in plan_docs.ENDPOINTS),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else 0})
     if side and len(my_sites(me)) > 1:
