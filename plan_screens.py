@@ -152,7 +152,7 @@ SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', sit
 <section class="pl-box" id="floors"><h2>שמות הקומות</h2><p class="note">המפלסים והגבהים נלקחים רק מהתוכניות. שם הקומה נלקח מהתוכנית, במלל או לפי המפלס. כאן אפשר לתקן רק את השם.</p>
 {% for b, rows in floors %}{% if rows %}<h3>{{ b['name'] }}</h3><form method="post"><input type="hidden" name="action" value="floors"><input type="hidden" name="building" value="{{ b['id'] }}">
 {% for r in rows %}<div class="pl-row"><span style="min-width:5rem"><bdi dir="ltr">{{ r.level }}</bdi></span><select name="key:{{ r.rel }}" aria-label="קומה במפלס {{ r.level }}"><option value="">לפי התוכניות</option>{% for k in keys %}<option value="{{ k }}"{% if r.set and r.key == k %} selected{% endif %}>{{ label(k) }}</option>{% endfor %}</select><input name="label:{{ r.rel }}" value="{{ r.label }}" placeholder="שם אחר, למשל גג עליון" aria-label="שם אחר"><span class="note">מוצג: {% if r.name %}{{ r.name }}{% else %}מפלס <bdi dir="ltr">{{ r.level }}</bdi>{% endif %}</span></div>{% endfor %}<button>שמירה</button></form>{% endif %}{% endfor %}</section>
-<section class="pl-box"><h2>מי מעלה תוכניות</h2><p class="note">מתכנן או יועץ יכול להעלות רק בתחום שלו. האישור נשאר אצל המפקח.</p>
+<section class="pl-box"><h2>המתכננים של האתר</h2><p class="note">מתכנן או יועץ יכול להעלות תוכניות רק בתחום שלו, והאישור נשאר אצל המפקח. מה שיש לברר בתוכניות של התחום נרשם באחריותו. בלי בחירה כאן, האחראי נקבע לפי התפקיד והארגון באנשי הקשר.</p>
 {% for r in people %}<div class="pl-row"><span class="g"><b>{{ r.name }}</b> · {{ r.discipline }}</span><form method="post"><input type="hidden" name="action" value="person_remove"><input type="hidden" name="contact" value="{{ r.id }}"><input type="hidden" name="discipline" value="{{ r.discipline }}"><button class="secondary">הסרה</button></form></div>{% endfor %}
 <form method="post"><input type="hidden" name="action" value="person_add"><div class="pl-form"><label>איש קשר באתר<select name="contact" required><option value="">לבחור</option>{% for c in contacts %}<option value="{{ c.id }}">{{ c.name }}{% if c.org %}, {{ c.org }}{% endif %}</option>{% endfor %}</select></label><label>תחום<select name="discipline" required><option value="">לבחור</option>{% for d in discs %}<option>{{ d }}</option>{% endfor %}</select></label></div><div class="pl-acts"><button>הוספה</button></div></form></section>
 <section class="pl-box"><h2>מה לבדוק כשתוכנית מתחלפת</h2>
@@ -695,6 +695,7 @@ def _save_settings(site_id, blds):
             abort(400)
         d.execute("INSERT OR IGNORE INTO plan_people(site_id, contact_id, discipline) VALUES (?,?,?)" if action == "person_add" else
                   "DELETE FROM plan_people WHERE site_id=? AND contact_id=? AND discipline=?", (site_id, cid, disc))
+        P.reassign_issue_tasks(site_id)
     elif action in ("link_add", "link_remove"):
         links = [list(x) for x in P.links_of(site_id)]
         if action == "link_add":
