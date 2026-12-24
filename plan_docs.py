@@ -596,9 +596,14 @@ def place(eid, f, how="", trouble=""):
         reasons.append(["discipline", "התחום לא נמצא בקובץ"])
     folder = hints.get("folder_building", "")
     bid, clear = building_of(e["site_id"], f["title"], e["original_name"], building=f["building"], folder=folder)
-    principle = f["kind"] == R.SCHEME and len(buildings(e["site_id"])) > 1
+    principle = f["kind"] in (R.SCHEME, R.INDEX) and len(buildings(e["site_id"])) > 1
     if principle:  # good for every building, whatever folder or name it came with
         bid, clear = None, True
+    if not clear:
+        bid, clear = index_building(e["site_id"], f, e["original_name"])
+    f["other_site"] = other_site(e["site_id"], f["project"])
+    if f["other_site"]:
+        reasons.append(["site", f"בקובץ כתוב הפרויקט {f['other_site']}, והוא נמצא בתיקייה של האתר הזה"])
     other = "" if principle else building_clash(e["site_id"], folder, f["building"], f["title"], e["original_name"])
     if other:
         reasons.append(["building", f"בקובץ כתוב {other}, והוא נמצא בתיקייה של {folder}"])
@@ -628,6 +633,65 @@ def place(eid, f, how="", trouble=""):
         z = height_question(e["site_id"], bid, f, doc_id)
         twin = sheet_question(e["site_id"], bid, f, eid)
         open_issues(eid, issues + [x for x in (z, twin) if x])
+
+
+def other_site(site_id, project):
+    """The name of another site of the app that a file gives as its project; '' when it names this one too, or none."""
+    names = {r["id"]: r["name"] for r in db().execute("SELECT id, name FROM sites")}
+    t = f" {R.norm_title(project)} "
+    hit = {i for i, name in names.items() if R.norm_title(name) and f" {R.norm_title(name)} " in t}
+    return "" if site_id in hit or len(hit) != 1 else names[hit.pop()]
+
+
+# ---------- a planner's index of drawings ----------
+
+def _indexes(site_id):
+    """The newest edition of each index: [(plan_docs id, discipline, fields)]"""
+    out = {}
+    for r in db().execute("""SELECT p.id, p.discipline, e.fields FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id WHERE p.site_id=? AND p.kind=?
+                             AND p.cancelled_at IS NULL AND e.state IN ('current','pending') ORDER BY COALESCE(e.edition_date,''), e.id""", (site_id, R.INDEX)):
+        out[r["id"]] = (r["id"], r["discipline"], json.loads(r["fields"] or "{}"))
+    return list(out.values())
+
+
+def index_building(site_id, f, filename):
+    """The building of a file that does not say it, by its row in the planner's index; (None, False) when no row fits."""
+    rows, name = buildings(site_id), os.path.splitext(filename or "")[0]
+    found = {tuple(_named_in(rows, x["title"])) for _id, disc, index in _indexes(site_id) if disc == f["discipline"]
+             for x in index.get("sheets") or [] if R.same_sheet(x["no"], f["sheet_no"] or name)} - {()}
+    if len(found) != 1:
+        return None, False
+    hit = found.pop()
+    return (hit[0] if len(hit) == 1 else None), True
+
+
+def index_checks(site_id):
+    """Each planner's index against what is held of that trade: [{doc_id, discipline, rows, extra}]. A row with no building
+    in its name counts for all of them."""
+    blds, held = buildings(site_id), {}
+    for e in db().execute("SELECT * FROM plan_editions WHERE site_id=? AND state IN ('review','pending','current') ORDER BY id", (site_id,)):
+        f = json.loads(e["fields"] or "{}")
+        if f.get("kind") in R.DRAWINGS and not f.get("other_site"):
+            held.setdefault(f.get("discipline"), []).append(
+                {"sheet_no": f.get("sheet_no") or "", "name": os.path.splitext(e["original_name"] or "")[0], "title": f.get("title") or e["original_name"], "building_id": f.get("building_id"),
+                 "edition": e["edition"] or "", "edition_date": e["edition_date"] or "", "id": e["id"], "doc_id": e["doc_id"]})
+    out = []
+    for doc_id, disc, f in _indexes(site_id):
+        if f.get("sheets"):
+            rows = []
+            for x in f["sheets"]:
+                hit = _named_in(blds, x["title"])
+                rows.append({**x, "building_id": hit[0] if len(hit) == 1 and len(blds) > 1 else None})
+            rows, extra = R.check_index(rows, held.get(disc, []))
+            out.append({"doc_id": doc_id, "discipline": disc, "date": f.get("edition_date") or "", "rows": rows, "extra": extra})
+    return out
+
+
+def index_note(check, bid):
+    """What one building has of an index: {n, have, missing, old}"""
+    rows = [r for r in check["rows"] if r["building_id"] in (None, bid)]
+    count = lambda s: sum(r["state"] == s for r in rows)
+    return {"doc_id": check["doc_id"], "discipline": check["discipline"], "n": len(rows), "have": len(rows) - count("missing"), "missing": count("missing"), "old": count("old")}
 
 
 def _order_reasons(doc_id, eid, f):
@@ -772,6 +836,7 @@ def confirm_fields(e, f, bid, doc_choice):
     alone = e["doc_id"] and not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND id<>?", (e["doc_id"], e["id"])).fetchone()
     doc_id = doc_choice or (e["doc_id"] if alone else new_doc(e["site_id"], f, bid))
     f["building_id"] = bid
+    f["other_site"] = ""  # a person looked and kept it here
     if not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (doc_id,)).fetchone():
         _update_doc(doc_id, f, bid)  # nothing approved yet: the plan is what this first edition says
     d.execute("UPDATE plan_editions SET doc_id=?, state='pending', reasons='[]', fields=?, title=?, edition=?, edition_date=?, stage=? WHERE id=?",

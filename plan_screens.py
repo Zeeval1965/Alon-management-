@@ -72,6 +72,7 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 {% for e in review %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b><br><small class="note">{{ e.why }}</small></span><span class="pill check">לבדיקה</span>{% if manage %}<a class="btn" href="{{ url_for('plan_review', edition_id=e.id) }}">בדיקת הפרטים</a>{% endif %}</div>{% endfor %}
 {% for p in plans if p.issues or p.recheck %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}"><b>{{ p.title }}</b></a>{% for i in p.issues %}<br><small>{{ i['text'] }}</small>{% endfor %}{% if p.recheck %}<br><small>לבדוק התאמה: {{ p.recheck }}</small>{% endif %}</span></div>{% endfor %}</section>{% endif %}
 {% if show == 'new' %}<section class="pl-box"><h2>התחלפו השבוע</h2>{% for p in plans if p.fresh %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}"><b>{{ p.title }}</b></a><br><small class="note">{{ p.sub }}</small></span></div>{% endfor %}</section>{% endif %}
+{% for x in index_notes %}<a class="pl-box in-mini" href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}"><b>אינדקס {{ x.discipline }}: {{ x.have }} מתוך {{ x.n }} תוכניות נמצאות כאן</b>{% if x.missing or x.old %}<br>{% if x.missing %}{{ 'אחת חסרה' if x.missing == 1 else x.missing ~ ' חסרות' }}{% endif %}{% if x.old %}{{ ', ' if x.missing }}{{ 'אחת לא מעודכנת' if x.old == 1 else x.old ~ ' לא מעודכנות' }}{% endif %}{% endif %}</a>{% endfor %}
 {% if v and v.n %}
 {% if v.up %}<div class="pl-air">{% for r in v.up %}{% set loop_no = loop.index %}{{ floor(r) }}{% endfor %}</div>{% endif %}
 {% if v.low %}<div class="pl-soil">{% for r in v.low %}{% set loop_no = loop.index + 100 %}{{ floor(r) }}{% endfor %}</div>{% endif %}
@@ -114,6 +115,10 @@ DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view',
 {% for i in d.changed %}<li>פריט <b>{{ i.code }}</b>: {% for f in i.diff %}{{ f.name }} <del><bdi>{{ f.old or 'ריק' }}</bdi></del> <ins><bdi>{{ f.new or 'ריק' }}</bdi></ins>{{ ', ' if not loop.last }}{% endfor %}</li>{% endfor %}
 {% for c in d.clauses %}<li>סעיף {{ c.no }} {{ c.title }} {{ c.what }}{% if c.old %}: <del>{{ c.old }}</del>{% endif %}{% if c.new %} <ins>{{ c.new }}</ins>{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% if not d.any %}<p>לא נמצאו הבדלים בפרטים שנקראו. הציור עצמו לא מושווה.</p>{% endif %}</section>{% endif %}
+{% if index %}<section class="pl-box"><h2>האינדקס מול מה שנמצא כאן</h2>
+{% for key, name in (('old', 'יש מהדורה חדשה יותר באינדקס'), ('missing', 'חסרות'), ('newer', 'הקובץ חדש יותר מהאינדקס'), ('ok', 'נמצאות ומעודכנות')) %}{% set rows = index.rows|selectattr('state', 'equalto', key)|list %}{% if rows %}<details{{ ' open' if key in ('missing', 'old') }}><summary>{{ name }} ({{ rows|length }})</summary>
+{% for r in rows %}<div class="pl-row"><span class="g"><b>{{ r.title or r.no }}</b><br><small class="note"><bdi>{{ r.no }}</bdi>{% if r.edition %} · באינדקס מהדורה {{ r.edition }}{% endif %}{% if r.date %} · {{ r.date|ddmmyy }}{% endif %}{% if r.file and key != 'ok' %} · כאן {{ 'מהדורה ' ~ r.file.edition if r.file.edition else 'בלי מספר מהדורה' }}{% if r.file.edition_date %} · {{ r.file.edition_date|ddmmyy }}{% endif %}{% endif %}</small></span>{% if r.file %}<a href="{{ url_for('plan_open', edition_id=r.file.id) }}" target="_blank" rel="noopener">פתיחה</a>{% endif %}</div>{% endfor %}</details>{% endif %}{% endfor %}
+{% if index.extra %}<details><summary>נמצאות כאן ולא רשומות באינדקס ({{ index.extra|length }})</summary>{% for h in index.extra %}<div class="pl-row"><span class="g"><b>{{ h.title }}</b><br><small class="note"><bdi>{{ h.sheet_no or h.name }}</bdi></small></span><a href="{{ url_for('plan_open', edition_id=h.id) }}" target="_blank" rel="noopener">פתיחה</a></div>{% endfor %}</details>{% endif %}</section>{% endif %}
 {% if f['items'] %}<section class="pl-box"><details><summary>פריטים ברשימה ({{ f['items']|length }})</summary><table class="cards"><tr><th>פריט</th><th>תיאור</th><th>כמות</th><th>מידה</th><th>מיקום</th></tr>{% for i in f['items'] %}<tr><td data-label="פריט"><bdi>{{ i.code }}</bdi></td><td data-label="תיאור">{{ i.description }}</td><td data-label="כמות">{{ i.qty }}</td><td data-label="מידה"><bdi>{{ i.size_table or i.size_sheet }}</bdi></td><td data-label="מיקום">{{ i.location }}</td></tr>{% endfor %}</table></details></section>{% endif %}
 {% if manage %}<form method="post" action="{{ url_for('plan_doc_action', doc_id=p['id']) }}"><button class="secondary" name="action" value="{{ 'restore' if p['cancelled_at'] else 'cancel' }}">{{ 'החזרת התוכנית' if p['cancelled_at'] else 'סימון התוכנית כמבוטלת' }}</button></form>{% endif %}
 </div>"""
@@ -341,7 +346,7 @@ def plans_view(site_id):
         for e in P.db().execute("SELECT * FROM plan_editions WHERE site_id=? AND uploaded_by_id=? ORDER BY id DESC LIMIT 20", (site_id, me["id"]))]
     reading = P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0]
     return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, s=s, views=blds, b=b, trades=trades, trade=trade, v=P.building_view(site_id, b, plans, len(blds) > 1), plans=plans,
-                       manage=manage, intake=I.progress(site_id) if manage else None, counts=counts, show=show, waiting=waiting, review=review, reading=reading, discs=discs,
+                       index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], manage=manage, intake=I.progress(site_id) if manage else None, counts=counts, show=show, waiting=waiting, review=review, reading=reading, discs=discs,
                        all_discs=P.core.PLAN_DISCIPLINES, mine=mine, cancelled=[p for p in everything if p["cancelled"]] if manage else [])
 
 
@@ -479,6 +484,7 @@ def plan_doc_view(doc_id):
              ("מהדורה בתוקף", cur["edition"] if cur else ""), ("שלב", (cur or eds[0])["stage"]), ("מסלול", p["track"]), ("הוציא", f["office"]),
              ("מספר דוח", ", ".join(f["report_nos"]))]
     return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, editions=eds, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
+                       index=next((c for c in P.index_checks(p["site_id"]) if c["doc_id"] == doc_id), None) if p["kind"] == R.INDEX else None,
                        issues=x["issues"] if x else [], labels=P.STATE_LABEL, css=STATE_CSS, may_task=P.core.may_open(me, p["site_id"], "site_view"))
 
 

@@ -52,6 +52,7 @@ SCHEMA = _obj(
     doc_date=_TEXT, levels=_list(_obj(name=_TEXT, rel=_TEXT, abs=_TEXT)), floors=_list(_TEXT), zero_abs=_TEXT, report_nos=_list(_TEXT),
     changes=_list(_obj(no=_TEXT, date=_TEXT, text=_TEXT)),
     items=_list(_obj(code=_TEXT, description=_TEXT, qty=_TEXT, size_table=_TEXT, size_sheet=_TEXT, location=_TEXT, marks=_TEXT)),
+    sheets=_list(_obj(no=_TEXT, title=_TEXT, edition=_TEXT, date=_TEXT)),
     clauses=_list(_obj(no=_TEXT, title=_TEXT, text=_TEXT)),
     mismatches=_list(_obj(text=_TEXT, before_order={"type": "boolean"})), note=_TEXT)
 
@@ -62,8 +63,9 @@ do not find, or cannot read with confidence, stays "" (or an empty list): a pers
 
 - kind: תוכנית for a drawing, סכמה עקרונית for a drawing of a whole system or of typical work that is of no one floor (a
   riser diagram, a principle scheme, typical stairs), פרט מיוחד לאתר for one detail issued by itself, usually a small page
-  with a title and a scale and no title block (a sheet of details with a sheet number is תוכנית), רשימה for a list of items with sizes and quantities, נספח for an annex, מפרט מיוחד for a
-  specification, a consultant's report or a details booklet.
+  with a title and a scale and no title block (a sheet of details with a sheet number is תוכנית),
+  רשימה for a list of items with sizes and quantities, נספח for an annex, מפרט מיוחד for a specification, a consultant's
+  report or a details booklet, אינדקס תוכניות for a planner's list of the drawings they issued.
 - title: the drawing's or document's own name. office: who issued it. discipline: the trade of the issuer, in Hebrew.
 - project: the project's name. building: the building's name or address, only when the document names one.
 - track: היתר when it is a permit drawing, ביצוע when it is a construction drawing, else "".
@@ -81,6 +83,9 @@ do not find, or cannot read with confidence, stays "" (or an empty list): a pers
 - changes: every row of the changes (revisions) table.
 - items: for a list only. One entry per item: size_table is the size in the summary table, size_sheet the size on the
   item's own sheet, marks how many times the item is marked on the key plan (a number, "" when there is no key plan).
+- sheets: for an אינדקס תוכניות only. One entry per drawing listed: no is its number exactly as written, title its whole name
+  in one line with the building and the floor, edition and date as listed for it. Its edition_date is the date the whole
+  index is updated to.
 - clauses: for a specification or annex only. One entry per numbered clause, with its requirement in short.
 - mismatches: places where the document contradicts itself, one short Hebrew sentence each with both values.
   before_order is true when it would change what is ordered or built (a size, a quantity, a material). Do not list

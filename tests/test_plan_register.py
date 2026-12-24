@@ -740,6 +740,48 @@ class Register(AppTestCase):
         self.assertEqual("same", R.match_doc({**old, "id": None, "kind": R.SCHEME}, [old])[0])
         self.assertEqual("new", R.match_doc({**old, "id": None, "kind": R.SCHEME, "sheet_no": "S-4"}, [old])[0])
 
+    def test_sheet_numbers_written_in_two_ways(self):
+        for x, y in (("SCH-S_44", "SCH-S-Bld44"), ("GF-PL-FL", "1604_44-GF-PL-FL"), ("BM1_Drl-ST", "BT 44-46 BM1_Drl-ST")):
+            self.assertTrue(R.same_sheet(x, y), (x, y))
+        for x, y in (("GF-PL-FL", "GF-PL-FL_SD"), ("SCH-S_44", "SCH-S_14-16"), ("RF-PL-FL", "RF_Up-PL-FL"), ("PL-FL", "GF-PL-FL"), ("", ""), ("01", "A01")):
+            self.assertFalse(R.same_sheet(x, y), (x, y))
+
+    def test_a_planners_index_says_what_is_missing_and_what_is_old(self):
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().execute("INSERT INTO sites(name) VALUES ('אתר אחר 9')")
+            A.db().commit()
+        other = "אתר אחר 9"
+        c = self.login("sup@test")
+        pl = dict(discipline="אינסטלציה", office="", zero_abs="")
+        rows = [("GF-PL-FL", "התבור 44 קרקע ביוב", "5", "04.08.2026"), ("GF-PL-FL_SD", "התבור 46 קרקע ביוב", "3", "04.08.2026"), ("L01-PL-FL", "התבור 44 קומה 1 ביוב", "1", "30.05.2025"),
+                ("BM1-PL-FL", "התבור 44-46 מרתף 1 ביוב", "2", "10.06.2026"), ("SCH-S_44", "סכמת שופכין", "1", "10.06.2026"), ("DTL-WF", "פרטים סטנדרטים", "", "")]
+        index = lambda date, some: sheet("רשימת תכניות אינסטלציה", kind="רשימה", edition="", edition_date=date, sheets=[dict(zip(("no", "title", "edition", "date"), r)) for r in some], **pl)
+        self.send(c, index("04.08.2026", rows), "Index_V8.pdf")
+        self.assertEqual([(R.INDEX, "pending", None)], self.rows("SELECT p.kind, e.state, p.building_id FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id"))
+        self.send(c, index("01.06.2026", rows[:2]), "Index_V6.pdf")  # an earlier index is the same document
+        self.assertEqual([(1,)], self.rows("SELECT COUNT(DISTINCT doc_id) FROM plan_editions"))
+        self.send(c, sheet("ביוב קרקע", "", "GF-PL-FL", "4", edition_date="10.06.2026", **pl), "a.pdf")  # the building is taken from the index
+        self.send(c, sheet("ביוב קרקע", "", "GF-PL-FL_SD", "3", edition_date="04.08.2026", **pl), "b.pdf")
+        self.send(c, sheet("ביוב מרתף", "", "BM1-PL-FL", "3", edition_date="01.09.2026", **pl), "c.pdf")
+        self.send(c, sheet("סכמת שופכין", "", "SCH-S-Bld44", "1", edition_date="10.06.2026", **pl), "d.pdf")
+        self.send(c, sheet("סכמה עקרונית למתזים", "", "DTL-WF", "1", project="פרויקט אתר אחר 9, תל אביב", **pl), "e.pdf")
+        self.send(c, sheet("ביוב גינה", "", "X-9", "1", building="התבור 44", **pl), "f.pdf")
+        self.assertEqual([("a.pdf", "pending", 1), ("b.pdf", "pending", 2), ("c.pdf", "pending", None), ("d.pdf", "pending", None), ("e.pdf", "review", None), ("f.pdf", "pending", 1)],
+                         self.rows("SELECT original_name, state, json_extract(fields,'$.building_id') FROM plan_editions WHERE id>2 ORDER BY id"))
+        self.assertIn(other, self.rows("SELECT reasons FROM plan_editions WHERE original_name='e.pdf'")[0][0])
+        with A.app.app_context():
+            check = P.index_checks(1)[0]
+            notes = [P.index_note(check, b) for b in (1, 2)]
+        self.assertEqual({"GF-PL-FL": "old", "GF-PL-FL_SD": "ok", "L01-PL-FL": "missing", "BM1-PL-FL": "newer", "SCH-S_44": "ok", "DTL-WF": "missing"}, {r["no"]: r["state"] for r in check["rows"]})
+        self.assertEqual(["X-9"], [h["sheet_no"] for h in check["extra"]])
+        self.assertEqual([(5, 3, 2, 1), (4, 3, 1, 0)], [(n["n"], n["have"], n["missing"], n["old"]) for n in notes])
+        self.assertIn("אינדקס אינסטלציה: 3 מתוך 5", c.get("/sites/1/plans?b=1").get_data(as_text=True))
+        html = c.get(f"/plan-docs/{check['doc_id']}").get_data(as_text=True)
+        for x in ("חסרות (2)", "יש מהדורה חדשה יותר באינדקס (1)", "נמצאות כאן ולא רשומות באינדקס (1)", "L01-PL-FL"):
+            self.assertIn(x, html)
+
     def test_a_small_picture_of_a_big_sheet_keeps_its_colours(self):
         import plan_view as V
         import pypdfium2
