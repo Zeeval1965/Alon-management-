@@ -936,6 +936,55 @@ class Register(AppTestCase):
             P.read_waiting()
         self.assertEqual((10, 0), (self.intake()["done"], len(self.intake()["bad"])))
 
+    def big_batch(self):
+        c = self.login("sup@test")
+        with mock.patch.object(P, "kick_reader"):
+            for n in range(P.intake.BIG_BATCH):
+                self.send(c, sheet(f"תוכנית {n}", "", f"A{n}"), f"{n}.pdf")
+        return c
+
+    def test_files_that_keep_failing_do_not_hold_up_the_rest(self):
+        self.big_batch()
+        good = plan_reader.read.side_effect
+        bad = [d for d in self.sheets][:3]
+
+        def read(data, ext, hint=""):
+            if data in bad:
+                raise plan_reader.ReaderUnavailable("x")
+            return good(data, ext, hint)
+        with mock.patch.object(plan_reader, "read", side_effect=read), A.app.app_context():
+            P.read_waiting()  # the three first files fail, and the reading rests
+            A.db().execute("UPDATE plan_editions SET read_started='2020-01-01T00:00' WHERE read_started IS NOT NULL")  # their next try is due
+            P.end_pause()
+            A.db().commit()
+            P.read_waiting()
+        self.assertEqual((7, 3), (self.intake()["done"], self.intake()["left"]))
+
+    def test_no_credit_stops_the_reading_and_costs_no_file_a_try(self):
+        c = self.big_batch()
+        page = lambda: c.get("/sites/1/plans/intake").get_data(as_text=True)
+        with mock.patch.object(plan_reader, "read", side_effect=plan_reader.ServiceClosed("credit")) as read:
+            for _ in range(5):
+                with A.app.app_context():
+                    P.end_pause()
+                    A.db().commit()
+                P.read_waiting()
+            self.assertEqual(5, read.call_count)  # one question each time, not one for every file
+            self.assertEqual([(10,)], self.rows("SELECT COUNT(*) FROM plan_intake WHERE state='reading' AND tries=0"))
+            with mock.patch.object(P, "kick_reader"):
+                self.assertIn("נגמרה היתרה", page())
+        c.post("/sites/1/plans/intake/stop", data={"on": "0"})  # credit was added: goes on at once
+        self.assertEqual((10, 0), (self.intake()["done"], self.intake()["left"]))
+
+    def test_what_an_error_of_the_service_means(self):
+        kind = lambda status, words="x": (type(plan_reader.refusal(status, words)).__name__, getattr(plan_reader.refusal(status, words), "why", ""))
+        for status, words in ((400, "Your credit balance is too low to access the Anthropic API."), (402, "x"), (429, "monthly spend cap"),
+                              (400, "You have reached your specified API usage limits.")):
+            self.assertEqual(("ServiceClosed", "credit"), kind(status, words))
+        self.assertEqual(("ServiceClosed", "key"), kind(401))
+        self.assertEqual("NoSecondTry", kind(400, "messages.0: image too large")[0])
+        self.assertEqual({"ReaderUnavailable"}, {kind(s)[0] for s in (429, 500, 504, 529)})
+
     def test_pace_and_time_left(self):
         at = dt.datetime(2026, 12, 23, 12, 0)
         def row(m, state="read"):

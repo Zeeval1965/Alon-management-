@@ -99,6 +99,14 @@ class ReaderUnavailable(Exception):
     """The file could not be read now (no key, no connection, or the answer was unusable)."""
 
 
+class ServiceClosed(ReaderUnavailable):
+    """The reading service takes no file at all until a person puts it right. why: 'credit' (the balance of the account
+    is used up, or its spending limit reached) or 'key' (the key or the model is refused)."""
+    def __init__(self, why, text=""):
+        super().__init__(text or why)
+        self.why = why
+
+
 class NoSecondTry(ReaderUnavailable):
     """The reading was done and paid for and gave nothing to use: another one would most likely end the same."""
 
@@ -248,6 +256,18 @@ def read_before(sha):
         return None
 
 
+def refusal(status, words):
+    """What an error answer of the service means: for every file (ServiceClosed), for this file only, or for now."""
+    text = f"error {status}: {words}"
+    if status == 402 or (status in (400, 403, 429) and re.search(r"credit balance|billing|usage limit|spend(?:ing)? (?:limit|cap)", words, re.I)):
+        return ServiceClosed("credit", text)
+    if status in (401, 403, 404):
+        return ServiceClosed("key", text)
+    if status in (400, 413, 422):
+        return NoSecondTry(text)
+    return ReaderUnavailable(text)
+
+
 def ask_claude(content):
     """The fields Claude finds in the document (content blocks). Raises ReaderUnavailable when there is no answer to use."""
     import anthropic  # only needed when a file is read
@@ -264,7 +284,7 @@ def ask_claude(content):
     except anthropic.APIConnectionError as exc:
         raise ReaderUnavailable(f"no connection: {exc}") from exc
     except anthropic.APIStatusError as exc:
-        raise ReaderUnavailable(f"error {exc.status_code}: {exc.message}") from exc
+        raise refusal(exc.status_code, str(exc.message)) from exc
     if message.stop_reason != "end_turn":
         raise NoSecondTry(f"the reading stopped ({message.stop_reason})")
     try:
@@ -359,6 +379,8 @@ def read_apart(data, ext, hint=""):
             got = json.load(fh)
     if got.get("heavy"):
         raise TooHeavy("out of memory")
+    if got.get("closed"):
+        raise ServiceClosed(got["closed"], got["trouble"])
     if "trouble" in got:
         raise (NoSecondTry if got.get("last") else ReaderUnavailable)(got["trouble"])
     return got["fields"], got["how"]
@@ -390,7 +412,8 @@ def _child(source, ext, answer, cache, most):
     except MemoryError:
         out = {"heavy": True}
     except ReaderUnavailable as exc:
-        out = {"heavy": True} if isinstance(exc.__cause__, MemoryError) else {"trouble": str(exc), "last": isinstance(exc, NoSecondTry)}
+        out = {"heavy": True} if isinstance(exc.__cause__, MemoryError) else {"trouble": str(exc), "last": isinstance(exc, NoSecondTry),
+                                                                                    "closed": getattr(exc, "why", "")}
     with open(answer, "w", encoding="utf-8") as fh:
         json.dump(out, fh, ensure_ascii=False)
 
