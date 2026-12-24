@@ -78,6 +78,7 @@ def retry(site_id):
     drive = [r[0] for r in d.execute("SELECT file_id FROM plan_intake WHERE site_id=? AND batch=? AND state='failed' AND file_id IS NOT NULL", (site_id, last))]
     for f in drive:
         d.execute("DELETE FROM plan_drive_seen WHERE site_id=? AND file_id=? AND edition_id IS NULL", (site_id, f))
+    P.end_pause()
     d.commit()
     return len(ids), bool(drive)
 
@@ -187,5 +188,6 @@ def progress(site_id):
                    for r in sorted((r for r in of("read", "unread") if r["now_state"]), key=lambda r: r["done_at"], reverse=True)[:6]]
     out["drive_only"] = sum(1 for r in rows if r["now_state"] and not r["file_path"])
     pause = P.reader_paused_until()
+    out["paused_why"] = P.pause_why() if pause else ""
     out["paused"] = _clock(dt.datetime.fromisoformat(pause)) if pause and left else None
     return out

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 
 from flask import abort, g, has_request_context, url_for
@@ -99,6 +100,8 @@ TOO_HEAVY = "הקובץ כבד מדי לקריאה אוטומטית. יש למל
 PAUSE_AFTER = 3        # the reading service did not answer this many times in a row: wait
 PAUSE_MINUTES = 10
 PAUSE_KEY = "plan_reader_paused_until"
+PAUSE_WHY_KEY = "plan_reader_paused_why"  # 'credit' or 'key': the reading service waits for a person; '' = it did not answer
+LOOK_SECONDS = 20      # a reader with nothing to do now looks again this often while files still wait
 _reader_lock = threading.Lock()
 _readers = []
 _place_lock = threading.Lock()  # two files of one plan are placed one after the other, so they never open it twice
@@ -406,13 +409,16 @@ def stopped():
 
 def set_stopped(on):
     db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)", (STOP_KEY, "1" if on else "0"))
+    if not on:
+        end_pause()
     db().commit()
 
 
 def _claim():
+    """The next file to read: first the ones not tried yet, so files that keep failing never hold up the rest."""
     d = db()
     stale = _minutes_ago(STALE_READ_MINUTES)
-    r = d.execute("SELECT id FROM plan_editions WHERE state='reading' AND (read_started IS NULL OR read_started<?) ORDER BY id LIMIT 1", (stale,)).fetchone()
+    r = d.execute("SELECT id FROM plan_editions WHERE state='reading' AND (read_started IS NULL OR read_started<?) ORDER BY read_started IS NOT NULL, read_started, id LIMIT 1", (stale,)).fetchone()
     if r is None:
         return None
     got = d.execute("UPDATE plan_editions SET read_started=?, read_starts=COALESCE(read_starts,0)+1 WHERE id=? AND state='reading' AND (read_started IS NULL OR read_started<?)",
@@ -427,6 +433,35 @@ def reader_paused_until():
     return r[0] if r and (r[0] or "") > dt.datetime.now().isoformat(timespec="seconds") else ""
 
 
+def pause_why():
+    r = db().execute("SELECT value FROM app_settings WHERE key=?", (PAUSE_WHY_KEY,)).fetchone()
+    return r[0] or "" if r else ""
+
+
+def _pause(why=""):
+    until = (dt.datetime.now() + dt.timedelta(minutes=PAUSE_MINUTES)).isoformat(timespec="seconds")
+    db().executemany("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)", [(PAUSE_KEY, until), (PAUSE_WHY_KEY, why)])
+    db().commit()
+
+
+def end_pause():
+    """A person asked to go on: no waiting for the end of the pause."""
+    db().execute("DELETE FROM app_settings WHERE key IN (?,?)", (PAUSE_KEY, PAUSE_WHY_KEY))
+
+
+def keep_reading():
+    """The reader's thread: goes on by itself after a pause and when a file's next try is due, with no page open."""
+    while True:
+        try:
+            read_waiting()
+            with core.app.app_context():
+                if stopped() or not db().execute("SELECT 1 FROM plan_editions WHERE state='reading' LIMIT 1").fetchone():
+                    return
+        except Exception:  # a busy database, for one: the line goes on
+            core.app.logger.exception("the plan reader stumbled")
+        time.sleep(LOOK_SECONDS)
+
+
 def read_waiting():
     """Reads the waiting files one after another until none is left, or until the reading service stops answering."""
     down = 0
@@ -439,11 +474,8 @@ def read_waiting():
                 return
             if e:
                 down = 0 if read_edition(e) else down + 1
-                if down >= PAUSE_AFTER:
-                    until = (dt.datetime.now() + dt.timedelta(minutes=PAUSE_MINUTES)).isoformat(timespec="seconds")
-                    db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)", (PAUSE_KEY, until))
-                    db().commit()
-                    return
+                if down >= PAUSE_AFTER and not reader_paused_until():
+                    _pause()
 
 
 def kick_reader():
@@ -452,12 +484,12 @@ def kick_reader():
             read_edition(e)
         return
     n = db().execute("SELECT COUNT(*) FROM (SELECT 1 FROM plan_editions WHERE state='reading' LIMIT ?)", (READERS,)).fetchone()[0]
-    if not n or reader_paused_until() or stopped():
+    if not n or stopped():
         return
     with _reader_lock:
         _readers[:] = [t for t in _readers if t.is_alive()]
         while len(_readers) < n:
-            t = threading.Thread(target=read_waiting, name="plan-reader", daemon=True)
+            t = threading.Thread(target=keep_reading, name="plan-reader", daemon=True)
             _readers.append(t)
             t.start()
 
@@ -486,6 +518,12 @@ def read_edition(e):
             db().commit()
             return False
         trouble = "לא היה בשרת מספיק זיכרון פנוי לקריאת הקובץ. אפשר לנסות שוב או למלא ידנית"
+    except plan_reader.ServiceClosed as exc:  # nothing to do with this file: it keeps its place and its tries
+        core.app.logger.error("the reading service is closed (%s): %s", exc.why, exc)
+        finished()
+        db().execute("UPDATE plan_editions SET read_started=NULL WHERE id=?", (e["id"],))
+        _pause(exc.why)
+        return False
     except plan_reader.NoSecondTry as exc:
         core.app.logger.warning("plan %s was read to no use: %s", e["id"], exc)
         trouble = "הקובץ נקרא ולא התקבלו ממנו פרטים, או שהקריאה ארכה יותר מדי. יש למלא את הפרטים ידנית"
@@ -1474,6 +1512,21 @@ def register(app, module):
     intake = plan_intake
     import plan_screens
     plan_screens.add_routes(app)
+    app.before_request(_go_on_after_start)
+
+
+_started = threading.Event()
+
+
+def _go_on_after_start():
+    """The server's first request after it came up: files that waited for reading when it went down are read again."""
+    if _started.is_set() or core.app.config.get("TESTING"):
+        return
+    _started.set()
+    try:
+        kick_reader()
+    except Exception:
+        core.app.logger.exception("the plan reader did not start")
 
 
 def _site(site_id):
