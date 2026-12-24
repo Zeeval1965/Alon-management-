@@ -193,7 +193,8 @@ class Register(AppTestCase):
         self.send(c, bad, "a.pdf")
         self.assertEqual([("פתוחה", "תוכניות")], self.rows("SELECT status, topic FROM tasks"))
         self.assertEqual([(2,)], self.rows("SELECT COUNT(*) FROM task_subitems"))
-        self.assertEqual([("sup@test",)], self.rows("SELECT c.email FROM task_assignments a JOIN contacts c ON c.id=a.contact_id WHERE a.is_responsible=1"))
+        self.assertEqual([], self.rows("SELECT * FROM task_assignments"))  # the engineer is not among the contacts: nobody is guessed
+        self.assertEqual([(OFFICE,)], self.rows("SELECT assignee_text FROM tasks"))
         self.confirm(c, 1)
         self.assertEqual([], self.rows("SELECT * FROM task_closure_pending"))
         today = c.get("/sites/1/today").get_data(as_text=True)
@@ -208,6 +209,44 @@ class Register(AppTestCase):
         self.assertEqual([(1,)], self.rows("SELECT task_id FROM task_closure_pending"))
         self.assertIn("תוקן בתוכנית חדשה", c.get("/sites/1/today").get_data(as_text=True))
         self.assertEqual(200, c.get("/tasks/1").status_code)
+
+    def person(self, email, role, org, site_role="יועצים", site=1):
+        with A.app.app_context():
+            cid = A.db().execute("INSERT INTO contacts(email, first_name, last_name, role, org) VALUES (?,?,'',?,?)", (email, email, role, org)).lastrowid
+            A.db().execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)", (site, cid, site_role))
+            A.db().commit()
+        return cid
+
+    def responsible(self):
+        return self.rows("SELECT t.assignee_text, c.email FROM tasks t LEFT JOIN task_assignments a ON a.task_id=t.id AND a.is_responsible=1 LEFT JOIN contacts c ON c.id=a.contact_id ORDER BY t.id")
+
+    def test_questions_go_to_the_planner_of_the_sheet(self):
+        self.person("arch@test", "אדריכל", "דוגמה אדריכלים")
+        self.person("other@test", "קונסטרוקטור", "משרד אחר מהנדסים")  # another office of the same trade
+        self.person("lead@test", "קונסטרוקטור", "דוגמה", "מפקח")
+        self.person("worker@test", "קונסטרוקטור", "דוגמה מהנדסים")
+        self.person("eng@test", "קונסטרוקטור", OFFICE)
+        c = self.login("sup@test")
+        self.send(c, sheet("תכנית ביסוס", "", "08", "2", changes=[{"no": "1", "date": "10.1.24", "text": "לביצוע"}]), "a.pdf")
+        self.assertEqual([("eng@test", "eng@test")], self.responsible())
+
+    def test_tasks_opened_on_the_supervisor_move_to_the_planner(self):
+        c = self.login("sup@test")
+        for i in (1, 2):
+            self.send(c, sheet(f"תכנית ביסוס {i}", "", f"0{i}", "2", changes=[{"no": "1", "date": "10.1.24", "text": "לביצוע"}]), f"{i}.pdf")
+        sup = self.rows("SELECT id FROM contacts WHERE email='sup@test'")[0][0]
+        with A.app.app_context():  # as they were opened until now; the second was given to the supervisor by hand
+            A.db().execute("UPDATE tasks SET assignee_text='sup@test'")
+            A.db().execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed, is_responsible) VALUES (1,?,'sup@test',1,1),(2,?,'',1,1)", (sup, sup))
+            A.db().commit()
+        eng = self.person("eng@test", "מהנדס", "")  # the card does not tell: chosen in the settings
+        self.person("dup@test", "קונסטרוקטור", OFFICE)
+        c.post("/sites/1/plans/settings", data={"action": "person_add", "contact": eng, "discipline": "קונסטרוקטור"})
+        self.assertEqual([("eng@test", "eng@test"), ("sup@test", "sup@test")], self.responsible())
+        self.assertEqual([(1,)], self.rows("SELECT task_id FROM task_status_log WHERE status='שינוי אחראי'"))
+        with A.app.app_context():
+            self.assertEqual(0, P.reassign_issue_tasks(1))  # nothing more to change
+        self.assertIn("eng@test", c.get("/tasks/1").get_data(as_text=True))
 
     def test_changed_architect_plan_flags_the_list_of_its_floor(self):
         c = self.login("sup@test")

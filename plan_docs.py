@@ -80,6 +80,8 @@ MAX_FILE = 50 * 1024 * 1024
 KEEP_FREE = 150 * 1024 * 1024  # the disk also holds the database: a file is refused before it fills up
 NEW_DAYS = 7
 GROUPS = ("חזיתות וחתכים", "סכמות ופרטים עקרוניים", "פרטים מיוחדים לאתר", "מדרגות ופרטים", "תוכניות נוספות", "רשימות, נספחים ומפרטים")
+OFFICE_COMMON = {"הנדסת", "הנדסה", "מהנדסים", "מהנדס", "אדריכלים", "אדריכל", "אדריכלות", "אדריכלי", "בנין", "בניין", "משרד", "יועצים", "יועץ",
+                 "ייעוץ", "יעוץ", "תכנון", "ושות", "קונסטרוקציה", "קונסטרוקטור", "אינסטלציה", "engineering", "engineers", "architects"}  # in many offices' names
 DEFAULT_LINKS = [["אדריכל", "רשימה", ""], ["אדריכל", "נספח", ""]]
 STALE_READ_MINUTES = 20
 RETRY_MINUTES = 5      # a file the reading service did not answer for is tried again after this long
@@ -799,6 +801,69 @@ def _supervisor(site_id):
             AND m.site_role IN ({','.join('?' * len(core.SITE_LEAD_ROLES))}) ORDER BY m.rowid LIMIT 1""", (site_id, *core.SITE_LEAD_ROLES)).fetchone()
 
 
+def _office_words(name):
+    return {w for w in office_key(name).split() if len(w) > 2 and w not in OFFICE_COMMON}
+
+
+def planner_of(site_id, discipline, office):
+    """The person who answers for a sheet: the planner of its trade on this site, from the office written on it. Someone
+    set for the trade in the plans settings comes first; else the contact's own role and office tell. None = not known,
+    and nobody is guessed: another office's planner of the same trade is not the one to ask."""
+    d, words = db(), _office_words(office)
+    chosen = {r[0] for r in d.execute("SELECT contact_id FROM plan_people WHERE site_id=? AND discipline=?", (site_id, discipline))}
+    leads = {r[0] for r in d.execute(f"SELECT contact_id FROM memberships WHERE site_id=? AND site_role IN ({','.join('?' * len(core.SITE_LEAD_ROLES))})",
+                                     (site_id, *core.SITE_LEAD_ROLES))}
+    found = []
+    for c in d.execute("""SELECT * FROM contacts WHERE COALESCE(is_guest,0)=0 AND id IN (SELECT contact_id FROM memberships WHERE site_id=?)
+                          ORDER BY id""", (site_id,)):
+        same = office_key(c["org"]) == office_key(office) if words else False
+        near = len(words & _office_words(f"{c['org'] or ''} {_who(c)}"))
+        if c["id"] not in chosen and (c["id"] in leads or not discipline or R.discipline_of(c["role"], core.PLAN_DISCIPLINES) != discipline or not near):
+            continue
+        # the office's own name in the person's name: the head of the office before its workers
+        found.append((c["id"] in chosen, same, near, len(words & _office_words(_who(c))), -c["id"], c))
+    return max(found, key=lambda x: x[:5])[5] if found else None
+
+
+def _answers_for(site_id, f):
+    """(contact or None, the name to write) of who a sheet's questions are for."""
+    c = planner_of(site_id, f.get("discipline") or "", f.get("office") or "")
+    if c:
+        return c, _who(c)
+    if f.get("office") or f.get("discipline"):
+        return None, f.get("office") or f["discipline"]
+    lead = _supervisor(site_id)  # the sheet does not say whose it is
+    return lead, _who(lead) if lead else ""
+
+
+def reassign_issue_tasks(site_id):
+    """Open tasks of plans whose responsible was set by the system get the planner known now. One a person changed stays."""
+    d, n = db(), 0
+    for t in d.execute(f"""SELECT * FROM tasks WHERE site_id=? AND id IN (SELECT task_id FROM plan_issues WHERE site_id=?)
+                           AND status NOT IN ({','.join('?' * len(core.CLOSED_STATUSES))})""", (site_id, site_id, *core.CLOSED_STATUSES)).fetchall():
+        e = d.execute("SELECT e.* FROM plan_issues i JOIN plan_editions e ON e.id=i.edition_id WHERE i.task_id=? ORDER BY i.id LIMIT 1", (t["id"],)).fetchone()
+        if e is None:
+            continue
+        f, was = edition_fields(e), t["assignee_text"] or ""
+        links = d.execute("SELECT a.raw_name, a.is_cc, c.* FROM task_assignments a JOIN contacts c ON c.id=a.contact_id WHERE a.task_id=?", (t["id"],)).fetchall()
+        # the system writes the person's name both on the task and on the link; an assignment by hand does not
+        ours = len(links) == 1 and links[0]["raw_name"] == was == _who(links[0]) if links else was in ("", f["office"], f["discipline"])
+        c, name = _answers_for(site_id, f)
+        if not ours or (name == was and [x["id"] for x in links] == ([c["id"]] if c else [])):
+            continue
+        d.execute("DELETE FROM task_assignments WHERE task_id=?", (t["id"],))
+        d.execute("UPDATE tasks SET assignee_text=? WHERE id=?", (name, t["id"]))
+        _link_responsible(t["id"], c)
+        core.log_task_status(t["id"], "שינוי אחראי", f"מ-{was or 'בלי אחראי'} ל-{name or 'בלי אחראי'} (לפי המתכנן של התוכנית)")
+        n += 1
+    return n
+
+
+def _link_responsible(task_id, c):
+    if c:
+        db().execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed, is_responsible) VALUES (?,?,?,1,1)", (task_id, c["id"], _who(c)))
+
+
 def open_issues(eid, issues):
     """Opens one task for what is new among the file's questions, and marks as corrected the earlier editions' questions that
     this edition answers. A question asked before is never asked again."""
@@ -820,14 +885,13 @@ def open_issues(eid, issues):
     lines = [i["text"] + (" (לברר לפני הזמנה)" if i["order"] else "") for i in fresh]
     text = head + (lines[0] if len(lines) == 1 else " ".join(f"{k}. {x}." for k, x in enumerate(lines, 1)))
     b = d.execute("SELECT key FROM plan_buildings WHERE id=?", (f.get("building_id"),)).fetchone()
-    lead = _supervisor(e["site_id"])
+    who, name = _answers_for(e["site_id"], f)
     tid = d.execute(
         "INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, assignee_text, place_building) VALUES (?,?,'תוכניות',?,'פתוחה',?,?,?)",
-        (e["site_id"], f"{today}#ת{n}", text, today, _who(lead) if lead else "", b["key"] if b and b["key"] else None)).lastrowid
+        (e["site_id"], f"{today}#ת{n}", text, today, name, b["key"] if b and b["key"] else None)).lastrowid
     for k, x in enumerate(lines, 1):
         d.execute("INSERT INTO task_subitems(task_id, position, text) VALUES (?,?,?)", (tid, k, x))
-    if lead:
-        d.execute("INSERT INTO task_assignments(task_id, contact_id, raw_name, confirmed, is_responsible) VALUES (?,?,?,1,1)", (tid, lead["id"], _who(lead)))
+    _link_responsible(tid, who)
     core.log_task_status(tid, "פתוחה", "נפתחה מקריאת תוכנית")
     for i in fresh:
         d.execute("INSERT INTO plan_issues(site_id, edition_id, doc_id, task_id, key, text, for_order) VALUES (?,?,?,?,?,?,?)",
@@ -929,6 +993,7 @@ def reconsider(site_id, root=None):
         drop_empty_docs(site_id)
         place(e["id"], f, "claude")
         n += e["state"] == "review" and d.execute("SELECT state FROM plan_editions WHERE id=?", (e["id"],)).fetchone()[0] == "pending"
+    reassign_issue_tasks(site_id)  # who the planners are may be known only now
     return n
 
 
