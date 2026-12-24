@@ -88,6 +88,8 @@ STALE_READ_MINUTES = 20
 RETRY_MINUTES = 5      # a file the reading service did not answer for is tried again after this long
 WAIT_LIMIT_MINUTES = 45  # a file that found no free memory for this long goes to a person
 SCAN_EVERY_MINUTES = 55
+BY_ITSELF = "אוטומטית"  # who decided, when an older edition went to the history with nobody asked
+GONE = {"old": "הקובץ הועבר לתיקיית OLD", "gone": "הקובץ כבר לא בתיקייה בדרייב"}  # plan_editions.gone; 'kept' = a person said it is still valid
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
              "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop",
@@ -670,8 +672,13 @@ def place(eid, f, how="", trouble=""):
     if doc_id:
         reasons += _order_reasons(doc_id, e["id"], f)
     f["building_id"], f["all_buildings"] = bid, bid is None and clear
+    after = later_one(doc_id, f, hints) if how == "claude" and [r[0] for r in reasons] == ["older"] else None
     d.execute("UPDATE plan_editions SET fields=?, title=?, edition=?, edition_date=?, stage=?, read_how=? WHERE id=?",
               (json.dumps(f, ensure_ascii=False), f["title"] or e["title"], f["edition"], f["edition_date"], f["stage"], how, eid))
+    if after is not None:
+        to_history(e, after, doc_id)
+        drop_empty_docs(e["site_id"])
+        return
     if not reasons:
         doc_id = doc_id or new_doc(e["site_id"], f, bid)
     d.execute("UPDATE plan_editions SET state=?, reasons=?, doc_id=? WHERE id=?",
@@ -791,6 +798,29 @@ def _order_reasons(doc_id, eid, f):
         elif order == 0:
             out.append(["same_no", f"כבר יש מהדורה {c['edition'] or R._heb(c['edition_date'] or '')} של התוכנית הזאת, עם תוכן אחר"])
     return out[:1]
+
+
+def _surely_older(f, new):
+    """Whether what was read is without doubt an earlier edition of the same sheet: the same name, number, level and stage,
+    and an earlier edition by its date too. Sheets of two flats may carry one number, and their names tell them apart."""
+    same = lambda k, norm: norm(f[k]) == norm(new[k])
+    a, b = _level_of(f), _level_of(new)
+    return bool(R.edition_order(f, new) == -1 and f["edition_date"] and new["edition_date"] and f["edition_date"] <= new["edition_date"]
+                and same("title", R.norm_title) and same("sheet_no", R.norm_sheet) and f["kind"] == new["kind"] and f["stage"] == new["stage"]
+                and (a is None or b is None or abs(a - b) < 0.02))
+
+
+def later_one(doc_id, f, hints):
+    """The valid edition that a file is surely older than, or None. What a person took out of the history is left to them."""
+    if hints.get("not_old"):
+        return None
+    return next((c for c in db().execute("SELECT * FROM plan_editions WHERE doc_id=? AND state='current'", (doc_id,)) if _surely_older(f, edition_fields(c))), None)
+
+
+def to_history(e, after, doc_id):
+    db().execute("UPDATE plan_editions SET state='replaced', reasons='[]', doc_id=?, replaced_by=?, decided_at=?, decided_by=? WHERE id=?",
+                 (doc_id, after["id"], _now(), BY_ITSELF, e["id"]))
+    core.audit(e["site_id"], "מהדורה ישנה נשמרה בהיסטוריה", f"{e['title']} מהדורה {e['edition'] or ''}, אוטומטית")
 
 
 def new_doc(site_id, f, bid):
@@ -1005,6 +1035,7 @@ def confirm_fields(e, f, bid, doc_choice):
         _learn(marks, f)
         save_marks(e["site_id"], marks)
     f["other_site"] = ""  # a person looked and kept it here
+    f["checked"] = 1
     if not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (doc_id,)).fetchone():
         _update_doc(doc_id, f, bid)  # nothing approved yet: the plan is what this first edition says
     d.execute("UPDATE plan_editions SET doc_id=?, state='pending', reasons='[]', fields=?, title=?, edition=?, edition_date=?, stage=? WHERE id=?",
@@ -1073,6 +1104,9 @@ def approve(e):
     for c in peers:
         d.execute("UPDATE plan_editions SET state='replaced', replaced_by=? WHERE id=?", (e["id"], c["id"]))
     d.execute("UPDATE plan_editions SET state='current', decided_at=?, decided_by=?, decide_note=NULL WHERE id=?", (now, who, e["id"]))
+    for c in d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND state='pending'", (e["doc_id"],)).fetchall():
+        if c["read_how"] == "claude" and not json.loads(c["hints"] or "{}").get("not_old") and _surely_older(edition_fields(c), f):
+            to_history(c, e, c["doc_id"])
     others = [c for c in d.execute("SELECT stage FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"]))]
     if e["stage"] == R.EXECUTION or not any(c["stage"] == R.EXECUTION for c in others):
         _update_doc(e["doc_id"], f, f.get("building_id"))
@@ -1090,12 +1124,59 @@ def undo(e):
     back = d.execute("SELECT * FROM plan_editions WHERE replaced_by=? AND doc_id=? AND state='replaced' ORDER BY decided_at DESC", (e["id"], e["doc_id"])).fetchall()
     seen = set()
     for c in back:
+        if c["decided_by"] == BY_ITSELF:  # it was never valid: it waits as before
+            d.execute("UPDATE plan_editions SET state='pending', replaced_by=NULL, decided_at=NULL, decided_by=NULL WHERE id=?", (c["id"],))
+            continue
         if edition_fields(c)["stage"] not in seen and R.edition_order(edition_fields(e), edition_fields(c)) != -1 and (c["decided_at"] or "") <= (e["decided_at"] or ""):
             seen.add(edition_fields(c)["stage"])
             d.execute("UPDATE plan_editions SET state='current', replaced_by=NULL WHERE id=?", (c["id"],))
             _update_doc(c["doc_id"], edition_fields(c), edition_fields(c).get("building_id")) if edition_fields(c)["title"] else None
     d.execute("UPDATE plan_editions SET state=?, decided_at=NULL, decided_by=NULL, decide_note=NULL WHERE id=?", ("pending" if e["doc_id"] else "review", e["id"]))
     core.audit(e["site_id"], "ביטול החלטה על מהדורה", f"{e['title']} מהדורה {e['edition'] or ''}")
+
+
+def not_old(e):
+    """A person says that an edition which went to the history by itself is no earlier edition: it waits for its details."""
+    hints = {**json.loads(e["hints"] or "{}"), "not_old": 1}
+    db().execute("UPDATE plan_editions SET state='review', replaced_by=NULL, decided_at=NULL, decided_by=NULL, hints=?, reasons=? WHERE id=?",
+                 (json.dumps(hints, ensure_ascii=False), json.dumps([["doubt", "הוצאה מההיסטוריה. יש לבחור אם זו תוכנית חדשה או מהדורה של תוכנית קיימת"]], ensure_ascii=False), e["id"]))
+    core.audit(e["site_id"], "הוצאה מההיסטוריה", f"{e['title']} מהדורה {e['edition'] or ''}")
+
+
+def name_clash(f, filename):
+    """The sheet number that the file's name gives when it is of the same form as the one read and is another one."""
+    no = R.norm_sheet(f["sheet_no"])
+    if not re.search(r"[A-Za-zא-ת]", no) or not re.search(r"\d", no):
+        return ""  # a bare number in a file's name may be anything
+    name = R.clean(os.path.splitext(filename or "")[0]).upper()
+    if no in R.norm_sheet(name):
+        return ""
+    form = r"[\s.]*".join(r"\d+" if x.isdigit() else re.escape(x) for x in re.findall(r"\d+|\D", no))
+    found = re.search(rf"(?<![A-Z0-9א-ת]){form}(?!\d)", name)
+    return found.group(0) if found else ""
+
+
+def doubts(e, issues=0):
+    """What a person should look at before approving an edition that waits, in words. Empty = all is clear, and it can be
+    approved together with others."""
+    f, out = edition_fields(e), []
+    if e["gone"] in GONE:
+        out.append(GONE[e["gone"]])
+    if e["read_how"] == "claude" and not f.get("checked"):
+        if f["kind"] == "תוכנית" and not f["sheet_no"]:
+            out.append("לא נמצא מספר תוכנית")
+        if not f["edition_date"]:
+            out.append("לא נמצא תאריך")
+        other = name_clash(f, e["original_name"])
+        if other:
+            out.append(f"בשם הקובץ כתוב {other}, ובתוכנית {f['sheet_no']}")
+        if not f["office"]:
+            out.append("לא כתוב מי הוציא")
+        if f["note"]:
+            out.append(f["note"])
+    if issues:
+        out.append("יש דבר אחד לברר" if issues == 1 else f"יש {issues} דברים לברר")
+    return out
 
 
 def links_of(site_id):
@@ -1309,8 +1390,9 @@ def today_group(site_id, me, row, by_id):
     ids = list(dict.fromkeys(i["task_id"] for v in open_issue_rows(site_id).values() for i in v))
     rows = [row(by_id[i], "לברר מול המתכנן") for i in ids if i in by_id]
     counts = dict(db().execute("SELECT state, COUNT(*) FROM plan_editions WHERE site_id=? AND state IN ('pending','review') GROUP BY state", (site_id,)).fetchall())
+    counts["gone"] = len(gone_plans(site_plans(site_id)))
     links = [{"name": name, "n": counts[k], "url": url_for("plans_view", site_id=site_id, show=show)}
-             for k, name, show in (("pending", "תוכניות מחכות לאישור", "wait"), ("review", "קבצים לבדיקת פרטים", "check")) if counts.get(k)]
+             for k, name, show in (("pending", "תוכניות מחכות לאישור", "wait"), ("review", "קבצים לבדיקת פרטים", "check"), ("gone", "תוכניות בתוקף שהקובץ שלהן ירד מהתיקייה", "gone")) if counts.get(k)]
     return {"key": "plans", "title": "תוכניות", "why": "דברים לברר בתוכניות, ומהדורות שמחכות להחלטה", "rows": rows, "links": links,
             "n": len(rows) + sum(counts.values()), "more_url": url_for("plans_view", site_id=site_id), "more_label": "לכל התוכניות"}
 
@@ -1389,12 +1471,13 @@ def scan_drive(site_id):
     try:
         root = drive_storage.folder_name(row["folder_id"])
         files = drive_storage.list_tree(row["folder_id"])
-        present, line = set(), []
+        present, moved, line = set(), set(), []
         sheets = {R.clean(os.path.splitext(f["name"])[0]).lower() for f in files if f["name"].lower().endswith(".pdf")}
         files.sort(key=lambda f: f["name"].lower().endswith((".dwg", ".dxf")))  # a drawing file joins its sheet, so the sheets go first
         for f in files:  # first everything there is, so the intake screen knows the whole amount from the start
             if any(x.strip().lower() in OLD_FOLDERS for x in f["folders"]):
                 n["old"] += 1
+                moved.add(f["id"])
                 continue
             present.add(f["id"])
             ext, md5 = os.path.splitext(f["name"])[1].lower(), f.get("md5Checksum") or f.get("modifiedTime") or ""
@@ -1450,6 +1533,8 @@ def scan_drive(site_id):
             d.commit()
         for r in d.execute("SELECT DISTINCT file_id FROM plan_drive_seen WHERE site_id=?", (site_id,)).fetchall():
             d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
+        if present:  # an empty folder says that the link is wrong, not that every plan is gone
+            mark_gone(site_id, present, moved)
         words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
             + (f", {n['old']} בתיקיות ישנות" if n["old"] else "")
         if R.discipline_of(root, core.PLAN_DISCIPLINES):
@@ -1465,6 +1550,35 @@ def scan_drive(site_id):
     d.execute("UPDATE plan_drive SET last_result=? WHERE site_id=?", (words, site_id))
     d.commit()
     return n
+
+
+def mark_gone(site_id, present, moved):
+    """Marks the editions whose file left the folder, or went to a folder of old plans, and tells the supervisor once about
+    valid ones that nothing newer stands for."""
+    d, files, fresh = db(), {}, []
+    for r in d.execute("SELECT edition_id, file_id FROM plan_drive_seen WHERE site_id=? AND edition_id IS NOT NULL", (site_id,)):
+        files.setdefault(r["edition_id"], set()).add(r["file_id"])
+    for e in d.execute("SELECT * FROM plan_editions WHERE site_id=? AND state IN ('current','pending','review')", (site_id,)).fetchall():
+        ids = files.get(e["id"])
+        if not ids:
+            continue
+        now = None if ids & present else "old" if ids & moved else "gone"
+        if now == e["gone"] or now and e["gone"] == "kept":
+            continue
+        d.execute("UPDATE plan_editions SET gone=? WHERE id=?", (now, e["id"]))
+        if now and not e["gone"] and e["state"] == "current":
+            fresh.append(e["id"])
+    if has_request_context():
+        g.pop("_site_plans", None)
+    fresh = [p for p in gone_plans(site_plans(site_id)) if p["current"]["id"] in fresh] if fresh else []
+    if fresh:
+        names = ", ".join(f"\"{p['title']}\"" for p in fresh[:5]) + (f" ועוד {len(fresh) - 5}" if len(fresh) > 5 else "")
+        tell_supervisor(site_id, f"הקובץ של {'תוכנית בתוקף' if len(fresh) == 1 else f'{len(fresh)} תוכניות בתוקף'} כבר לא בתיקייה בדרייב, ואין מהדורה חדשה במקומו: {names}. לבדוק אם עדיין בתוקף.")
+
+
+def gone_plans(plans):
+    """The plans whose valid edition's file left the Drive folder with no newer edition on its way."""
+    return [p for p in plans if not p["cancelled"] and p["current"] and p["current"]["gone"] in GONE and not p["wait"] and not p["review"]]
 
 
 _scan_wanted = []  # sites asked for, in order
@@ -1611,7 +1725,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2026-12-25"  # changes when the rules of placing a file do
+RULES = "2026-12-26"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():

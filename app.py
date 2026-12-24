@@ -703,6 +703,7 @@ def init_db():
                  "ALTER TABLE plan_buildings ADD COLUMN aka TEXT",
                  "ALTER TABLE plan_editions ADD COLUMN read_starts INTEGER DEFAULT 0",
                  "ALTER TABLE plan_editions ADD COLUMN wait_since TEXT",
+                 "ALTER TABLE plan_editions ADD COLUMN gone TEXT",
                  "ALTER TABLE contacts ADD COLUMN is_guest INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN guest_token_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
