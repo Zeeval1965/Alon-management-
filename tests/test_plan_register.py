@@ -1,13 +1,17 @@
 """The plan register: what an edition is, who decides, what opens a task, and that heights come only from the plans."""
 import datetime as dt
+import hashlib
 import io
 import json
 import os
 import sqlite3
 from unittest import mock
 
+import openpyxl
+
 import app as A
 import plan_docs as P
+import plan_list as L
 import plan_reader
 import plan_rules as R
 from test_app import AppTestCase
@@ -1006,6 +1010,45 @@ class Register(AppTestCase):
             self.assertIn("הועלו 3 תוכניות", tell.call_args[0][1])
         self.assertEqual(403, c.get("/sites/1/plans/intake").status_code)
 
+    def test_list_of_plans_says_what_the_plan_writes(self):
+        c = self.login("sup@test")
+        table = [{"no": "1", "date": "1.2.26", "text": "הוצאה ראשונה"}, {"no": "2", "date": "5.3.26", "text": "=שינוי פתח"}]
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05", "2", changes=table), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("תקרה +7.80", "+7.80", "06"), "b.pdf")  # no date at all
+        self.send(c, sheet("תקרה +11.10", "+11.10", "07", doc_date="7.4.26"), "c.pdf")  # only the sheet's own date
+        self.send(c, sheet("מהדורה רגילה +14.40", "+14.40", "08", edition_date="8.4.26", doc_date="8.4.26"), "d.pdf")
+        self.send(c, sheet("מהדורה לא רשומה +17.70", "+17.70", "09", "3", changes=table), "e.pdf")  # the table stops at edition 2
+        with A.app.app_context():
+            real = {e["sha256"]: self.sheets[d] for d in self.sheets for e in A.db().execute("SELECT sha256 FROM plan_editions") if hashlib.sha256(d).hexdigest() == e["sha256"]}
+        with mock.patch.object(plan_reader, "read_before", side_effect=real.get):
+            with A.app.app_context():
+                rows = {r["no"]: r for r in L.rows_of(1, True)}
+            html = c.get("/sites/1/plans/list").get_data(as_text=True)
+            only = c.get("/sites/1/plans/list?no_date=1").get_data(as_text=True)
+            book = openpyxl.load_workbook(io.BytesIO(c.get("/sites/1/plans/list.xlsx").data)).active
+        self.assertEqual({"05": ("2026-03-05", ""), "06": ("", L.NO_DATE), "07": ("2026-04-07", L.SHEET_DATE), "08": ("2026-04-08", ""), "09": ("", "אין תאריך למהדורה 3 בתוכנית")},
+                         {k: (r["date"], r["warn"]) for k, r in rows.items()})
+        self.assertEqual(("=שינוי פתח", ["הוצאה ראשונה"]), (rows["05"]["what"], [x["text"] for x in rows["05"]["before"]]))
+        for words in ("05.03.26", "שינוי פתח", "הוצאה ראשונה", L.NO_DATE, L.NO_CHANGE):
+            self.assertIn(words, html)
+        self.assertNotIn("הגרסה עלתה", html)
+        self.assertNotIn("תקרה +4.50", only)
+        line = next(r for r in book.iter_rows(min_row=2) if r[2].value == "05")
+        self.assertEqual(("=שינוי פתח", "s"), (line[8].value, line[8].data_type))
+        self.assertEqual((6, "", 2), (book.max_row, rows["09"]["what"], len(rows["09"]["before"])))
+        self.assertEqual(404, c.get("/sites/1/plans/list?b=99").status_code)
+
+    def test_upload_day_shows_only_when_a_version_is_updated(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05", edition_date="1.2.26"), "a.pdf")
+        self.confirm(c, 1)
+        self.assertNotIn("הגרסה עלתה", c.get("/plan-docs/1").get_data(as_text=True))
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05", "2", edition_date="1.3.26"), "b.pdf")
+        c.post("/plan-editions/2/decide", data={"action": "approve"})
+        self.assertEqual(1, c.get("/plan-docs/1").get_data(as_text=True).count("הגרסה עלתה"))
+        self.assertIn("הגרסה עלתה " + dt.date.today().strftime("%d.%m.%y"), c.get("/sites/1/plans/list").get_data(as_text=True))
+
     def test_every_role_opens_the_pages(self):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה +4.50", "+4.50", "05"), "a.pdf")
@@ -1013,7 +1056,7 @@ class Register(AppTestCase):
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", "2"), "b.pdf")
         for who in ("admin@test", "sup@test", "cons@test", "owner@test"):
             c = self.login(who)
-            for url in ("/sites/1/plans", "/sites/1/plans?show=wait", "/sites/1/plans?show=check", "/sites/1/plans?show=new", "/plan-docs/1", "/plan-editions/1/file"):
+            for url in ("/sites/1/plans", "/sites/1/plans?show=wait", "/sites/1/plans?show=check", "/sites/1/plans?show=new", "/sites/1/plans/list", "/sites/1/plans/list.xlsx", "/plan-docs/1", "/plan-editions/1/file"):
                 self.assertEqual(200, c.get(url).status_code, (who, url))
         self.assertEqual(200, self.login("cons@test").get("/desk").status_code)
 
