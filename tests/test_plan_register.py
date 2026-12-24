@@ -1090,6 +1090,32 @@ class Register(AppTestCase):
         self.assertEqual((6, "", 2), (book.max_row, rows["09"]["what"], len(rows["09"]["before"])))
         self.assertEqual(404, c.get("/sites/1/plans/list?b=99").status_code)
 
+    def test_lists_and_files_not_checked_yet_are_found_in_the_list(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("רשימת אלומיניום", "", "", kind="רשימה", discipline="אדריכלות", office="משרד אחר"), "lst.pdf")  # a first file of its office waits for a person
+        self.send(c, {}, "מפרט איטום.pdf")  # nothing was read: only its own name says what it is
+        get = lambda q="": c.get("/sites/1/plans/list" + q).get_data(as_text=True)
+        self.assertIn("2 קבצים מחכים", get())
+        lists = get("?t=list")
+        self.assertIn("רשימת אלומיניום", lists)
+        self.assertIn("קובץ ראשון של משרד אחר", lists)
+        self.assertNotIn("תקרה +4.50", lists)
+        self.assertNotIn("מפרט איטום", lists)
+        self.assertIn("מפרט איטום", get("?t=spec"))
+        self.assertNotIn("קובץ אחד מחכה", get("?t=plan"))
+        book = openpyxl.load_workbook(io.BytesIO(c.get("/sites/1/plans/list.xlsx?t=list").data)).active
+        self.assertEqual([("רשימת אלומיניום", "רשימה")], [(r[1].value, r[4].value) for r in book.iter_rows(min_row=2)])
+        self.assertIn("לבדיקת פרטים", book.cell(2, 11).value)
+        self.assertEqual(404, c.get("/sites/1/plans/list?t=x").status_code)
+        planner = self.login("cons@test").get("/sites/1/plans/list")
+        self.assertNotIn("רשימת אלומיניום", planner.get_data(as_text=True))
+        with A.app.app_context():
+            A.db().execute("UPDATE plan_editions SET state='rejected' WHERE state='review'")
+            A.db().commit()
+        self.assertIn(L.NONE_OF["list"], self.login("sup@test").get("/sites/1/plans/list?t=list").get_data(as_text=True))
+
     def test_upload_day_shows_only_when_a_version_is_updated(self):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", edition_date="1.2.26"), "a.pdf")
