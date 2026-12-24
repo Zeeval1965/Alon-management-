@@ -635,6 +635,8 @@ def place(eid, f, how="", trouble=""):
         reasons.append(["title", "שם התוכנית לא נמצא בקובץ" if how == "claude" else "קריאת תוכניות אוטומטית לא מופעלת. יש למלא את הפרטים"])
     if f["title"] and not f["kind"]:
         reasons.append(["kind", "לא ברור אם זו תוכנית, רשימה, נספח או מפרט"])
+    if how == "claude" and f["title"] and f["kind"] == "תוכנית" and not f["sheet_no"] and not f["edition_date"]:
+        reasons.append(["block", "לא נמצאו בתוכנית מספר ותאריך. כנראה שטבלת הכותרת לא נקראה. כדאי לנסות קריאה חוזרת או למלא את הפרטים"])
     if f["title"] and not f["discipline"]:
         reasons.append(["discipline", "התחום לא נמצא בקובץ"])
     folder = hints.get("folder_building", "")
@@ -1217,6 +1219,14 @@ def by_building(site_id):
     return out if trades else []
 
 
+def file_building(e, f=None):
+    """(building id or None, whether that is known) of a file that waits for a check: what was read, else its name and folder."""
+    f = f or edition_fields(e)
+    if f.get("building_id") or f.get("all_buildings"):
+        return f.get("building_id"), True
+    return building_of(e["site_id"], f["title"], e["original_name"], building=f["building"], folder=json.loads(e["hints"] or "{}").get("folder_building", ""))
+
+
 def _group_of(p):
     kind = R.drawing_kind(p["kind"], p["title"], p["sheet"], p["discipline"], p["level"])
     if kind not in R.DRAWINGS:
@@ -1300,7 +1310,7 @@ def today_group(site_id, me, row, by_id):
     rows = [row(by_id[i], "לברר מול המתכנן") for i in ids if i in by_id]
     counts = dict(db().execute("SELECT state, COUNT(*) FROM plan_editions WHERE site_id=? AND state IN ('pending','review') GROUP BY state", (site_id,)).fetchall())
     links = [{"name": name, "n": counts[k], "url": url_for("plans_view", site_id=site_id, show=show)}
-             for k, name, show in (("pending", "תוכניות מחכות לאישור", "wait"), ("review", "קבצים לבדיקה", "check")) if counts.get(k)]
+             for k, name, show in (("pending", "תוכניות מחכות לאישור", "wait"), ("review", "קבצים לבדיקת פרטים", "check")) if counts.get(k)]
     return {"key": "plans", "title": "תוכניות", "why": "דברים לברר בתוכניות, ומהדורות שמחכות להחלטה", "rows": rows, "links": links,
             "n": len(rows) + sum(counts.values()), "more_url": url_for("plans_view", site_id=site_id), "more_label": "לכל התוכניות"}
 
@@ -1601,7 +1611,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2026-12-24"  # changes when the rules of placing a file do
+RULES = "2026-12-25"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():

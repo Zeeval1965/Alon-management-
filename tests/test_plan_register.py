@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
 from unittest import mock
 
@@ -650,6 +651,46 @@ class Register(AppTestCase):
         self.assertEqual("", R.normalize({"edition": "27", "edition_date": "30.07.2026", "changes": rows})["edition_date"])
         self.assertEqual("", R.normalize({"edition": "27", "changes": rows})["edition_date"])
 
+    def test_every_screen_counts_the_same(self):
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().commit()
+        c = self.login("sup@test")
+        self.send(c, sheet("קומה 1", "+3.50", "TA44-101", "1", building="התבור 44"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("קומה 2", "+7.00", "TA44-102", "1", building="התבור 44"), "b.pdf")
+        self.send(c, sheet("קומה 2", "+7.00", "TA46-102", "1", building="התבור 46", office="משרד חדש"), "c.pdf")
+        self.send(c, sheet("קומה 3", "+9.00", "TA44-103", "1", building="התבור 44", office="משרד אחר"), "d.pdf")
+        with A.app.app_context():
+            ids = [r[0] for r in A.db().execute("SELECT id FROM plan_buildings WHERE site_id=1 AND name LIKE 'התבור 4%' ORDER BY name")]
+        self.assertEqual(2, len(self.rows("SELECT 1 FROM plan_editions WHERE state='review'")))
+        tile = lambda html: re.search(r"<strong>(\d+)</strong>קבצים לבדיקת פרטים", html).group(1)
+        page = lambda q: c.get("/sites/1/plans?" + q).get_data(as_text=True)
+        whole = page("show=check")  # as the intake screen and the home page link to it
+        self.assertEqual("2", tile(whole))
+        self.assertIn("כל הבניינים</a>", whole)
+        for name in ("התבור 44", "התבור 46"):
+            self.assertIn(f" · {name}", whole)
+        self.assertEqual(["1", "1"], [tile(page(f"show=check&b={i}")) for i in ids])
+        for i in ids:  # the plans page and the list say one number
+            shown = re.search(r"(\d+) תוכניות, רשימות וקבצים", page(f"b={i}")).group(1)
+            listed = re.search(r"הכול <b>(\d+)</b>", c.get(f"/sites/1/plans/list?b={i}").get_data(as_text=True)).group(1)
+            self.assertEqual(listed, shown)
+
+    def test_one_number_and_one_name_are_one_plan_when_a_level_was_missed(self):
+        doc = lambda i, level, title="תכנית חיזוקים קומת גג": {"id": i, "kind": "תוכנית", "discipline": "קונסטרוקטור", "building_id": 1, "track": "", "title": title, "sheet_no": "TA46-103", "level": level}
+        self.assertEqual(("same", [1]), R.match_doc(doc(None, None), [doc(1, 7.5)])[:2])
+        self.assertEqual("doubt", R.match_doc(doc(None, 4.5), [doc(1, 7.5)])[0])
+        self.assertEqual("doubt", R.match_doc(doc(None, None, "שינויי דיירים"), [doc(1, 7.5)])[0])
+
+    def test_a_plan_with_no_title_block_waits_for_a_check(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("קומה 1", "+3.50", "K-1", "1"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("ממד B", None, "", "0", edition_date="", doc_date=""), "b.pdf")
+        self.assertIn("טבלת הכותרת", self.rows("SELECT reasons FROM plan_editions WHERE state='review'")[0][0])
+
     def test_a_file_that_takes_the_server_down_is_not_read_forever(self):
         """The server went down in the middle twice: the third time the file goes to a person. A busy server only waits."""
         c = self.login("sup@test")
@@ -818,7 +859,7 @@ class Register(AppTestCase):
                  ("h", "סכמה עקרונית לניקוז Bld14-16", ["אינסטצליה "]), ("i", "תכנית מדרגות", ["קונסטרוקציה ", "התבור 44"])]
         content = {k: b"%PDF-1.4 " + k.encode() for k, _t, _f in files}
         for k, title, _f in files:
-            self.sheets[content[k]] = sheet(title, "", "", discipline="", office="", project="בניין חדש (התבור 44) + שימור")
+            self.sheets[content[k]] = sheet(title, "", "", discipline="", office="", edition_date="1.7.26", project="בניין חדש (התבור 44) + שימור")
         c = self.login("sup@test")
 
         def link(folder, part):

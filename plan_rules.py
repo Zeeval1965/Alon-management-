@@ -349,7 +349,7 @@ def match_doc(f, docs):
             sheet = norm_sheet(f["sheet_no"]) and norm_sheet(f["sheet_no"]) == norm_sheet(d["sheet_no"])
             a, b = f.get("level"), d.get("level")
             level = (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.02)
-            if sheet and level and ratio >= 0.6:
+            if sheet and (level and ratio >= 0.6 or title and title == dt_ and (a is None or b is None)):  # one reading may have missed the level
                 same.append(d["id"])
             elif sheet:
                 doubt.append(d["id"])
