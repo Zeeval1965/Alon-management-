@@ -47,7 +47,7 @@ def _list(item):
 
 
 SCHEMA = _obj(
-    kind={"type": "string", "enum": ["", *R.KINDS]}, title=_TEXT, discipline=_TEXT, office=_TEXT, project=_TEXT, building=_TEXT,
+    kind={"type": "string", "enum": ["", *R.KINDS]}, title=_TEXT, discipline=_TEXT, office=_TEXT, project=_TEXT, job_no=_TEXT, address=_TEXT, building=_TEXT,
     track={"type": "string", "enum": ["", *R.TRACKS]}, stages=_list(_TEXT), sheet_no=_TEXT, edition=_TEXT, edition_date=_TEXT,
     doc_date=_TEXT, levels=_list(_obj(name=_TEXT, rel=_TEXT, abs=_TEXT)), floors=_list(_TEXT), zero_abs=_TEXT, report_nos=_list(_TEXT),
     changes=_list(_obj(no=_TEXT, date=_TEXT, text=_TEXT)),
@@ -67,7 +67,9 @@ do not find, or cannot read with confidence, stays "" (or an empty list): a pers
   רשימה for a list of items with sizes and quantities, נספח for an annex, מפרט מיוחד for a specification, a consultant's
   report or a details booklet, אינדקס תוכניות for a planner's list of the drawings they issued.
 - title: the drawing's or document's own name. office: who issued it. discipline: the trade of the issuer, in Hebrew.
-- project: the project's name. building: the building's name or address, only when the document names one.
+- project: the project's name, and job_no: the issuer's own number for the whole job (מס' עבודה, מס' פרויקט), not the sheet's
+  number. address: the site's street and number, never the office's own address. Words a template left unfilled (שם פרויקט,
+  שם מזמין) are no name. building: the building's name or address, only when the document names one.
 - track: היתר when it is a permit drawing, ביצוע when it is a construction drawing, else "".
 - stages: every stage actually marked (filled circle, X, stamp), out of: לעיון, להתייחסות יועצים, לאישור, למכרז, לביצוע.
   In a distribution table take only the marks of the last row; the marked stage beside the title decides first.

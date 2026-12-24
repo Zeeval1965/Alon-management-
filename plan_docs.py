@@ -604,6 +604,10 @@ def place(eid, f, how="", trouble=""):
     f["other_site"] = other_site(e["site_id"], f["project"])
     if f["other_site"]:
         reasons.append(["site", f"בקובץ כתוב הפרויקט {f['other_site']}, והוא נמצא בתיקייה של האתר הזה"])
+    elif how == "claude" and f["title"]:
+        stranger = not_of_site(e["site_id"], f)
+        if stranger:
+            reasons.append(["site", stranger])
     other = "" if principle else building_clash(e["site_id"], folder, f["building"], f["title"], e["original_name"])
     if other:
         reasons.append(["building", f"בקובץ כתוב {other}, והוא נמצא בתיקייה של {folder}"])
@@ -641,6 +645,42 @@ def other_site(site_id, project):
     t = f" {R.norm_title(project)} "
     hit = {i for i, name in names.items() if R.norm_title(name) and f" {R.norm_title(name)} " in t}
     return "" if site_id in hit or len(hit) != 1 else names[hit.pop()]
+
+
+def site_marks(site_id):
+    """What a plan of this site carries: {'names': names and addresses of its project, 'jobs': the planners' job numbers}.
+    Written in the settings, and learned from each file a person confirmed. Before the first of these, from the plans in force."""
+    r = db().execute("SELECT value FROM app_settings WHERE key=?", (f"plan_marks:{site_id}",)).fetchone()
+    if r:
+        return json.loads(r["value"])
+    out = {"names": [], "jobs": []}
+    for e in db().execute("SELECT fields FROM plan_editions WHERE site_id=? AND state='current' ORDER BY id", (site_id,)):
+        _learn(out, json.loads(e["fields"] or "{}"))
+    return out
+
+
+def save_marks(site_id, marks):
+    db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)", (f"plan_marks:{site_id}", json.dumps(marks, ensure_ascii=False)))
+
+
+def _learn(marks, f):
+    for key, val in (("names", f.get("project")), ("names", f.get("address")), ("jobs", f.get("job_no"))):
+        if val and val not in marks[key] and not (key == "names" and R.names_place(val, marks["names"])):
+            marks[key].append(val)
+
+
+def not_of_site(site_id, f):
+    """Why a plan for execution is not known to be of this site; '' when it carries a job number, a name or an address of
+    the site, or is no plan for execution. A detail with no title block at all has nowhere to write them."""
+    said = [f.get("project"), f.get("address"), f.get("building"), f["title"]]
+    if f["stage"] != R.EXECUTION or f["kind"] not in R.DRAWINGS or (f["kind"] == R.DETAIL and not any((*said[:3], f.get("job_no"), f["office"]))):
+        return ""
+    s, marks = db().execute("SELECT name, address FROM sites WHERE id=?", (site_id,)).fetchone(), site_marks(site_id)
+    names = [s["name"], (s["address"] or "").split(",")[0], *marks["names"]] + [x for b in buildings(site_id) for x in (b["name"], *aka_names(b))]
+    if R.has_job(f, marks["jobs"]) or any(R.names_place(x, names) for x in said if x):
+        return ""
+    found = ", ".join(x for x in (f.get("project") and f"פרויקט {f['project']}", f.get("address") and f"כתובת {f['address']}", f.get("job_no") and f"מספר עבודה {f['job_no']}") if x)
+    return "תוכנית לביצוע שלא זוהתה כשייכת לאתר, לפי מספר עבודה או לפי שם וכתובת. " + (f"כתוב בה: {found}" if found else "לא כתוב בה אף אחד מהם")
 
 
 # ---------- a planner's index of drawings ----------
@@ -836,6 +876,10 @@ def confirm_fields(e, f, bid, doc_choice):
     alone = e["doc_id"] and not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND id<>?", (e["doc_id"], e["id"])).fetchone()
     doc_id = doc_choice or (e["doc_id"] if alone else new_doc(e["site_id"], f, bid))
     f["building_id"] = bid
+    if not f.get("other_site"):  # a person says it is of this site: so is what else carries its project or job number
+        marks = site_marks(e["site_id"])
+        _learn(marks, f)
+        save_marks(e["site_id"], marks)
     f["other_site"] = ""  # a person looked and kept it here
     if not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (doc_id,)).fetchone():
         _update_doc(doc_id, f, bid)  # nothing approved yet: the plan is what this first edition says
@@ -850,6 +894,7 @@ def confirm_fields(e, f, bid, doc_choice):
     drop_empty_docs(e["site_id"])
     core.audit(e["site_id"], "אישור פרטי תוכנית", f["title"])
     if not f["office"]:
+        reconsider(e["site_id"])
         return
     key = office_key(f["office"])
     hint = f"{f['office']} ({f['discipline']})" + (f": sheet numbers look like {f['sheet_no']}." if f["sheet_no"] else ".")

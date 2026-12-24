@@ -145,6 +145,10 @@ SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', sit
 <section class="pl-box"><h2>בניינים</h2><form method="post"><input type="hidden" name="action" value="buildings">
 {% for b in blds %}<div class="pl-row"><label class="g">שם<br><input name="name-{{ b['id'] }}" value="{{ b['name'] }}" required></label><label class="g">שמות נוספים בתיקיות ובקבצים, עם פסיק ביניהם<br><input name="aka-{{ b['id'] }}" value="{{ aka(b) }}"></label><span class="note">{% for z in zeros[b['id']] %}<bdi dir="ltr">±0.00 = {{ z.abs }}</bdi>, כתוב {{ 'בתוכנית אחת' if z.n == 1 else 'ב-' ~ z.n ~ ' תוכניות' }}{{ '; ' if not loop.last }}{% else %}גובה ±0.00 לא נמצא בתוכניות שבתוקף{% endfor %}</span></div>{% endfor %}
 <div class="pl-row"><label class="g">בניין נוסף<br><input name="new" placeholder="שם הבניין"></label></div><button>שמירה</button></form></section>
+<section class="pl-box" id="marks"><h2>איך מזהים שתוכנית היא של האתר</h2><p class="note">תוכנית לביצוע שלא כתוב בה אחד מאלה, או שם של בניין באתר, עוברת ל"לברר". אישור של קובץ כזה מוסיף לכאן את מה שכתוב בו.</p>
+<form method="post"><input type="hidden" name="action" value="marks"><div class="pl-form"><label>שמות וכתובות של הפרויקט, כל אחד בשורה<textarea name="names" rows="4">{{ marks.names|join('
+') }}</textarea></label><label>מספרי עבודה של המתכננים, כל אחד בשורה<textarea name="jobs" rows="4" dir="ltr">{{ marks.jobs|join('
+') }}</textarea></label></div><div class="pl-acts"><button>שמירה</button></div></form></section>
 <section class="pl-box" id="floors"><h2>שמות הקומות</h2><p class="note">המפלסים והגבהים נלקחים רק מהתוכניות. שם הקומה נלקח מהתוכנית, במלל או לפי המפלס. כאן אפשר לתקן רק את השם.</p>
 {% for b, rows in floors %}{% if rows %}<h3>{{ b['name'] }}</h3><form method="post"><input type="hidden" name="action" value="floors"><input type="hidden" name="building" value="{{ b['id'] }}">
 {% for r in rows %}<div class="pl-row"><span style="min-width:5rem"><bdi dir="ltr">{{ r.level }}</bdi></span><select name="key:{{ r.rel }}" aria-label="קומה במפלס {{ r.level }}"><option value="">לפי התוכניות</option>{% for k in keys %}<option value="{{ k }}"{% if r.set and r.key == k %} selected{% endif %}>{{ label(k) }}</option>{% endfor %}</select><input name="label:{{ r.rel }}" value="{{ r.label }}" placeholder="שם אחר, למשל גג עליון" aria-label="שם אחר"><span class="note">מוצג: {% if r.name %}{{ r.name }}{% else %}מפלס <bdi dir="ltr">{{ r.level }}</bdi>{% endif %}</span></div>{% endfor %}<button>שמירה</button></form>{% endif %}{% endfor %}</section>
@@ -481,7 +485,7 @@ def plan_doc_view(doc_id):
     facts = [("סוג", p["kind"]), ("תחום", p["discipline"]), ("בניין", b["name"] if b and len(P.buildings(p["site_id"])) > 1 else ""),
              ("קומה", row["name"] if row else ", ".join(P.floor_label(k) for k in json.loads(p["floors"] or "[]"))), ("מפלס", R.level_text(p["level"])),
              ("מעל פני הים, לפי התוכנית", f"{height:.2f}" if height is not None else ""), ("מספר גיליון", p["sheet_no"]),
-             ("מהדורה בתוקף", cur["edition"] if cur else ""), ("שלב", (cur or eds[0])["stage"]), ("מסלול", p["track"]), ("הוציא", f["office"]),
+             ("מהדורה בתוקף", cur["edition"] if cur else ""), ("שלב", (cur or eds[0])["stage"]), ("מסלול", p["track"]), ("הוציא", f["office"]), ("פרויקט", f["project"]), ("מספר עבודה", f["job_no"]),
              ("מספר דוח", ", ".join(f["report_nos"]))]
     return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, editions=eds, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
                        index=next((c for c in P.index_checks(p["site_id"]) if c["doc_id"] == doc_id), None) if p["kind"] == R.INDEX else None,
@@ -653,7 +657,7 @@ def plan_settings(site_id):
         "SELECT p.discipline, c.* FROM plan_people p JOIN contacts c ON c.id=p.contact_id WHERE p.site_id=? ORDER BY p.discipline", (site_id,))]
     drive = d.execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
     scan = P.scan_state(drive)
-    return P.core.page("הגדרות תוכניות", SETTINGS_TPL, s=s, blds=blds, aka=P.aka_of, floors=floors, zeros={b["id"]: P.zeros_of(site_id, b) for b in blds}, people=people,
+    return P.core.page("הגדרות תוכניות", SETTINGS_TPL, s=s, blds=blds, aka=P.aka_of, marks=P.site_marks(site_id), floors=floors, zeros={b["id"]: P.zeros_of(site_id, b) for b in blds}, people=people,
                        contacts=contacts, discs=P.core.PLAN_DISCIPLINES, kinds=R.KINDS, links=P.links_of(site_id), label=P.floor_label,
                        keys=["roof"] + [f"f{i}" for i in range(40, 0, -1)] + ["g"] + [f"b{i}" for i in range(1, 8)] + ["raft"],
                        offices=d.execute("SELECT * FROM plan_offices WHERE site_id=? ORDER BY office", (site_id,)).fetchall(),
@@ -672,6 +676,10 @@ def _save_settings(site_id, blds):
                 d.execute("UPDATE plan_buildings SET name=?, aka=? WHERE id=?", (name, R.clean(form.get(f"aka-{b['id']}")), b["id"]))
         if R.clean(form.get("new")):
             d.execute("INSERT INTO plan_buildings(site_id, name) VALUES (?,?)", (site_id, R.clean(form.get("new"))))
+    elif action == "marks":
+        lines = lambda k: list(dict.fromkeys(x for x in (R.clean(x)[:200] for x in (form.get(k) or "").splitlines()) if x))
+        P.save_marks(site_id, {"names": lines("names"), "jobs": lines("jobs")})
+        P.reconsider(site_id)
     elif action == "floors":
         b = next((x for x in blds if str(x["id"]) == form.get("building")), None) or abort(400)
         for r in P.building_floors(site_id, b):
