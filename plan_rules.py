@@ -5,7 +5,10 @@ import difflib
 import hashlib
 import re
 
-KINDS = ("תוכנית", "רשימה", "נספח", "מפרט מיוחד")
+SCHEME, DETAIL = "סכמה עקרונית", "פרט מיוחד לאתר"
+INDEX = "אינדקס תוכניות"  # a planner's own list of the drawings they issued
+KINDS = ("תוכנית", SCHEME, DETAIL, "רשימה", "נספח", "מפרט מיוחד", INDEX)
+DRAWINGS = KINDS[:3]
 TRACKS = ("ביצוע", "היתר")
 STAGES = ("לא מוגדר", "פנימי", "לעיון", "להתייחסות יועצים", "לאישור", "למכרז", "לביצוע")
 EXECUTION = "לביצוע"
@@ -102,6 +105,22 @@ def discipline_of(text, known=()):
     return ""
 
 
+def drawing_kind(kind, title, sheet_no="", discipline="", level=None):
+    """Which kind of drawing it is, by its name: a scheme or a principle detail belongs to no floor and is good for
+    every building, and a detail issued to the
+    site by itself has a name but no sheet number. The engineer's stairs sheet shows typical stairs, so it is a scheme too."""
+    t = clean(title)
+    if kind and re.search(r"רשימת\s+(?:ה?תוכניות|ה?תכניות|ה?גיליונות)|אינדקס|(?:drawings?|sheets?)[\s_-]+(?:index|list)", t.lower()):
+        return INDEX
+    if kind != "תוכנית":
+        return kind
+    if re.search(r"(?<![א-ת])ה?סכי?מ[הות]|עקרוני|schem", t.lower()):
+        return SCHEME
+    if re.search(r"(?:^|[-:]\s*)פרטי?(?![א-ת])", t):
+        return kind if norm_sheet(sheet_no) else DETAIL
+    return SCHEME if discipline == "קונסטרוקטור" and level is None and re.search(r"(?<![א-ת])ה?מדרגות", t) else kind
+
+
 def folder_kind(name):
     """The kind of document a folder is kept for ('רשימות' -> 'רשימה'); '' when its name does not say."""
     word = (clean(name).split() or [""])[0]
@@ -135,6 +154,8 @@ def normalize(raw, known_disciplines=()):
          "changes": [{"no": clean(x.get("no")), "date": iso_date(x.get("date")), "text": clean(x.get("text"))} for x in raw.get("changes") or []],
          "items": [{k: clean(x.get(k)) for k in ("code", "description", "qty", "size_table", "size_sheet", "location", "marks")}
                    for x in raw.get("items") or [] if clean(x.get("code"))],
+         "sheets": [{"no": clean(x.get("no")), "title": clean(x.get("title")), "edition": clean(x.get("edition")), "date": iso_date(x.get("date"))}
+                    for x in raw.get("sheets") or [] if clean(x.get("no"))],
          "clauses": [{k: clean(x.get(k)) for k in ("no", "title", "text")} for x in raw.get("clauses") or []],
          "mismatches": [{"text": clean(x.get("text")), "order": bool(x.get("before_order"))} for x in raw.get("mismatches") or [] if clean(x.get("text"))],
          "note": clean(raw.get("note"))}
@@ -184,7 +205,7 @@ def find_issues(f, filename=""):
     def add(kind, text, *parts, order=False):
         out.append({"key": _key(kind, *parts), "text": text, "order": order})
 
-    if f["kind"] == "תוכנית" and not f["sheet_no"]:
+    if f["kind"] in ("תוכנית", SCHEME) and not f["sheet_no"]:
         add("no_sheet", "חסר מספר גיליון בתוכנית")
     marked = [s for s in f["stages"] if s in STAGES]
     if len(set(marked)) > 1:
@@ -212,20 +233,58 @@ def find_issues(f, filename=""):
 
 # ---------- which plan the file is an edition of ----------
 
+LIST_TRADES = (("אלומיניום", "אלומיניום|alum"), ("נגרות", "נגרות|wood|lst_nag"), ("מסגרות", "מסגרות|lst_mas|steel"), ("זכוכית", "זכוכית|זגגות|glass"), ("תגמירים", "תגמיר|גמרים"))
+
+
+def same_sheet(a, b):
+    """Whether two writings of a sheet number are one: 'SCH-S_44' and 'SCH-S-Bld44', or 'GF-PL-FL' and a file's name
+    '1604_44-GF-PL-FL', which only adds the job or the building before it."""
+    a, b = sorted((re.sub(r"BLD(?=[\W_]*\d)|[\W_]", "", clean(x).upper()) for x in (a, b)), key=len)
+    if not a or a == b:
+        return bool(a)
+    return len(a) >= 5 and bool(re.search(r"[A-Zא-ת]", a)) and b.endswith(a) and bool(re.fullmatch(r"[A-Z]{0,2}\d+", b[:-len(a)]))
+
+
+def check_index(rows, held):
+    """Each drawing of an index against the files held: state 'missing', 'old' (the index knows a later edition), 'newer'
+    (the file is later than the index) or 'ok'. rows: {no, title, edition, date, building_id}; held: {sheet_no, name,
+    building_id, edition, edition_date}. Returns (rows with state and 'file', the held files the index does not list)."""
+    out, used = [], set()
+    for r in rows:
+        mine = [h for h in held if same_sheet(r["no"], h["sheet_no"] or h["name"])
+                and (not r.get("building_id") or not h.get("building_id") or r["building_id"] == h["building_id"])]
+        best = None
+        for h in mine:
+            used.add(id(h))
+            if best is None or edition_order(h, best) == 1:
+                best = h
+        order = edition_order({"edition": r["edition"], "edition_date": r["date"]}, best) if best else None
+        out.append({**r, "file": best, "state": "missing" if best is None else {1: "old", -1: "newer"}.get(order, "ok")})
+    return out, [h for h in held if id(h) not in used]
+
+
+def list_trade(title):
+    """What a list is of, by its title: one architect issues the lists of several trades."""
+    return next((name for name, words in LIST_TRADES if re.search(words, clean(title).lower())), "")
+
+
 def match_doc(f, docs):
     """(verdict, ids, why): 'same' = an edition of that plan, 'new' = a plan not seen yet, 'doubt' = a person decides.
     f and docs carry kind, discipline, building_id, track, title, sheet_no, level, floors (a set of floor keys)."""
     def side(a, b, k):
         return not a.get(k) or not b.get(k) or a[k] == b[k]
 
-    near = [d for d in docs if d["kind"] == f["kind"] and d["discipline"] == f["discipline"]
+    def family(x):  # an edition read before as a plan may be read now as a scheme or a detail
+        return "תוכנית" if x["kind"] in DRAWINGS else x["kind"]
+
+    near = [d for d in docs if family(d) == family(f) and d["discipline"] == f["discipline"]
             and side(d, f, "building_id") and side(d, f, "track")]
     title = norm_title(f["title"])
     same, doubt, why = [], [], ""
     for d in near:
         dt_, ratio = norm_title(d["title"]), 0
         ratio = difflib.SequenceMatcher(None, title, dt_).ratio()
-        if f["kind"] == "תוכנית":
+        if f["kind"] in DRAWINGS:
             sheet = norm_sheet(f["sheet_no"]) and norm_sheet(f["sheet_no"]) == norm_sheet(d["sheet_no"])
             a, b = f.get("level"), d.get("level")
             level = (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.02)
@@ -235,19 +294,23 @@ def match_doc(f, docs):
                 doubt.append(d["id"])
                 why = f"מספר הגיליון {f['sheet_no']} כבר שייך לתוכנית \"{d['title']}\""
             elif title and title == dt_ and level:
+                if f["sheet_no"] and d["sheet_no"] and f["kind"] == SCHEME:
+                    continue  # two schemes of one name, each with its own number
                 if f["sheet_no"] and d["sheet_no"]:
                     doubt.append(d["id"])
                     why = f"יש תוכנית באותו שם ומפלס עם מספר גיליון אחר ({d['sheet_no']})"
                 else:
                     same.append(d["id"])
         elif f["kind"] == "רשימה":
+            if list_trade(f["title"]) and list_trade(d["title"]) and list_trade(f["title"]) != list_trade(d["title"]):
+                continue
             a, b = set(f.get("floors") or ()), set(d.get("floors") or ())
             if a and a == b or (not a and not b and title == dt_):
                 same.append(d["id"])
             elif a & b or not a or not b:
                 doubt.append(d["id"])
                 why = f"הקומות שונות מאלה של \"{d['title']}\""
-        elif title and ratio >= 0.8:
+        elif f["kind"] == INDEX or title and ratio >= 0.8:  # a planner's index is one document, whatever date its name carries
             same.append(d["id"])
     if len(same) == 1:
         return "same", same, ""

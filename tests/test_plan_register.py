@@ -415,7 +415,7 @@ class Register(AppTestCase):
             for k in ("44", "46"):
                 A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
             A.db().commit()
-            of = lambda *folders, **kw: P.building_of(1, "בית העמודים", folder=P.folder_building(1, folders), **kw)
+            of = lambda *folders, **kw: P.building_of(1, "בית העמודים", folder=P.folder_building(1, folders), **kw)[0]
             self.assertEqual([2, 1, 1, 2, 2, None], [
                 of("אדריכלות ", "בית העמודים"), of("אדריכלות ", "התבור 44 "), of("התבור 44", "בית העמודים - תוכניות ממדים"),
                 of("התבור 46  תכנית חיזוקים"), of(building="בית העמודים"), of("אינסטצליה ")])
@@ -663,6 +663,124 @@ class Register(AppTestCase):
         c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
         self.assertEqual([("רשימה", "אדריכל"), ("נספח", "אדריכל")], [tuple(r) for r in self.rows(
             "SELECT json_extract(fields,'$.kind'), json_extract(fields,'$.discipline') FROM plan_editions ORDER BY original_name")])
+
+    def test_each_building_has_its_own_set(self):
+        """One site, two buildings: a folder per trade, some with a folder per building, some with the building only in the file's name.
+        First only the folder of one trade is linked, then the whole site."""
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().commit()
+        files = [("a", "תכנית מרתף 3", ["קונסטרוקציה ", "התבור 44", "קרקע"]), ("b", "תכנית מרתף 3", ["קונסטרוקציה ", "בית העמודים ", "מרתף"]),
+                 ("c", "חזית", ["אדריכלות", "התבור 44"]), ("d", "1604_44-46-BM1", ["אינסטצליה "]), ("e", "1604_46-GF", ["אינסטצליה "]),
+                 ("f", "1604-SCH-Bld14-16", ["אינסטצליה "]), ("g", "התבור 46 - תכנית עמודים", ["קונסטרוקציה ", "התבור 44"]),
+                 ("h", "סכמה עקרונית לניקוז Bld14-16", ["אינסטצליה "]), ("i", "תכנית מדרגות", ["קונסטרוקציה ", "התבור 44"])]
+        content = {k: b"%PDF-1.4 " + k.encode() for k, _t, _f in files}
+        for k, title, _f in files:
+            self.sheets[content[k]] = sheet(title, "", "", discipline="", office="", project="בניין חדש (התבור 44) + שימור")
+        c = self.login("sup@test")
+
+        def link(folder, part):
+            self.drive([{"id": k, "name": t + ".pdf", "size": "9", "md5Checksum": k, "folders": part(f)} for k, t, f in files if part(f) is not None], content)
+            with mock.patch.object(P.drive_storage, "folder_name", return_value=folder):
+                c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+                c.post("/sites/1/plans/scan")
+        link("קונסטרוקציה ", lambda f: f[1:] if f[0].startswith("קונסטרוקציה") else None)
+        self.assertIn("מחוברת רק התיקייה", c.get("/sites/1/plans/settings").get_data(as_text=True))
+        link("בית העמודים", lambda f: f)
+        got = {r[0]: tuple(r[1:]) for r in self.rows("SELECT drive_file_id, state, json_extract(fields,'$.building_id'), json_extract(fields,'$.discipline') FROM plan_editions")}
+        self.assertEqual({"a": ("pending", 1, "קונסטרוקטור"), "b": ("pending", 2, "קונסטרוקטור"), "c": ("pending", 1, "אדריכל"), "d": ("pending", None, "אינסטלציה"),
+                          "e": ("pending", 2, "אינסטלציה"), "f": ("review", None, "אינסטלציה"), "g": ("review", 1, "קונסטרוקטור"),
+                          "h": ("pending", None, "אינסטלציה"), "i": ("pending", None, "קונסטרוקטור")}, got)
+        self.assertIn("בקובץ כתוב התבור 46", self.rows("SELECT reasons FROM plan_editions WHERE drive_file_id='g'")[0][0])
+        page = lambda **q: c.get("/sites/1/plans", query_string=q).get_data(as_text=True)
+        for b, show, there, not_there in ((1, "wait", "חזית", "1604_46-GF"), (2, "wait", "1604_46-GF", "חזית"), (1, "check", "תכנית עמודים", "1604_46-GF"), (2, "check", "Bld14-16", "תכנית עמודים"),
+                                        (1, "wait", "סכמה עקרונית לניקוז", "1604_46-GF"), (2, "wait", "סכמה עקרונית לניקוז", "חזית"), (2, "wait", "תכנית מדרגות", "חזית")):
+            html = page(b=b, show=show)
+            self.assertIn(there, html)
+            self.assertNotIn(not_there, html)
+        self.assertIn("1604_44-46-BM1", page(b=1, show="wait", d="אינסטלציה"))
+        self.assertNotIn("חזית", page(b=1, show="wait", d="אינסטלציה"))
+        with A.app.app_context():
+            held = {x["name"]: {r["name"]: r["n"] for r in x["rows"]} for x in P.by_building(1)}
+        self.assertEqual({"התבור 44": {"אדריכל": 1, "אינסטלציה": 0, "קונסטרוקטור": 2}, "התבור 46": {"אדריכל": 0, "אינסטלציה": 1, "קונסטרוקטור": 1},
+                          "משותף לכל הבניינים": {"אינסטלציה": 2, "קונסטרוקטור": 1}, "לא ידוע לאיזה בניין": {"אינסטלציה": 1}}, held)
+        self.assertIn("אין קבצים", c.get("/sites/1/plans/intake").get_data(as_text=True))
+        c.post("/sites/1/plans/settings", data={"action": "buildings", "name-1": "התבור 44", "aka-1": "", "name-2": "התבור 46", "aka-2": "בית העמודים, Bld14-16"})
+        link("בית העמודים", lambda f: f)
+        self.assertEqual([("pending", 2)], [tuple(r) for r in self.rows("SELECT state, json_extract(fields,'$.building_id') FROM plan_editions WHERE drive_file_id='f'")])
+
+    def test_lists_of_two_trades_are_two_documents(self):
+        doc = lambda i, title: {"id": i, "kind": "רשימה", "discipline": "אדריכל", "track": "", "building_id": 1, "title": title, "level": None, "sheet_no": "", "floors": {"1"}}
+        self.assertEqual("new", R.match_doc(doc(None, "רשימת נגרות"), [doc(1, "רשימת אלומיניום")])[0])
+        self.assertEqual("same", R.match_doc(doc(None, "Wood list"), [doc(1, "רשימת אלומיניום"), doc(2, "רשימת נגרות")])[0])
+
+    def test_schemes_and_site_details_are_no_plans_of_a_floor(self):
+        kind = lambda *a: R.drawing_kind("תוכנית", *a)
+        for title in ("סכמה עקרונית לניקוז מי גשם", "סכימת ביוב", "תרשים עקרוני", "פרט עקרוני לאיטום"):
+            self.assertEqual(R.SCHEME, kind(title, "SCH-1"), title)
+        self.assertEqual([R.SCHEME, "תוכנית", "תוכנית"], [kind("תכנית מדרגות", "ST-1", "קונסטרוקטור"), kind("גליון מדרגות", "ST01", "אדריכל"), kind("תכנית מדרגות", "", "קונסטרוקטור", 4.5)])
+        self.assertEqual([R.DETAIL, R.DETAIL, "תוכנית"], [kind("פרט חיבור לרצפה חדשה"), kind("התבור 46 - פרטי חיבור"), kind("פרטי חזית", "67")])
+        self.assertEqual(["תוכנית"] * 3, [kind(x) for x in ("תכנית קומה טיפוסית", "תכנית קומה 1 ופרטים", "תכנית מוסכמת")])
+        self.assertEqual("רשימה", R.drawing_kind("רשימה", "רשימת פרטי מסגרות"))
+
+        c = self.login("sup@test")
+        self.send(c, sheet("תכנית תקרה", "+4.50", "S-1", floors=["קומה 1"]), "a.pdf")
+        self.confirm(c, self.rows("SELECT MAX(id) FROM plan_editions")[0][0])
+        self.send(c, sheet("סכמה עקרונית לניקוז", "", "S-2", levels=[{"name": "קומה 1", "rel": "+4.50", "abs": ""}]), "b.pdf")
+        self.send(c, sheet("פרט חיבור לרצפה חדשה", "", "", "", office="", zero_abs="", stages=[], floors=["קומה 1"]), "פרט חיבור בניין ישן.pdf")
+        self.assertEqual([("תוכנית", "current"), (R.SCHEME, "pending"), (R.DETAIL, "pending")],
+                         [tuple(r) for r in self.rows("SELECT p.kind, e.state FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id ORDER BY e.id")])
+        self.assertEqual([], self.rows("SELECT * FROM plan_issues"))  # a detail has no sheet number, and nobody is asked for one
+        html = c.get("/sites/1/plans").get_data(as_text=True)
+        at = [html.index(x) for x in ("תכנית תקרה", "<h2>סכמות ופרטים עקרוניים</h2>", "סכמה עקרונית לניקוז", "<h2>פרטים מיוחדים לאתר</h2>", "פרט חיבור לרצפה חדשה", "קובץ: פרט חיבור בניין ישן")]
+        self.assertEqual(sorted(at), at)
+        # the next edition of a drawing that was taken in as a plan before there were schemes
+        old = {"id": 7, "kind": "תוכנית", "discipline": "אינסטלציה", "track": "", "building_id": 1, "title": "סכמת ביוב", "level": None, "sheet_no": "S-3", "floors": set()}
+        self.assertEqual("same", R.match_doc({**old, "id": None, "kind": R.SCHEME}, [old])[0])
+        self.assertEqual("new", R.match_doc({**old, "id": None, "kind": R.SCHEME, "sheet_no": "S-4"}, [old])[0])
+
+    def test_sheet_numbers_written_in_two_ways(self):
+        for x, y in (("SCH-S_44", "SCH-S-Bld44"), ("GF-PL-FL", "1604_44-GF-PL-FL"), ("BM1_Drl-ST", "BT 44-46 BM1_Drl-ST")):
+            self.assertTrue(R.same_sheet(x, y), (x, y))
+        for x, y in (("GF-PL-FL", "GF-PL-FL_SD"), ("SCH-S_44", "SCH-S_14-16"), ("RF-PL-FL", "RF_Up-PL-FL"), ("PL-FL", "GF-PL-FL"), ("", ""), ("01", "A01")):
+            self.assertFalse(R.same_sheet(x, y), (x, y))
+
+    def test_a_planners_index_says_what_is_missing_and_what_is_old(self):
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().execute("INSERT INTO sites(name) VALUES ('אתר אחר 9')")
+            A.db().commit()
+        other = "אתר אחר 9"
+        c = self.login("sup@test")
+        pl = dict(discipline="אינסטלציה", office="", zero_abs="")
+        rows = [("GF-PL-FL", "התבור 44 קרקע ביוב", "5", "04.08.2026"), ("GF-PL-FL_SD", "התבור 46 קרקע ביוב", "3", "04.08.2026"), ("L01-PL-FL", "התבור 44 קומה 1 ביוב", "1", "30.05.2025"),
+                ("BM1-PL-FL", "התבור 44-46 מרתף 1 ביוב", "2", "10.06.2026"), ("SCH-S_44", "סכמת שופכין", "1", "10.06.2026"), ("DTL-WF", "פרטים סטנדרטים", "", "")]
+        index = lambda date, some: sheet("רשימת תכניות אינסטלציה", kind="רשימה", edition="", edition_date=date, sheets=[dict(zip(("no", "title", "edition", "date"), r)) for r in some], **pl)
+        self.send(c, index("04.08.2026", rows), "Index_V8.pdf")
+        self.assertEqual([(R.INDEX, "pending", None)], self.rows("SELECT p.kind, e.state, p.building_id FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id"))
+        self.send(c, index("01.06.2026", rows[:2]), "Index_V6.pdf")  # an earlier index is the same document
+        self.assertEqual([(1,)], self.rows("SELECT COUNT(DISTINCT doc_id) FROM plan_editions"))
+        self.send(c, sheet("ביוב קרקע", "", "GF-PL-FL", "4", edition_date="10.06.2026", **pl), "a.pdf")  # the building is taken from the index
+        self.send(c, sheet("ביוב קרקע", "", "GF-PL-FL_SD", "3", edition_date="04.08.2026", **pl), "b.pdf")
+        self.send(c, sheet("ביוב מרתף", "", "BM1-PL-FL", "3", edition_date="01.09.2026", **pl), "c.pdf")
+        self.send(c, sheet("סכמת שופכין", "", "SCH-S-Bld44", "1", edition_date="10.06.2026", **pl), "d.pdf")
+        self.send(c, sheet("סכמה עקרונית למתזים", "", "DTL-WF", "1", project="פרויקט אתר אחר 9, תל אביב", **pl), "e.pdf")
+        self.send(c, sheet("ביוב גינה", "", "X-9", "1", building="התבור 44", **pl), "f.pdf")
+        self.assertEqual([("a.pdf", "pending", 1), ("b.pdf", "pending", 2), ("c.pdf", "pending", None), ("d.pdf", "pending", None), ("e.pdf", "review", None), ("f.pdf", "pending", 1)],
+                         self.rows("SELECT original_name, state, json_extract(fields,'$.building_id') FROM plan_editions WHERE id>2 ORDER BY id"))
+        self.assertIn(other, self.rows("SELECT reasons FROM plan_editions WHERE original_name='e.pdf'")[0][0])
+        with A.app.app_context():
+            check = P.index_checks(1)[0]
+            notes = [P.index_note(check, b) for b in (1, 2)]
+        self.assertEqual({"GF-PL-FL": "old", "GF-PL-FL_SD": "ok", "L01-PL-FL": "missing", "BM1-PL-FL": "newer", "SCH-S_44": "ok", "DTL-WF": "missing"}, {r["no"]: r["state"] for r in check["rows"]})
+        self.assertEqual(["X-9"], [h["sheet_no"] for h in check["extra"]])
+        self.assertEqual([(5, 3, 2, 1), (4, 3, 1, 0)], [(n["n"], n["have"], n["missing"], n["old"]) for n in notes])
+        self.assertIn("אינדקס אינסטלציה: 3 מתוך 5", c.get("/sites/1/plans?b=1").get_data(as_text=True))
+        html = c.get(f"/plan-docs/{check['doc_id']}").get_data(as_text=True)
+        for x in ("חסרות (2)", "יש מהדורה חדשה יותר באינדקס (1)", "נמצאות כאן ולא רשומות באינדקס (1)", "L01-PL-FL"):
+            self.assertIn(x, html)
 
     def test_a_small_picture_of_a_big_sheet_keeps_its_colours(self):
         import plan_view as V
