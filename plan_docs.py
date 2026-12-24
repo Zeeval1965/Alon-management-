@@ -97,6 +97,7 @@ READERS = 1            # files read at the same time; the site runs on the same 
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
 STOP_KEY = "plan_intake_stopped"
 TOO_HEAVY = "הקובץ כבד מדי לקריאה אוטומטית. יש למלא את הפרטים ידנית"
+NOT_NOW = "קריאת הקובץ לא הצליחה כרגע. אפשר לנסות שוב או למלא ידנית"
 PAUSE_AFTER = 3        # the reading service did not answer this many times in a row: wait
 PAUSE_MINUTES = 10
 PAUSE_KEY = "plan_reader_paused_until"
@@ -535,7 +536,7 @@ def read_edition(e):
             db().execute("UPDATE plan_editions SET read_started=? WHERE id=?", (_minutes_ago(STALE_READ_MINUTES - RETRY_MINUTES), e["id"]))
             db().commit()
             return False
-        trouble = "קריאת הקובץ לא הצליחה כרגע. אפשר לנסות שוב או למלא ידנית"
+        trouble = NOT_NOW
     except Exception:
         core.app.logger.exception("plan %s could not be read", e["id"])
         trouble = "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית"
@@ -599,12 +600,14 @@ def office_known(site_id, name):
 
 def _identity(f, bid):
     return {"kind": f["kind"], "discipline": f["discipline"], "track": f["track"], "title": f["title"], "sheet_no": f["sheet_no"],
-            "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f))}
+            "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f)), "edition": f["edition"]}
 
 
 def _docs_for_match(site_id):
     return [{**dict(r), "floors": set(json.loads(r["floors"] or "[]"))} for r in
-            db().execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL", (site_id,))]
+            db().execute("""SELECT p.*, (SELECT e.edition FROM plan_editions e WHERE e.doc_id=p.id AND e.state IN ('current','pending')
+                            ORDER BY e.edition_date DESC, e.id DESC LIMIT 1) edition
+                            FROM plan_docs p WHERE p.site_id=? AND p.cancelled_at IS NULL""", (site_id,))]
 
 
 def place(eid, f, how="", trouble=""):
@@ -1544,6 +1547,25 @@ def migrate(c, upload_dir):
                 f["edition_date"] = day
                 c.execute("UPDATE plan_editions SET fields=?, edition_date=? WHERE id=?", (json.dumps(f, ensure_ascii=False), day, eid))
         c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_dates_by_table', '1')")
+    if not c.execute("SELECT 1 FROM app_settings WHERE key='plan_dates_mended'").fetchone():  # once: a year that lost a digit
+        for eid, sha, raw in c.execute("SELECT id, sha256, fields FROM plan_editions WHERE read_how='claude'").fetchall():
+            f, read = {**R.normalize({}), **json.loads(raw or "{}")}, plan_reader.read_before(sha)
+            if not read or all(x["date"] for x in f["changes"]):
+                continue
+            new = R.normalize(read)
+            if new["edition"] != f["edition"] or [x["no"] for x in new["changes"]] != [x["no"] for x in f["changes"]]:
+                continue  # a person wrote another edition
+            if f["edition_date"] in {x["date"] for x in f["changes"]} | {"", f["doc_date"]}:
+                f["edition_date"] = new["edition_date"]
+            f["changes"] = new["changes"]
+            c.execute("UPDATE plan_editions SET fields=?, edition_date=? WHERE id=?", (json.dumps(f, ensure_ascii=False), f["edition_date"], eid))
+        c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_dates_mended', '1')")
+    if not c.execute("SELECT 1 FROM app_settings WHERE key='plan_heavy_again'").fetchone():  # once: files that were too heavy until now
+        for eid, reasons in c.execute("SELECT id, reasons FROM plan_editions WHERE state='review' AND COALESCE(read_how,'')=''").fetchall():
+            if any(r[0] == "read" and r[1] in (TOO_HEAVY, NOT_NOW) for r in json.loads(reasons or "[]")):
+                c.execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (eid,))
+                c.execute("UPDATE plan_intake SET state='reading', why='', tries=0, done_at=NULL WHERE edition_id=?", (eid,))
+        c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_heavy_again', '1')")
 
 
 def register(app, module):
@@ -1563,14 +1585,35 @@ _started = threading.Event()
 
 
 def _go_on_after_start():
-    """The server's first request after it came up: files that waited for reading when it went down are read again."""
+    """The server's first request after it came up: files that waited for reading when it went down are read again, and
+    files that wait for a check are put in their place by the rules of this version."""
     if _started.is_set() or core.app.config.get("TESTING"):
         return
     _started.set()
     try:
+        again_by_new_rules()
+    except Exception:
+        db().rollback()
+        core.app.logger.exception("the waiting plans were not looked at again")
+    try:
         kick_reader()
     except Exception:
         core.app.logger.exception("the plan reader did not start")
+
+
+RULES = "2026-12-24"  # changes when the rules of placing a file do
+
+
+def again_by_new_rules():
+    d = db()
+    if d.execute("SELECT 1 FROM app_settings WHERE key='plan_rules' AND value=?", (RULES,)).fetchone():
+        return
+    d.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES ('plan_rules', ?)", (RULES,))
+    d.commit()
+    with _place_lock:
+        for (site_id,) in d.execute("SELECT DISTINCT site_id FROM plan_editions WHERE state='review'").fetchall():
+            reconsider(site_id)
+            d.commit()
 
 
 def _site(site_id):

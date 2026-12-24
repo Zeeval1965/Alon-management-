@@ -603,6 +603,53 @@ class Register(AppTestCase):
         with mock.patch.object(plan_reader, "memory_left", return_value=100), self.assertRaises(plan_reader.ServerBusy):
             plan_reader.read_apart(buf.getvalue(), ".pdf")
 
+    def test_a_sheet_too_heavy_to_draw_is_sent_as_it_is(self):
+        ran = []
+
+        def child(data, ext, hint, whole):
+            ran.append(whole)
+            if not whole:
+                raise plan_reader.TooHeavy("out of memory")
+            return {"title": "x"}, "claude"
+        with mock.patch.object(plan_reader, "_read_child", child), mock.patch.object(plan_reader, "available", return_value=True):
+            self.assertEqual(({"title": "x"}, "claude"), plan_reader.read_apart(b"%PDF", ".pdf"))
+            self.assertEqual([False, True], ran)
+            for data, ext in ((b"x", ".docx"), (b"0" * (plan_reader.WHOLE_PDF + 1), ".pdf")):
+                with self.assertRaises(plan_reader.TooHeavy):
+                    plan_reader.read_apart(data, ext)
+        self.assertEqual(["document"], [b["type"] for b in plan_reader._whole_pdf(b"%PDF heavy")])
+
+    def test_files_that_were_too_heavy_are_read_again_once(self):
+        c = self.login("sup@test")
+        with mock.patch.object(plan_reader, "read", side_effect=plan_reader.TooHeavy("x")):
+            self.send(c, None, "חזית.pdf")
+        state = lambda: self.rows("SELECT state FROM plan_editions")
+        self.assertEqual([("review",)], state())
+        for want in ("reading", "review"):
+            with A.app.app_context():
+                if want == "reading":
+                    A.db().execute("DELETE FROM app_settings WHERE key='plan_heavy_again'")
+                else:
+                    A.db().execute("UPDATE plan_editions SET state='review'")
+                A.db().commit()
+            A.init_db()
+            self.assertEqual([(want,)], state())
+
+    def test_sheets_of_one_set_share_a_name(self):
+        doc = lambda i, no, ed: {"id": i, "kind": "תוכנית", "discipline": "אדריכל", "building_id": 1, "track": "", "title": "גליון מדרגות", "sheet_no": no, "level": None, "edition": ed}
+        self.assertEqual("new", R.match_doc(doc(None, "ST01", "22"), [doc(1, "ST03", "22")])[0])
+        self.assertEqual("doubt", R.match_doc(doc(None, "ST01", "23"), [doc(1, "ST03", "22")])[0])  # may be the same sheet with a new number
+        self.assertEqual(("same", [1]), R.match_doc(doc(None, "ST03", "23"), [doc(1, "ST03", "22"), doc(2, "ST01", "23")])[:2])
+
+    def test_a_year_that_lost_a_digit(self):
+        rows = [{"no": "26", "date": "30.07.2026", "text": ""}, {"no": "27", "date": "17.09.206", "text": ""}]
+        for own in ("", "30.07.2026"):
+            f = R.normalize({"edition": "27", "edition_date": own, "changes": rows})
+            self.assertEqual(("2026-09-17", "2026-09-17"), (f["edition_date"], f["changes"][1]["date"]))
+        rows[1]["date"] = "?"  # nothing to mend: another edition's date is not taken for it
+        self.assertEqual("", R.normalize({"edition": "27", "edition_date": "30.07.2026", "changes": rows})["edition_date"])
+        self.assertEqual("", R.normalize({"edition": "27", "changes": rows})["edition_date"])
+
     def test_a_file_that_takes_the_server_down_is_not_read_forever(self):
         """The server went down in the middle twice: the third time the file goes to a person. A busy server only waits."""
         c = self.login("sup@test")
@@ -1147,6 +1194,17 @@ class RealSheet(AppTestCase):
         c.save()
         blocks, note = plan_reader._pdf_content(buf.getvalue())
         self.assertEqual((7, ""), (sum(b["type"] == "image" for b in blocks), note))
+        wide = io.BytesIO()  # a title block far from the page's edge, with an empty strip beside it
+        c = canvas.Canvas(wide, pagesize=(9900, 2550))
+        c.rect(100, 100, 8800, 2300, fill=0)
+        c.setFillGray(0)
+        c.rect(8500, 150, 380, 300, fill=1)
+        c.save()
+        import pypdfium2
+        parts = dict(plan_reader.sheet_pictures(pypdfium2.PdfDocument(wide.getvalue())[0]))
+        im = parts["right edge, bottom"].convert("L")
+        dark = sum(im.histogram()[:100]) / (im.width * im.height)
+        self.assertGreater(dark, 0.1)
         small = io.BytesIO()
         c = canvas.Canvas(small, pagesize=(595, 842))
         c.drawString(10, 10, "x")

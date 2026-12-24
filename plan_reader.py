@@ -29,6 +29,7 @@ MAX_PDF = 8 * 1024 * 1024  # sent as it is up to here: the request holds it seve
 BIG_PICTURE = 1024 * 1024  # a drawing is a small PNG; what comes out bigger is a scan, and goes as JPEG
 CHILD_MB = 450    # memory a reading process may take, less when the server has less to give
 SPARE_MB = 60     # always left for the site itself
+WHOLE_PDF = 20 * 1024 * 1024  # a file too heavy to draw here goes as it is up to this size (a request takes 32MB, and it grows by a third)
 LEAST_MB = 170    # with less than this no reading starts
 CHILD_CPU = 180   # seconds of work, waiting for the answer not counted
 CHILD_SECONDS = 900
@@ -143,14 +144,22 @@ def sheet_pictures(page):
     """A big sheet as pictures: the whole of it, then its right edge in three parts, its left edge in two and the middle
     of its bottom edge. Gives (what it shows, picture), drawn one at a time."""
     w, h = page.get_size()
-    side = min(w * 0.3, 800)
-    third, half = h / 3, h / 2
+    zoom = 1800 / max(w, h)
+    whole = page.render(scale=zoom).to_pil()
+    drawn = whole.convert("L").point(lambda v: 255 if v < 200 else 0).getbbox() or (0, 0, w * zoom, h * zoom)
+    yield "the whole sheet", whole
+    del whole
+    # the edges of what is drawn, not of the page: a title block may stand far from the page's edge, with an empty strip beside it
+    x0, y0 = max(drawn[0] / zoom - 10, 0), max(drawn[1] / zoom - 10, 0)
+    x1, y1 = min(drawn[2] / zoom + 10, w), min(drawn[3] / zoom + 10, h)
+    dw, dh = x1 - x0, y1 - y0
+    side = min(dw * 0.3, 800)
+    third, half, low = dh / 3, dh / 2, min(dh, 500)
     over = 40  # parts overlap a little, so a line of text is never cut in two
-    boxes = [("right edge, top", w - side, 0, side, third + over), ("right edge, middle", w - side, third - over, side, third + 2 * over),
-             ("right edge, bottom", w - side, 2 * third - over, side, third + over),
-             ("left edge, top", 0, 0, side, half), ("left edge, bottom", 0, half, side, half),
-             ("bottom edge, middle", side, h - 500, w - 2 * side, 500)]
-    yield "the whole sheet", page.render(scale=1800 / max(w, h)).to_pil()
+    boxes = [("right edge, top", x1 - side, y0, side, third + over), ("right edge, middle", x1 - side, y0 + third - over, side, third + 2 * over),
+             ("right edge, bottom", x1 - side, y0 + 2 * third - over, side, third + over),
+             ("left edge, top", x0, y0, side, half), ("left edge, bottom", x0, y0 + half, side, half),
+             ("bottom edge, middle", x0 + side, y1 - low, dw - 2 * side, low)]
     for name, x, y, bw, bh in boxes:
         scale = min(2.4, 1900 / max(bw, bh))
         crop = (max(x, 0), max(h - y - bh, 0), max(w - x - bw, 0), max(y, 0))  # what to cut: left, bottom, right, top
@@ -178,6 +187,12 @@ def _pdf_content(data):
             return blocks, ""
         finally:
             doc.close()
+
+
+def _whole_pdf(data):
+    """The file as it is, for a sheet too heavy to draw here: the reading service draws it, and gets its written text too."""
+    return [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                            "data": base64.standard_b64encode(data).decode("ascii")}}]
 
 
 def pdf_text(data):
@@ -256,6 +271,13 @@ def read_before(sha):
         return None
 
 
+def forget(sha):
+    """Drops what was kept of a file, so that the next reading looks at it again."""
+    path = os.path.join(CACHE_DIR, f"{sha}-{VERSION}.json") if CACHE_DIR and sha else ""
+    if path and os.path.exists(path):
+        os.remove(path)
+
+
 def refusal(status, words):
     """What an error answer of the service means: for every file (ServiceClosed), for this file only, or for now."""
     text = f"error {status}: {words}"
@@ -305,9 +327,9 @@ def plain_fields(text):
             "edition": after(r"מהדורה|רוויזיה|revision", r"\d{1,3}|[A-Z]\b"), "zero_abs": zero.group(1) if zero else ""}
 
 
-def read(data, ext, hint=""):
+def read(data, ext, hint="", whole=False):
     """(fields as read, how): how = 'claude', 'text' (no key: only labelled text) or '' (this kind of file is not read).
-    hint = what a supervisor confirmed for this office's sheets."""
+    hint = what a supervisor confirmed for this office's sheets. whole = send a PDF as it is, without drawing it here."""
     if ext not in READABLE:
         return {}, ""
     path = _cache_path(data)
@@ -321,7 +343,9 @@ def read(data, ext, hint=""):
             raise ReaderUnavailable(f"unreadable file: {exc}") from exc
     note = ""
     try:
-        if ext == ".pdf":
+        if ext == ".pdf" and whole:
+            content = _whole_pdf(data)
+        elif ext == ".pdf":
             content, note = _pdf_content(data)
         else:
             content = [{"type": "text", "text": "<document>\n" + file_text(data, ext) + "\n</document>"}]
@@ -357,9 +381,18 @@ def memory_left():
 
 def read_apart(data, ext, hint=""):
     """The same as read(), in a separate process with a ceiling on its memory and work, and behind the site in line for
-    the processor: a heavy file ends its own reading and never the site."""
+    the processor: a heavy file ends its own reading and never the site. A PDF too heavy to draw is then sent as it is."""
     if ext not in READABLE:
         return {}, ""
+    try:
+        return _read_child(data, ext, hint, False)
+    except TooHeavy:
+        if ext != ".pdf" or not available() or len(data) > WHOLE_PDF:
+            raise
+    return _read_child(data, ext, hint, True)
+
+
+def _read_child(data, ext, hint, whole):
     left = memory_left()
     if left is not None and left < LEAST_MB + SPARE_MB:
         raise ServerBusy(f"only {left}MB free")
@@ -369,7 +402,7 @@ def read_apart(data, ext, hint=""):
         with open(source, "wb") as fh:
             fh.write(data)
         try:
-            done = subprocess.run([sys.executable, os.path.abspath(__file__), source, ext, answer, CACHE_DIR or "", str(most)],
+            done = subprocess.run([sys.executable, os.path.abspath(__file__), source, ext, answer, CACHE_DIR or "", str(most), "1" if whole else ""],
                                   input=hint.encode("utf-8"), timeout=CHILD_SECONDS, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except subprocess.TimeoutExpired as exc:
             raise NoSecondTry("the reading took too long") from exc
@@ -399,7 +432,7 @@ def limit_process(most, cpu):
     resource.setrlimit(resource.RLIMIT_CPU, (cpu,) * 2)
 
 
-def _child(source, ext, answer, cache, most):
+def _child(source, ext, answer, cache, most, whole=""):
     global CACHE_DIR
     limit_process(int(most), CHILD_CPU)
     CACHE_DIR = cache or None
@@ -407,12 +440,13 @@ def _child(source, ext, answer, cache, most):
     with open(source, "rb") as fh:
         data = fh.read()
     try:
-        fields, how = read(data, ext, hint)
+        fields, how = read(data, ext, hint, bool(whole))
         out = {"fields": fields, "how": how}
     except MemoryError:
         out = {"heavy": True}
     except ReaderUnavailable as exc:
-        out = {"heavy": True} if isinstance(exc.__cause__, MemoryError) else {"trouble": str(exc), "last": isinstance(exc, NoSecondTry),
+        # a module that cannot be loaded is the ceiling on memory too: outside this process it loads
+        out = {"heavy": True} if isinstance(exc.__cause__, (MemoryError, ImportError)) else {"trouble": str(exc), "last": isinstance(exc, NoSecondTry),
                                                                                     "closed": getattr(exc, "why", "")}
     with open(answer, "w", encoding="utf-8") as fh:
         json.dump(out, fh, ensure_ascii=False)
