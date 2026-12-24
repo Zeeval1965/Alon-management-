@@ -105,15 +105,16 @@ def discipline_of(text, known=()):
 
 
 def drawing_kind(kind, title, sheet_no="", discipline="", level=None):
-    """Which kind of drawing it is, by its name: a scheme of a whole system belongs to no floor, and a detail issued to the
+    """Which kind of drawing it is, by its name: a scheme or a principle detail belongs to no floor and is good for
+    every building, and a detail issued to the
     site by itself has a name but no sheet number. The engineer's stairs sheet shows typical stairs, so it is a scheme too."""
     t = clean(title)
     if kind != "תוכנית":
         return kind
-    if re.search(r"(?:^|[-:]\s*)פרטי?(?![א-ת])", t):
-        return kind if norm_sheet(sheet_no) else DETAIL
     if re.search(r"(?<![א-ת])ה?סכי?מ[הות]|עקרוני|schem", t.lower()):
         return SCHEME
+    if re.search(r"(?:^|[-:]\s*)פרטי?(?![א-ת])", t):
+        return kind if norm_sheet(sheet_no) else DETAIL
     return SCHEME if discipline == "קונסטרוקטור" and level is None and re.search(r"(?<![א-ת])ה?מדרגות", t) else kind
 
 
@@ -261,6 +262,8 @@ def match_doc(f, docs):
                 doubt.append(d["id"])
                 why = f"מספר הגיליון {f['sheet_no']} כבר שייך לתוכנית \"{d['title']}\""
             elif title and title == dt_ and level:
+                if f["sheet_no"] and d["sheet_no"] and f["kind"] == SCHEME:
+                    continue  # two schemes of one name, each with its own number
                 if f["sheet_no"] and d["sheet_no"]:
                     doubt.append(d["id"])
                     why = f"יש תוכנית באותו שם ומפלס עם מספר גיליון אחר ({d['sheet_no']})"

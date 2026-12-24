@@ -79,7 +79,7 @@ EXTS = (".pdf", ".dwg", ".dxf", ".xlsx", ".xls", ".docx", ".doc")
 MAX_FILE = 50 * 1024 * 1024
 KEEP_FREE = 150 * 1024 * 1024  # the disk also holds the database: a file is refused before it fills up
 NEW_DAYS = 7
-GROUPS = ("חזיתות וחתכים", "סכמות עקרוניות", "פרטים מיוחדים לאתר", "מדרגות ופרטים", "תוכניות נוספות", "רשימות, נספחים ומפרטים")
+GROUPS = ("חזיתות וחתכים", "סכמות ופרטים עקרוניים", "פרטים מיוחדים לאתר", "מדרגות ופרטים", "תוכניות נוספות", "רשימות, נספחים ומפרטים")
 DEFAULT_LINKS = [["אדריכל", "רשימה", ""], ["אדריכל", "נספח", ""]]
 STALE_READ_MINUTES = 20
 RETRY_MINUTES = 5      # a file the reading service did not answer for is tried again after this long
@@ -596,7 +596,10 @@ def place(eid, f, how="", trouble=""):
         reasons.append(["discipline", "התחום לא נמצא בקובץ"])
     folder = hints.get("folder_building", "")
     bid, clear = building_of(e["site_id"], f["title"], e["original_name"], building=f["building"], folder=folder)
-    other = building_clash(e["site_id"], folder, f["building"], f["title"], e["original_name"])
+    principle = f["kind"] == R.SCHEME and len(buildings(e["site_id"])) > 1
+    if principle:  # good for every building, whatever folder or name it came with
+        bid, clear = None, True
+    other = "" if principle else building_clash(e["site_id"], folder, f["building"], f["title"], e["original_name"])
     if other:
         reasons.append(["building", f"בקובץ כתוב {other}, והוא נמצא בתיקייה של {folder}"])
     if not clear and f["kind"] in (*R.DRAWINGS, "רשימה"):
@@ -605,7 +608,7 @@ def place(eid, f, how="", trouble=""):
         # a small detail often has no title block: who issued it is then not known, and that alone holds nothing back
         if f["office"] and not office_known(e["site_id"], f["office"]):
             reasons.append(["office", f"קובץ ראשון של {f['office']}. אישור אחד של הפרטים, והבאים ייקלטו לפיו"])
-    docs = [x for x in _docs_for_match(e["site_id"]) if not (clear and bid is None and x["building_id"])]  # a plan of all the buildings is no edition of one's
+    docs = [x for x in _docs_for_match(e["site_id"]) if principle or not (clear and bid is None and x["building_id"])]  # a plan of all the buildings is no edition of one's
     verdict, ids, why = R.match_doc(_identity(f, bid), docs) if f["title"] and f["kind"] else ("doubt", [], "")
     if verdict == "doubt" and why:
         reasons.append(["doubt", why])
