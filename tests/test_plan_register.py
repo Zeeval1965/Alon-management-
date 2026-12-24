@@ -182,6 +182,83 @@ class Register(AppTestCase):
         self.assertEqual("replaced", self.states()[1][2])  # an old edition goes to the history, never over the valid one
         self.assertEqual("current", self.states()[0][2])
 
+    def test_a_surely_older_edition_goes_to_the_history_by_itself(self):
+        c = self.login("sup@test")
+        of = lambda no, day, title="תקרה +4.50", **kw: sheet(title, "+4.50", "05", no, edition_date=day, changes=[{"no": no, "date": day, "text": "עדכון"}], **kw)
+        self.send(c, of("3", "1.7.26"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, of("2", "1.5.26"), "b.pdf")
+        self.send(c, of("2", "1.5.26", "תקרה +4.50 דירה 22"), "flat.pdf")  # another name: a person decides
+        self.assertEqual(["current", "replaced", "review"], [s[2] for s in self.states()])
+        self.assertEqual([(1, "אוטומטית")], self.rows("SELECT replaced_by, decided_by FROM plan_editions WHERE id=2"))
+        self.assertIn("נשמרה בהיסטוריה לבד", c.get("/plan-docs/1").get_data(as_text=True))
+        self.assertIn("/review", c.post("/plan-editions/2/decide", data={"action": "not_old"}).headers["Location"])
+        self.assertEqual("review", self.states()[1][2])
+        with A.app.app_context():
+            P.reconsider(1)
+            A.db().commit()
+        self.assertEqual("review", self.states()[1][2])  # what a person took out is not put back
+        c.post("/plan-editions/2/decide", data={"action": "reject"})
+        self.send(c, of("4", "1.8.26"), "d.pdf")
+        self.send(c, of("5", "1.9.26"), "e.pdf")
+        self.assertEqual(["pending", "pending"], [s[2] for s in self.states()[3:]])
+        c.post("/sites/1/plans/approve", data={"edition": ["4", "5"]})
+        self.assertEqual(["replaced", "replaced", "current"], [self.states()[i][2] for i in (0, 3, 4)])
+        c.post("/plan-editions/5/decide", data={"action": "undo"})
+        self.assertEqual(["current", "pending", "pending"], [self.states()[i][2] for i in (0, 3, 4)])
+
+    def test_clear_plans_are_approved_together_and_the_rest_apart(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה א", "", "TA44-100"), "TA44-100 R1.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("תקרה ב", "", "TA44-101", edition_date="1.7.26"), "TA44-101 תקרה.pdf")
+        self.send(c, sheet("תקרה ג", "", "TA44-102", edition_date="1.7.26"), "TA44-103.pdf")
+        self.send(c, sheet("תקרה ד", "", "TA44-104", edition_date="", changes=[]), "x.pdf")
+        html = c.get("/sites/1/plans?show=wait").get_data(as_text=True)
+        self.assertIn("הכול ברור: 1<", html)
+        self.assertIn("כדאי לבדוק לפני אישור: 2<", html)
+        self.assertIn("בשם הקובץ כתוב TA44-103, ובתוכנית TA44-102", html)
+        self.assertIn("לא נמצא תאריך", html)
+        self.assertEqual(1, html.count(" checked"))
+        self.assertIn("show=wait", c.post("/sites/1/plans/approve", data={"edition": "2"}).headers["Location"])
+        with A.app.app_context():
+            f = lambda no, name: P.name_clash({"sheet_no": no}, name)
+            self.assertEqual(["", "", "", "ST02"], [f("28", "1604 27.pdf"), f("ST01+ST02", "ST01+ST02.pdf"), f("ק-10-02", "ממד ק-10-02.pdf"), f("ST01", "גליון ST02.pdf")])
+
+    def test_a_valid_plan_whose_file_left_the_folder(self):
+        content = {k: b"%PDF-1.4 " + k.encode() for k in "abc"}
+        for i, k in enumerate("abc"):
+            self.sheets[content[k]] = sheet(f"תקרה {k}", "", f"TA44-10{i}")
+        tree = [{"id": k, "name": k + ".pdf", "size": "9", "md5Checksum": k, "folders": ["קונסטרוקציה"]} for k in content]
+        self.drive(tree, content)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        for i in (1, 2, 3):
+            self.confirm(c, i)
+        told = lambda: self.rows("SELECT COUNT(*) FROM outbox WHERE body LIKE '%כבר לא בתיקייה%'")[0][0]
+        self.assertEqual(["current"] * 3, [s[2] for s in self.states()])
+        self.assertNotIn("הקובץ ירד מהתיקייה", c.get("/sites/1/plans").get_data(as_text=True))
+        whole = list(tree)
+        tree[:] = []
+        c.post("/sites/1/plans/scan")  # nothing at all in the folder: the link is wrong
+        self.assertEqual([(None,)] * 3, self.rows("SELECT gone FROM plan_editions"))
+        tree[:] = [{**whole[0], "folders": ["קונסטרוקציה", "OLD"]}, whole[2]]
+        c.post("/sites/1/plans/scan")
+        c.post("/sites/1/plans/scan")
+        self.assertEqual([("old",), ("gone",), (None,)], self.rows("SELECT gone FROM plan_editions ORDER BY id"))
+        html = c.get("/sites/1/plans?show=gone").get_data(as_text=True)
+        self.assertIn("הקובץ הועבר לתיקיית OLD", html)
+        self.assertIn("הקובץ כבר לא בתיקייה בדרייב", html)
+        self.assertEqual(1, told())  # said once, not at every scan
+        self.assertIn("show=gone", c.get("/sites/1/today").get_data(as_text=True))
+        c.post("/plan-editions/1/decide", data={"action": "kept"})
+        c.post("/plan-docs/2/action", data={"action": "cancel"})
+        c.post("/sites/1/plans/scan")
+        self.assertNotIn("show=gone", c.get("/sites/1/today").get_data(as_text=True))
+        tree[:] = whole
+        c.post("/sites/1/plans/scan")
+        self.assertEqual([(None,)] * 3, self.rows("SELECT gone FROM plan_editions"))
+
     def test_for_review_edition_does_not_replace_execution(self):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", "1"), "a.pdf")
