@@ -153,7 +153,7 @@ def progress(site_id):
     moved = max((r["done_at"] or r["found_at"] for r in rows), default="")
     speed = pace(rows, at)
     out = {"batch": last, "total": len(wanted), "done": len(wanted) - len(left), "left": len(left), "found": len(of("found")), "reading": len(of("reading")),
-           "same": len(of("same")), "pct": int(100 * (len(wanted) - len(left)) / len(wanted)) if wanted else 100,
+           "same": len(of("same")), "failed": len(of("failed")), "pct": int(100 * (len(wanted) - len(left)) / len(wanted)) if wanted else 100,
            "started": _clock(dt.datetime.fromisoformat(rows[0]["found_at"])), "moved": _clock(dt.datetime.fromisoformat(moved)), "at": _clock(at),
            "speed": max(round(speed), 1) if speed else None, "left_words": "", "until": None, "stuck": bool(left) and moved < _ago(STUCK_MINUTES)}
     out["slow"] = [{"name": r["name"], "why": why} for r in left for why in [_slow(r, at)] if why]

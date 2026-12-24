@@ -91,7 +91,7 @@ SCAN_EVERY_MINUTES = 55
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
              "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop",
-             "plan_open", "plan_sheet", "plan_sheet_state", "plan_tile")
+             "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_sheet_state", "plan_tile")
 MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view")
 READERS = 1            # files read at the same time; the site runs on the same small server
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
@@ -1154,7 +1154,7 @@ def site_plans(site_id):
         name = os.path.splitext(R.clean(show["original_name"]))[0] if r["kind"] == R.DETAIL else ""  # people know a detail by its file's name
         fresh = bool(cur and (cur["decided_at"] or "") >= week and any(e["replaced_by"] == cur["id"] for e in mine))
         out.append({"id": r["id"], "doc": r, "title": r["title"], "discipline": r["discipline"] or "ללא תחום", "sheet": r["sheet_no"] or "", "kind": r["kind"],
-                    "building_id": r["building_id"], "level": r["level"], "floors": json.loads(r["floors"] or "[]"), "current": cur, "wait": wait,
+                    "building_id": r["building_id"], "level": r["level"], "floors": json.loads(r["floors"] or "[]"), "current": cur, "wait": wait, "editions": mine,
                     "issues": issues.get(r["id"], []), "recheck": r["recheck"], "fresh": fresh, "cancelled": bool(r["cancelled_at"]), "show": show,
                     "review": review, "sub": " · ".join(x for x in (r["discipline"], r["sheet_no"], f"מהדורה {show['edition']}" if show["edition"] else "",
                                                                    R._heb(show["edition_date"] or ""),
@@ -1162,6 +1162,17 @@ def site_plans(site_id):
     if has_request_context():
         g.setdefault("_site_plans", {})[site_id] = out
     return out
+
+
+def is_update(e, editions):
+    """Whether the edition came after another one of its plan: only then the day its file came in says something."""
+    return any(x["id"] < e["id"] and x["state"] != "rejected" for x in editions)
+
+
+def updated_on(p):
+    """The day the shown edition of a plan came in, when it updated an earlier one; '' for a plan's first edition."""
+    e = p["show"]
+    return (e["uploaded_at"] or "")[:10] if is_update(e, p["editions"]) else ""
 
 
 def by_building(site_id):
@@ -1512,6 +1523,8 @@ def register(app, module):
     intake = plan_intake
     import plan_screens
     plan_screens.add_routes(app)
+    import plan_list
+    plan_list.add_routes(app)
     app.before_request(_go_on_after_start)
 
 
