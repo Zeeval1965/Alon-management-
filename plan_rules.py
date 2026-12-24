@@ -133,6 +133,14 @@ def stage_of(stages):
     return EXECUTION if EXECUTION in known else known[-1] if known else "לא מוגדר"
 
 
+def table_date(f):
+    """The edition's date. The date in a title block often stays the first issue's; when the table of changes has a row for this
+    very edition, its date stands for the sheet's own date or for one of another row."""
+    own = [c["date"] for c in f["changes"] if f["edition"] and c["no"].upper() == f["edition"].upper() and c["date"]]
+    others = {c["date"] for c in f["changes"]} | {"", f["doc_date"]}
+    return max(own) if own and f["edition_date"] in others else f["edition_date"]
+
+
 def normalize(raw, known_disciplines=()):
     """What a reader returned, in the register's own terms. Unknown stays empty; nothing is guessed here."""
     raw = raw or {}
@@ -160,6 +168,7 @@ def normalize(raw, known_disciplines=()):
          "clauses": [{k: clean(x.get(k)) for k in ("no", "title", "text")} for x in raw.get("clauses") or []],
          "mismatches": [{"text": clean(x.get("text")), "order": bool(x.get("before_order"))} for x in raw.get("mismatches") or [] if clean(x.get("text"))],
          "note": clean(raw.get("note"))}
+    f["edition_date"] = table_date(f)
     if not f["edition_date"]:
         dates = [c["date"] for c in f["changes"] if c["date"]]
         f["edition_date"] = max(dates) if dates else f["doc_date"]

@@ -5932,9 +5932,11 @@ def task_card_data(t, me):
     pending = d.execute("SELECT 1 FROM task_closure_pending WHERE task_id=?", (tid,)).fetchone() is not None
     tg = target_shown(t)
     floors = site_floors(site_id)
-    place = task_place_of(t, floors)
+    place, plan = task_place_of(t, floors), plan_docs.task_plan(tid, me)
+    if plan and place["by"] == "manual" and (t["place_building"], t["place_floor"]) == plan["place"]:
+        place["by"] = "plan"
     return {"floors": floors, "place": place, "place_label": place_label(place, floors), "near": bool(place_near(place, floors)),
-            "plans": plan_docs.plan_links_for(site_id, place["building"], place["floors"]) if live else [], "plan": plan_docs.task_plan(tid),
+            "plans": plan_docs.plan_links_for(site_id, place["building"], place["floors"]) if live else [], "plan": plan,
             "block": block_state(t, place, floors), "floor_choices": floor_choices(floors),
             "rem": reminder_state(t), "sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
             "seen": len(occ), "merged": merged, "subs": subs, "parent": parent, "same_topic": same_topic[:8],
@@ -5959,7 +5961,7 @@ TASK_CARD_TPL = """
 <div><dt>יעד</dt><dd>{{ c.sched.current or (t['target_text'] or 'בלי יעד') }}{% if c.sched.moves %}<br><small>מקורי {{ c.sched.first }} · זז {{ 'פעם אחת' if c.sched.moves == 1 else c.sched.moves ~ ' פעמים' }}</small>{% endif %}</dd></div>
 {% if c.ball %}<div><dt>הכדור אצל</dt><dd>{{ c.ball.key }}{% if c.ball_days is not none %}<br><small>{{ 'היום' if c.ball_days == 0 else 'יום אחד' if c.ball_days == 1 else c.ball_days ~ ' ימים' }}</small>{% endif %}</dd></div>{% endif %}
 <div><dt>נפתחה</dt><dd>{{ c.sched.opened or '' }}<br><small>{{ 'בפרוטוקול אחד' if c.seen == 1 else ('ב-' ~ c.seen ~ ' פרוטוקולים') if c.seen else 'לא מפרוטוקול' }}{% if c.merged %} · אוחדו אליה {{ c.merged }}{% endif %}</small></dd></div>
-{% if c.place_label %}<div><dt>מיקום</dt><dd>{{ c.place_label }}<br><small>{{ 'נקבע ידנית' if c.place.by == 'manual' else 'זוהה מהנוסח' }}{% if c.near %} · העבודה שם עכשיו או בקומה הבאה{% endif %}</small></dd></div>{% endif %}
+{% if c.place_label %}<div><dt>מיקום</dt><dd>{{ c.place_label }}<br><small>{{ {'manual': 'נקבע ידנית', 'plan': 'לפי התוכנית'}.get(c.place.by, 'זוהה מהנוסח') }}{% if c.near %} · העבודה שם עכשיו או בקומה הבאה{% endif %}</small></dd></div>{% endif %}
 {% if t['status'] == defer_status %}<div><dt>חוזרת לטיפול</dt><dd>{{ defer_label(t['defer_until'], t['defer_stage']) }}</dd></div>{% endif %}
 {% if c.rem.set %}<div><dt>תזכורת{% if c.rem.whole_topic %} לכל הנושא{% endif %}</dt><dd>{% if c.rem.date %}{{ c.rem.date|ddmmyy }}{% endif %}{% if c.rem.basket %}{% if c.rem.date %} או {% endif %}כשייסגר {{ c.rem.words or 'סל המשימות' }}<br><small>נסגרו {{ c.rem.closed }} מתוך {{ c.rem.n }}</small>{% endif %}</dd></div>{% endif %}
 {% if t['info_for'] %}<div><dt>לידיעת</dt><dd>{{ t['info_for'] }}</dd></div>{% endif %}
@@ -5967,7 +5969,8 @@ TASK_CARD_TPL = """
 </dl>
 {% if c.parent %}<p class="note">תת-משימה של <a href="{{ url_for('task_view', task_id=c.parent['id']) }}">{{ c.parent['public_no']|pubno }} · {{ c.parent['text'] }}</a></p>{% endif %}
 {% if c.subs %}<h2 class="tk-h">תת-משימות ({{ c.subs|length }})</h2><ul class="tk-list">{% for x in c.subs %}<li><a href="{{ url_for('task_view', task_id=x['id']) }}">{{ x['text'] }}</a> <span class="pill {{ sclass.get(x['status'], '') }}">{{ x['status'] }}</span></li>{% endfor %}</ul>{% endif %}
-{% if c.plan %}<p class="tk-row">נפתחה מהתוכנית: <a href="{{ c.plan.url }}">{{ c.plan.title }}</a></p>{% endif %}
+{% if c.plan and see_plans %}<h2 class="tk-h">התוכנית</h2><p>{% if c.plan.url %}<a href="{{ c.plan.url }}">{{ c.plan.title }}</a>{% else %}{{ c.plan.title }}{% endif %}{% if c.plan.edition %} · מהדורה {{ c.plan.edition }}{% endif %} · {{ c.plan.state }}</p>
+<p class="tk-row">{% if c.plan.open %}<a class="btn primary" href="{{ c.plan.open }}" target="_blank" rel="noopener">פתיחת התוכנית</a>{% endif %}{% if c.plan.check %} <a class="btn" href="{{ c.plan.check }}">בדיקה ואישור</a>{% endif %}</p>{% endif %}
 {% if c.plans and see_plans %}<h2 class="tk-h">התוכניות שבתוקף למקום הזה</h2><ul class="tk-list">{% for p in c.plans[:8] %}<li><a href="{{ p.url }}">{{ p.title }}</a> <small class="note">{{ p.sub }}</small></li>{% endfor %}</ul>{% endif %}
 <h2 class="tk-h">מה קרה</h2>
 <ol class="tk-tl">{% for e in c.events %}<li class="ev-{{ e.kind }}"><div class="tk-ev-h">{% if e.url %}<a href="{{ e.url }}">{{ e.title }}</a>{% else %}{{ e.title }}{% endif %}{% if e.first %} <span class="tk-main-tag">נפתחה</span>{% endif %}<small>{{ e.when }}</small></div>{% if e.text %}<div class="tk-ev-t">{{ e.text }}</div>{% endif %}{% if e.note %}<div class="tk-ev-n">{{ e.note }}</div>{% endif %}</li>
@@ -8785,6 +8788,8 @@ button,input[type=submit]{border-radius:999px;padding:8px 18px;font-weight:600}
 button:hover{background:#1A4763}
 button.secondary{background:var(--brand-light);color:var(--graphite);border-color:var(--brand-light)}button.secondary:hover{background:#C9DEF2}
 button.danger{border-radius:999px}
+a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;padding:6px 18px;border-radius:999px;font-weight:600;text-decoration:none;background:var(--brand-light);color:var(--graphite)}a.btn:hover{background:#C9DEF2}
+a.btn.primary{background:var(--brand);color:#fff}a.btn.primary:hover{background:var(--brand-dark)}
 input,select,textarea{border-radius:10px}
 .panel,.kpi,.hub section,.waiting a,.topics a,.wcard,.bcard,.party,.lastprot a,.topicon{border-color:transparent;border-radius:var(--radius);box-shadow:var(--shadow)}
 .kpi:hover,.waiting a:hover,.topics a:hover,.wcard:hover,.bcard:hover,a.kpi:hover{border-color:var(--brand-light);box-shadow:0 4px 18px rgba(15,46,70,.14)}
