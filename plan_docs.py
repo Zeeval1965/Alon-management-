@@ -79,7 +79,7 @@ EXTS = (".pdf", ".dwg", ".dxf", ".xlsx", ".xls", ".docx", ".doc")
 MAX_FILE = 50 * 1024 * 1024
 KEEP_FREE = 150 * 1024 * 1024  # the disk also holds the database: a file is refused before it fills up
 NEW_DAYS = 7
-GROUPS = ("חזיתות וחתכים", "מדרגות ופרטים", "תוכניות נוספות", "רשימות, נספחים ומפרטים")
+GROUPS = ("חזיתות וחתכים", "סכמות עקרוניות", "פרטים מיוחדים לאתר", "מדרגות ופרטים", "תוכניות נוספות", "רשימות, נספחים ומפרטים")
 DEFAULT_LINKS = [["אדריכל", "רשימה", ""], ["אדריכל", "נספח", ""]]
 STALE_READ_MINUTES = 20
 RETRY_MINUTES = 5      # a file the reading service did not answer for is tried again after this long
@@ -239,7 +239,7 @@ def building_floors(site_id, b):
         return [{**r} for r in cache[b["id"]]]
     found = []
     for r in db().execute("""SELECT p.id, p.level, p.title, e.fields, e.state FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id
-                             WHERE p.site_id=? AND p.cancelled_at IS NULL AND p.kind='תוכנית' AND (p.building_id=? OR p.building_id IS NULL)
+                             WHERE p.site_id=? AND p.cancelled_at IS NULL AND p.kind IN ('תוכנית','סכמה עקרונית') AND (p.building_id=? OR p.building_id IS NULL)
                              AND e.state IN ('current','pending') ORDER BY e.state='current' DESC, e.id DESC""", (site_id, b["id"])):
         if not any(x["id"] == r["id"] for x in found):  # the valid edition speaks for its plan; before the first approval, the waiting one
             found.append({"id": r["id"], "level": r["level"], "title": r["title"], "f": json.loads(r["fields"] or "{}")})
@@ -582,6 +582,8 @@ def place(eid, f, how="", trouble=""):
     f["kind"] = f["kind"] or hints.get("folder_kind", "") or ("תוכנית" if hints.get("title") else "")
     f["discipline"] = f["discipline"] or hints.get("folder_discipline", "")
     f["track"] = f["track"] or hints.get("folder_track", "")
+    if not hints.get("kind"):
+        f["kind"] = R.drawing_kind(f["kind"], f["title"], f["sheet_no"], f["discipline"], _level_of(f))
     if trouble:
         reasons.append(["read", trouble])
     elif not how and not f["title"]:
@@ -597,7 +599,7 @@ def place(eid, f, how="", trouble=""):
     other = building_clash(e["site_id"], folder, f["building"], f["title"], e["original_name"])
     if other:
         reasons.append(["building", f"בקובץ כתוב {other}, והוא נמצא בתיקייה של {folder}"])
-    if not clear and f["kind"] in ("תוכנית", "רשימה"):
+    if not clear and f["kind"] in (*R.DRAWINGS, "רשימה"):
         reasons.append(["building", "לא ברור לאיזה בניין הקובץ שייך"])
     if how == "claude" and f["title"]:
         # a small detail often has no title block: who issued it is then not known, and that alone holds nothing back
@@ -656,7 +658,7 @@ def _update_doc(doc_id, f, bid):
 def sheet_question(site_id, bid, f, eid):
     """The same sheet number on another plan of the same planner: whoever issued them has to correct one."""
     no = R.norm_sheet(f["sheet_no"])
-    if not no or f["kind"] != "תוכנית":
+    if not no or f["kind"] not in R.DRAWINGS:
         return None
     me = (R.norm_title(f["title"]), _level_of(f))
     for r in db().execute("SELECT * FROM plan_editions WHERE site_id=? AND id<>? AND state IN ('review','pending','current') ORDER BY id", (site_id, eid)):
@@ -932,13 +934,15 @@ def site_plans(site_id):
         if not cur and not wait and not review:
             if not any(e["state"] == "replaced" for e in mine):
                 continue  # only rejected editions
-        fresh = bool(cur and (cur["decided_at"] or "") >= week and any(e["replaced_by"] == cur["id"] for e in mine))
         show = cur or (wait or review or mine)[-1]
+        name = os.path.splitext(R.clean(show["original_name"]))[0] if r["kind"] == R.DETAIL else ""  # people know a detail by its file's name
+        fresh = bool(cur and (cur["decided_at"] or "") >= week and any(e["replaced_by"] == cur["id"] for e in mine))
         out.append({"id": r["id"], "doc": r, "title": r["title"], "discipline": r["discipline"] or "ללא תחום", "sheet": r["sheet_no"] or "", "kind": r["kind"],
                     "building_id": r["building_id"], "level": r["level"], "floors": json.loads(r["floors"] or "[]"), "current": cur, "wait": wait,
                     "issues": issues.get(r["id"], []), "recheck": r["recheck"], "fresh": fresh, "cancelled": bool(r["cancelled_at"]), "show": show,
                     "review": review, "sub": " · ".join(x for x in (r["discipline"], r["sheet_no"], f"מהדורה {show['edition']}" if show["edition"] else "",
-                                                                   R._heb(show["edition_date"] or "")) if x)})
+                                                                   R._heb(show["edition_date"] or ""),
+                                                                   f"קובץ: {name}" if name and R.norm_title(name) != R.norm_title(r["title"]) else "") if x)})
     if has_request_context():
         g.setdefault("_site_plans", {})[site_id] = out
     return out
@@ -967,11 +971,14 @@ def by_building(site_id):
 
 
 def _group_of(p):
-    if p["kind"] != "תוכנית":
-        return GROUPS[3]
+    kind = R.drawing_kind(p["kind"], p["title"], p["sheet"], p["discipline"], p["level"])
+    if kind not in R.DRAWINGS:
+        return GROUPS[5]
+    if kind != "תוכנית":
+        return GROUPS[1 if kind == R.SCHEME else 2]
     if re.search(r"חזית|חזיתות|חתך|חתכים", p["title"]):
         return GROUPS[0]
-    return GROUPS[1] if re.search(r"מדרג|פרט|מעלית|מעליות", p["title"]) else GROUPS[2]
+    return GROUPS[3] if re.search(r"מדרג|פרט|מעלית|מעליות", p["title"]) else GROUPS[4]
 
 
 def building_view(site_id, b, plans, many):
@@ -984,7 +991,7 @@ def building_view(site_id, b, plans, many):
     groups = {}
     for p in mine:
         row = None
-        if p["kind"] == "תוכנית" and _group_of(p) != GROUPS[0]:
+        if _group_of(p) in GROUPS[3:5]:
             row = _row_of(rows, p["level"])
             if row is None and p["level"] is None and len(p["floors"]) == 1:
                 k = p["floors"][0]

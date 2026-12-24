@@ -712,6 +712,30 @@ class Register(AppTestCase):
         self.assertEqual("new", R.match_doc(doc(None, "רשימת נגרות"), [doc(1, "רשימת אלומיניום")])[0])
         self.assertEqual("same", R.match_doc(doc(None, "Wood list"), [doc(1, "רשימת אלומיניום"), doc(2, "רשימת נגרות")])[0])
 
+    def test_schemes_and_site_details_are_no_plans_of_a_floor(self):
+        kind = lambda *a: R.drawing_kind("תוכנית", *a)
+        for title in ("סכמה עקרונית לניקוז מי גשם", "סכימת ביוב", "תרשים עקרוני"):
+            self.assertEqual(R.SCHEME, kind(title, "SCH-1"), title)
+        self.assertEqual([R.SCHEME, "תוכנית", "תוכנית"], [kind("תכנית מדרגות", "ST-1", "קונסטרוקטור"), kind("גליון מדרגות", "ST01", "אדריכל"), kind("תכנית מדרגות", "", "קונסטרוקטור", 4.5)])
+        self.assertEqual([R.DETAIL, R.DETAIL, "תוכנית"], [kind("פרט חיבור לרצפה חדשה"), kind("התבור 46 - פרטי חיבור"), kind("פרטי חזית", "67")])
+        self.assertEqual(["תוכנית"] * 3, [kind(x) for x in ("תכנית קומה טיפוסית", "תכנית קומה 1 ופרטים", "תכנית מוסכמת")])
+        self.assertEqual("רשימה", R.drawing_kind("רשימה", "רשימת פרטי מסגרות"))
+
+        c = self.login("sup@test")
+        self.send(c, sheet("תכנית תקרה", "+4.50", "S-1", floors=["קומה 1"]), "a.pdf")
+        self.confirm(c, self.rows("SELECT MAX(id) FROM plan_editions")[0][0])
+        self.send(c, sheet("סכמה עקרונית לניקוז", "", "S-2", levels=[{"name": "קומה 1", "rel": "+4.50", "abs": ""}]), "b.pdf")
+        self.send(c, sheet("פרט חיבור לרצפה חדשה", "", "", "", office="", zero_abs="", stages=[], floors=["קומה 1"]), "פרט חיבור בניין ישן.pdf")
+        self.assertEqual([("תוכנית", "current"), (R.SCHEME, "pending"), (R.DETAIL, "pending")],
+                         [tuple(r) for r in self.rows("SELECT p.kind, e.state FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id ORDER BY e.id")])
+        self.assertEqual([], self.rows("SELECT * FROM plan_issues"))  # a detail has no sheet number, and nobody is asked for one
+        html = c.get("/sites/1/plans").get_data(as_text=True)
+        at = [html.index(x) for x in ("תכנית תקרה", "<h2>סכמות עקרוניות</h2>", "סכמה עקרונית לניקוז", "<h2>פרטים מיוחדים לאתר</h2>", "פרט חיבור לרצפה חדשה", "קובץ: פרט חיבור בניין ישן")]
+        self.assertEqual(sorted(at), at)
+        # the next edition of a drawing that was taken in as a plan before there were schemes
+        old = {"id": 7, "kind": "תוכנית", "discipline": "אינסטלציה", "track": "", "building_id": 1, "title": "סכמת ביוב", "level": None, "sheet_no": "S-3", "floors": set()}
+        self.assertEqual("same", R.match_doc({**old, "id": None, "kind": R.SCHEME}, [old])[0])
+
     def test_a_small_picture_of_a_big_sheet_keeps_its_colours(self):
         import plan_view as V
         import pypdfium2

@@ -5,7 +5,9 @@ import difflib
 import hashlib
 import re
 
-KINDS = ("תוכנית", "רשימה", "נספח", "מפרט מיוחד")
+SCHEME, DETAIL = "סכמה עקרונית", "פרט מיוחד לאתר"
+KINDS = ("תוכנית", SCHEME, DETAIL, "רשימה", "נספח", "מפרט מיוחד")
+DRAWINGS = KINDS[:3]
 TRACKS = ("ביצוע", "היתר")
 STAGES = ("לא מוגדר", "פנימי", "לעיון", "להתייחסות יועצים", "לאישור", "למכרז", "לביצוע")
 EXECUTION = "לביצוע"
@@ -102,6 +104,19 @@ def discipline_of(text, known=()):
     return ""
 
 
+def drawing_kind(kind, title, sheet_no="", discipline="", level=None):
+    """Which kind of drawing it is, by its name: a scheme of a whole system belongs to no floor, and a detail issued to the
+    site by itself has a name but no sheet number. The engineer's stairs sheet shows typical stairs, so it is a scheme too."""
+    t = clean(title)
+    if kind != "תוכנית":
+        return kind
+    if re.search(r"(?:^|[-:]\s*)פרטי?(?![א-ת])", t):
+        return kind if norm_sheet(sheet_no) else DETAIL
+    if re.search(r"(?<![א-ת])ה?סכי?מ[הות]|עקרוני|schem", t.lower()):
+        return SCHEME
+    return SCHEME if discipline == "קונסטרוקטור" and level is None and re.search(r"(?<![א-ת])ה?מדרגות", t) else kind
+
+
 def folder_kind(name):
     """The kind of document a folder is kept for ('רשימות' -> 'רשימה'); '' when its name does not say."""
     word = (clean(name).split() or [""])[0]
@@ -184,7 +199,7 @@ def find_issues(f, filename=""):
     def add(kind, text, *parts, order=False):
         out.append({"key": _key(kind, *parts), "text": text, "order": order})
 
-    if f["kind"] == "תוכנית" and not f["sheet_no"]:
+    if f["kind"] in ("תוכנית", SCHEME) and not f["sheet_no"]:
         add("no_sheet", "חסר מספר גיליון בתוכנית")
     marked = [s for s in f["stages"] if s in STAGES]
     if len(set(marked)) > 1:
@@ -226,14 +241,17 @@ def match_doc(f, docs):
     def side(a, b, k):
         return not a.get(k) or not b.get(k) or a[k] == b[k]
 
-    near = [d for d in docs if d["kind"] == f["kind"] and d["discipline"] == f["discipline"]
+    def family(x):  # an edition read before as a plan may be read now as a scheme or a detail
+        return "תוכנית" if x["kind"] in DRAWINGS else x["kind"]
+
+    near = [d for d in docs if family(d) == family(f) and d["discipline"] == f["discipline"]
             and side(d, f, "building_id") and side(d, f, "track")]
     title = norm_title(f["title"])
     same, doubt, why = [], [], ""
     for d in near:
         dt_, ratio = norm_title(d["title"]), 0
         ratio = difflib.SequenceMatcher(None, title, dt_).ratio()
-        if f["kind"] == "תוכנית":
+        if f["kind"] in DRAWINGS:
             sheet = norm_sheet(f["sheet_no"]) and norm_sheet(f["sheet_no"]) == norm_sheet(d["sheet_no"])
             a, b = f.get("level"), d.get("level")
             level = (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.02)

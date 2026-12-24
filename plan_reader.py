@@ -60,7 +60,9 @@ PROMPT = """This file is one document of a construction project in Israel (Hebre
 sheets differently, so look for each field by its meaning anywhere in the document. Copy what is written. A field you
 do not find, or cannot read with confidence, stays "" (or an empty list): a person completes it. Never infer a value.
 
-- kind: תוכנית for a drawing, רשימה for a list of items with sizes and quantities, נספח for an annex, מפרט מיוחד for a
+- kind: תוכנית for a drawing, סכמה עקרונית for a drawing of a whole system or of typical work that is of no one floor (a
+  riser diagram, a principle scheme, typical stairs), פרט מיוחד לאתר for one detail issued by itself, usually a small page
+  with a title and a scale and no title block (a sheet of details with a sheet number is תוכנית), רשימה for a list of items with sizes and quantities, נספח for an annex, מפרט מיוחד for a
   specification, a consultant's report or a details booklet.
 - title: the drawing's or document's own name. office: who issued it. discipline: the trade of the issuer, in Hebrew.
 - project: the project's name. building: the building's name or address, only when the document names one.
