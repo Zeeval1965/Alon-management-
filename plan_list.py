@@ -87,7 +87,7 @@ def unchecked_rows(site_id):
         if e["id"] in shown:
             continue
         f, hints = P.edition_fields(e), json.loads(e["hints"] or "{}")
-        bid = f.get("building_id") or P.building_of(site_id, f["title"], e["original_name"], building=f["building"], folder=hints.get("folder_building", ""))[0]
+        bid = P.file_building(e, f)[0]
         file = os.path.splitext(R.clean(e["original_name"]))[0]
         out.append({"id": e["id"], "title": f["title"] or file, "file": file if f["title"] and R.norm_title(file) != R.norm_title(f["title"]) else "",
                     "trade": f["discipline"] or hints.get("discipline") or hints.get("folder_discipline") or "ללא תחום",
