@@ -309,6 +309,37 @@ class Register(AppTestCase):
             self.assertIn('class="newsbox"', c.get(urls[p]).get_data(as_text=True), p)
         self.assertEqual(1, len(bar()))  # only the invoice was not looked at yet
 
+    def test_the_last_edition_is_marked_and_the_link_leads_to_its_file(self):
+        content = {"a": b"%PDF-1.4 a", "b": b"%PDF-1.4 b"}
+        for no, k in (("1", "a"), ("2", "b")):
+            self.sheets[content[k]] = sheet("תקרה +4.50", "+4.50", "05", no, edition_date=f"1.{no}.26")
+        file = lambda i, k: {"id": i, "name": "05.pdf", "size": "9", "md5Checksum": k, "folders": ["קונסטרוקציה"], "webViewLink": "https://drive.google.com/file/d/" + i}
+        tree, by_id = [file("f1", "a")], {"f1": content["a"]}
+        self.drive(tree, by_id)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        self.confirm(c, 1)
+        links = lambda: self.rows("SELECT edition, drive_url, drive_live FROM plan_editions ORDER BY id")
+        url = "https://drive.google.com/file/d/"
+        self.assertEqual([("1", url + "f1", 1)], links())
+        tree[:] = [file("f9", "a")]  # the same file, uploaded again
+        by_id["f9"] = content["a"]
+        c.post("/sites/1/plans/scan")
+        self.assertEqual([("1", url + "f9", 1)], links())
+        tree[:] = [file("f9", "b")]  # a later edition, in the place of the same file
+        by_id["f9"] = content["b"]
+        c.post("/sites/1/plans/scan")
+        self.assertEqual([("1", url + "f9", 0), ("2", url + "f9", 1)], links())
+        lists = c.get("/sites/1/plans/list").get_data(as_text=True)
+        self.assertIn("בתוקף עד האישור: מהדורה 1", lists)
+        self.assertEqual(1, lists.count("הקובץ בדרייב"))
+        self.assertIn(url + "f9", str([[x.hyperlink.target for x in r if x.hyperlink] for r in openpyxl.load_workbook(io.BytesIO(c.get("/sites/1/plans/list.xlsx").data)).active]))
+        self.assertIn("זו לא הגרסה האחרונה. מהדורה 2 מחכה לאישור", c.get("/plan-editions/1/sheet").get_data(as_text=True))
+        self.assertEqual(1, c.get("/plan-docs/1").get_data(as_text=True).count("הגרסה האחרונה</span>"))
+        c.post("/plan-editions/2/decide", data={"action": "approve"})
+        self.assertIn("מהדורה 2 בתוקף", c.get("/plan-editions/1/sheet").get_data(as_text=True))
+        self.assertNotIn("זו לא הגרסה", c.get("/plan-editions/2/sheet").get_data(as_text=True))
+
     def test_for_review_edition_does_not_replace_execution(self):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", "1"), "a.pdf")
@@ -811,12 +842,27 @@ class Register(AppTestCase):
         self.assertEqual("doubt", R.match_doc(doc(None, 4.5), [doc(1, 7.5)])[0])
         self.assertEqual("doubt", R.match_doc(doc(None, None, "שינויי דיירים"), [doc(1, 7.5)])[0])
 
-    def test_a_plan_with_no_title_block_waits_for_a_check(self):
+    def test_questions_do_not_stop_a_file_and_go_with_the_plan(self):
         c = self.login("sup@test")
         self.send(c, sheet("קומה 1", "+3.50", "K-1", "1"), "a.pdf")
         self.confirm(c, 1)
         self.send(c, sheet("ממד B", None, "", "0", edition_date="", doc_date=""), "b.pdf")
-        self.assertIn("טבלת הכותרת", self.rows("SELECT reasons FROM plan_editions WHERE state='review'")[0][0])
+        self.assertEqual("pending", self.states()[1][2])  # no number and no date: said, and not held back
+        self.assertIn("לא נמצא מספר תוכנית · לא נמצא תאריך", c.get("/sites/1/plans?show=wait").get_data(as_text=True))
+        bad = sheet("תכנית ביסוס", "", "08", "2", edition_date="1.7.26", changes=[{"no": "1", "date": "10.1.24", "text": "לביצוע"}], stages=["לביצוע"])
+        self.send(c, bad, "c.pdf")
+        text = self.rows("SELECT text FROM plan_issues WHERE edition_id=3")[0][0]
+        html = c.get("/sites/1/plans?show=wait").get_data(as_text=True)
+        self.assertIn("הכול ברור: 1<", html)  # a question does not hold the approval
+        self.assertIn(text, html)
+        c.post("/sites/1/plans/approve", data={"edition": "3"})
+        doc = self.rows("SELECT doc_id FROM plan_editions WHERE id=3")[0][0]
+        for url in (f"/plan-docs/{doc}", "/sites/1/plans/list", "/plan-editions/3/sheet"):
+            page = c.get(url).get_data(as_text=True)
+            self.assertIn("לבדיקה" if "list" in url else "לפני שימוש", page, url)
+            self.assertIn(text[:20], page, url)
+        self.assertTrue(c.get("/plan-editions/3/open").headers["Location"].endswith("/sheet"))  # on a computer too
+        self.assertTrue(c.get("/plan-editions/1/open").headers["Location"].endswith("/file"))
 
     def test_a_file_that_takes_the_server_down_is_not_read_forever(self):
         """The server went down in the middle twice: the third time the file goes to a person. A busy server only waits."""

@@ -637,8 +637,6 @@ def place(eid, f, how="", trouble=""):
         reasons.append(["title", "שם התוכנית לא נמצא בקובץ" if how == "claude" else "קריאת תוכניות אוטומטית לא מופעלת. יש למלא את הפרטים"])
     if f["title"] and not f["kind"]:
         reasons.append(["kind", "לא ברור אם זו תוכנית, רשימה, נספח או מפרט"])
-    if how == "claude" and f["title"] and f["kind"] == "תוכנית" and not f["sheet_no"] and not f["edition_date"]:
-        reasons.append(["block", "לא נמצאו בתוכנית מספר ותאריך. כנראה שטבלת הכותרת לא נקראה. כדאי לנסות קריאה חוזרת או למלא את הפרטים"])
     if f["title"] and not f["discipline"]:
         reasons.append(["discipline", "התחום לא נמצא בקובץ"])
     folder = hints.get("folder_building", "")
@@ -1143,6 +1141,9 @@ def not_old(e):
     core.audit(e["site_id"], "הוצאה מההיסטוריה", f"{e['title']} מהדורה {e['edition'] or ''}")
 
 
+NO_OFFICE = "לא כתוב מי הוציא"
+
+
 def name_clash(f, filename):
     """The sheet number that the file's name gives when it is of the same form as the one read and is another one."""
     no = R.norm_sheet(f["sheet_no"])
@@ -1156,9 +1157,9 @@ def name_clash(f, filename):
     return found.group(0) if found else ""
 
 
-def doubts(e, issues=0):
+def doubts(e):
     """What a person should look at before approving an edition that waits, in words. Empty = all is clear, and it can be
-    approved together with others."""
+    approved together with others. Questions about what the plan says hold nothing back: they go with it (concerns)."""
     f, out = edition_fields(e), []
     if e["gone"] in GONE:
         out.append(GONE[e["gone"]])
@@ -1171,12 +1172,23 @@ def doubts(e, issues=0):
         if other:
             out.append(f"בשם הקובץ כתוב {other}, ובתוכנית {f['sheet_no']}")
         if not f["office"]:
-            out.append("לא כתוב מי הוציא")
+            out.append(NO_OFFICE)
         if f["note"]:
             out.append(f["note"])
-    if issues:
-        out.append("יש דבר אחד לברר" if issues == 1 else f"יש {issues} דברים לברר")
     return out
+
+
+def questions(e, issues=None):
+    """The open questions about what an edition says, in words. issues = the open ones of its plan, when they were read already."""
+    if issues is None:
+        issues = open_issue_rows(e["site_id"]).get(e["doc_id"], [])
+    return [i["text"] + (" (לברר לפני הזמנה)" if i["for_order"] else "") for i in issues
+           if i["edition_id"] == e["id"] or e["doc_id"] and i["edition_id"] < e["id"]]  # a question of a later edition is not of this one
+
+
+def concerns(e, issues=None):
+    """What whoever opens an edition has to know before using it: its open questions, and what was not clear in its details."""
+    return list(dict.fromkeys(questions(e, issues) + [x for x in doubts(e) if x != NO_OFFICE]))
 
 
 def links_of(site_id):
@@ -1283,7 +1295,7 @@ def site_plans(site_id):
         fresh = bool(cur and (cur["decided_at"] or "") >= week and any(e["replaced_by"] == cur["id"] for e in mine))
         out.append({"id": r["id"], "doc": r, "title": r["title"], "discipline": r["discipline"] or "ללא תחום", "sheet": r["sheet_no"] or "", "kind": r["kind"],
                     "building_id": r["building_id"], "level": r["level"], "floors": json.loads(r["floors"] or "[]"), "current": cur, "wait": wait, "editions": mine,
-                    "issues": issues.get(r["id"], []), "recheck": r["recheck"], "fresh": fresh, "cancelled": bool(r["cancelled_at"]), "show": show,
+                    "issues": issues.get(r["id"], []), "recheck": r["recheck"], "fresh": fresh, "cancelled": bool(r["cancelled_at"]), "show": show, "latest": newer(show, wait) or show,
                     "review": review, "sub": " · ".join(x for x in (r["discipline"], r["sheet_no"], f"מהדורה {show['edition']}" if show["edition"] else "",
                                                                    R._heb(show["edition_date"] or ""),
                                                                    f"קובץ: {name}" if name and R.norm_title(name) != R.norm_title(r["title"]) else "") if x)})
@@ -1392,7 +1404,7 @@ def plan_links_for(site_id, building_key, floors):
             row = _row_of(rows, p["level"])
             keys = {row["key"]} if row and row["key"] else set(p["floors"])
             if keys & set(floors):
-                out.append({"id": p["id"], "title": p["title"], "sub": p["sub"], "url": url_for("plan_doc_view", doc_id=p["id"])})
+                out.append({"id": p["id"], "title": p["title"], "sub": p["sub"] + (" · יש סוגיות לבדיקה" if concerns(p["current"], p["issues"]) else ""), "url": url_for("plan_doc_view", doc_id=p["id"])})
     return out
 
 
@@ -1558,6 +1570,7 @@ def scan_drive(site_id):
             d.commit()
         for r in d.execute("SELECT DISTINCT file_id FROM plan_drive_seen WHERE site_id=?", (site_id,)).fetchall():
             d.execute("UPDATE plan_drive_seen SET missing=? WHERE site_id=? AND file_id=?", (int(r[0] not in present), site_id, r[0]))
+        link_files(site_id, files)
         if present:  # an empty folder says that the link is wrong, not that every plan is gone
             mark_gone(site_id, present, moved)
         words = f"{n['new']} קבצים חדשים" + (f", {n['failed']} לא נקלטו" if n["failed"] else "") + (f", {n['skipped']} מסוג שלא נקלט" if n["skipped"] else "") \
@@ -1575,6 +1588,52 @@ def scan_drive(site_id):
     d.execute("UPDATE plan_drive SET last_result=? WHERE site_id=?", (words, site_id))
     d.commit()
     return n
+
+
+def link_files(site_id, files):
+    """Each edition's link leads to the file that holds it in the folder now. A file that was uploaded again under another id
+    gets the new link; one whose content was replaced by a later edition leads there no more (drive_live=0)."""
+    d, here = db(), {}
+    of = {(r["file_id"], r["md5"]): r["edition_id"] for r in d.execute("SELECT * FROM plan_drive_seen WHERE site_id=? AND edition_id IS NOT NULL", (site_id,))}
+    for f in files:
+        eid = of.get((f["id"], f.get("md5Checksum") or f.get("modifiedTime") or ""))
+        if eid and not any(x.strip().lower() in OLD_FOLDERS for x in f["folders"]):
+            here.setdefault(eid, []).append(f)
+    for e in d.execute("SELECT id, ext, source, drive_file_id, drive_url, drive_live FROM plan_editions WHERE site_id=? AND source IN ('drive','upload')", (site_id,)).fetchall():
+        mine = [f for f in here.get(e["id"], []) if os.path.splitext(f["name"])[1].lower() == e["ext"]]
+        f = next((x for x in mine if x["id"] == e["drive_file_id"]), mine[0] if mine else None)
+        if f:
+            new = (f["id"], f.get("webViewLink") or f"https://drive.google.com/file/d/{f['id']}/view", 1)
+        elif e["drive_file_id"] and e["source"] == "drive":  # a copy the app put in another folder is not in this tree
+            new = (e["drive_file_id"], e["drive_url"], 0)
+        else:
+            continue
+        if new != (e["drive_file_id"], e["drive_url"], e["drive_live"]):
+            d.execute("UPDATE plan_editions SET drive_file_id=?, drive_url=?, drive_live=? WHERE id=?", (*new, e["id"]))
+
+
+def drive_link(e):
+    """The link to the edition's own file in Drive, or '' when the file there is gone or holds another edition."""
+    ok = e["drive_url"] and (e["drive_live"] == 1 or e["drive_live"] is None and e["state"] != "replaced" and e["gone"] not in GONE)
+    return e["drive_url"] if ok else ""
+
+
+def newer(e, others):
+    """The latest of some editions of the plan that is later than e and stands or waits for approval, or None. An edition for
+    review is not later than one for execution."""
+    best = None
+    for c in others:
+        if c["id"] != e["id"] and c["state"] in ("current", "pending") and not (c["stage"] != R.EXECUTION and e["stage"] == R.EXECUTION) \
+                and R.edition_order(dict(c), dict(best or e)) == 1:
+            best = c
+    return best
+
+
+def newer_words(e):
+    """What to say on an edition that is not the last one of its plan; '' on the last."""
+    c = newer(e, db().execute("SELECT * FROM plan_editions WHERE doc_id=?", (e["doc_id"],)).fetchall()) if e["doc_id"] else None
+    name = f"מהדורה {c['edition']}" if c and c["edition"] else "מהדורה חדשה יותר"
+    return "" if c is None else f"זו לא הגרסה האחרונה. {name} " + ("בתוקף" if c["state"] == "current" else "מחכה לאישור")
 
 
 def mark_gone(site_id, present, moved):
@@ -1750,7 +1809,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2026-12-26"  # changes when the rules of placing a file do
+RULES = "2026-12-27"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
