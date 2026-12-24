@@ -57,7 +57,7 @@ def rows_of(site_id, manage):
     for p in P.site_plans(site_id):
         if p["cancelled"] or p["kind"] == R.INDEX or not (manage or p["current"] or p["wait"]):
             continue
-        e = p["show"]
+        e = p["latest"]
         f = P.edition_fields(e)
         day, where = update_date(e, f)
         now, before = last_change(f)
@@ -65,7 +65,7 @@ def rows_of(site_id, manage):
                     "building": names.get(p["building_id"], "כל הבניינים") if len(names) > 1 else "", "building_id": p["building_id"],
                     "date": day, "date_from": where, "warn": (f"אין תאריך למהדורה {f['edition']} בתוכנית" if _table_stops_before(f) else NO_DATE) if not where else SHEET_DATE if where == "sheet" else "",
                     "now": now, "before": before, "what": "; ".join(c["text"] for c in now if c["text"]), "state": e["state"],
-                    "next": p["wait"][-1]["edition"] or "חדשה" if p["current"] and p["wait"] else "", "came": P.updated_on(p)})
+                    "asks": P.concerns(e, p["issues"]), "valid": (p["current"]["edition"] or "קודמת") if p["current"] and e["id"] != p["current"]["id"] else "", "drive": P.drive_link(e) if manage else "", "came": P.updated_on(p)})
     out.sort(key=lambda r: (r["trade"] == "ללא תחום", r["trade"], r["building"], r["no"] or "\uffff", r["title"]))
     return out
 
@@ -93,7 +93,7 @@ def unchecked_rows(site_id):
                     "trade": f["discipline"] or hints.get("discipline") or hints.get("folder_discipline") or "ללא תחום",
                     "kind": f["kind"] or hints.get("kind") or hints.get("folder_kind") or _kind_by_name(e["original_name"]),
                     "building_id": bid, "building": names.get(bid, "") if len(names) > 1 else "", "edition": e["edition"] or "",
-                    "why": "; ".join(x[1] for x in json.loads(e["reasons"] or "[]"))})
+                    "drive": P.drive_link(e), "why": "; ".join(x[1] for x in json.loads(e["reasons"] or "[]"))})
     return out
 
 
@@ -117,7 +117,7 @@ LIST_TPL = CSS + """<style>
 <details{% if kind or unchecked|length < 6 %} open{% endif %}><summary class="pt-show">הצגת הקבצים</summary>{% for e in unchecked %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b><br><small class="note">{{ [e.kind, e.trade, e.building, 'קובץ: ' ~ e.file if e.file else '']|select|join(' · ') }}</small>{% if e.why %}<br><small>{{ e.why }}</small>{% endif %}</span><a class="btn" href="{{ url_for('plan_review', edition_id=e.id) }}">בדיקת הפרטים</a></div>{% endfor %}</details></section>{% endif %}
 {% if rows %}<table class="pt"><thead><tr><th>מקצוע</th><th>שם תוכנית</th><th>מספר תוכנית</th><th>מהדורה</th><th>תאריך עדכון</th><th>מה בעדכון</th></tr></thead><tbody>
 {% for r in rows %}<tr><td data-l="מקצוע">{{ r.trade }}</td>
-<td><a href="{{ url_for('plan_doc_view', doc_id=r.id) }}"><b>{{ r.title }}</b></a>{% if r.building or r.kind != 'תוכנית' %}<br><small>{{ [r.building, r.kind if r.kind != 'תוכנית' else '']|select|join(' · ') }}</small>{% endif %}{% if r.state != 'current' %}<br><span class="pill {{ css[r.state] }}">{{ labels[r.state] }}</span>{% elif r.next %}<br><span class="pill wait">מהדורה {{ r.next }} מחכה לאישור</span>{% endif %}</td>
+<td><a href="{{ url_for('plan_doc_view', doc_id=r.id) }}"><b>{{ r.title }}</b></a>{% if r.building or r.kind != 'תוכנית' %}<br><small>{{ [r.building, r.kind if r.kind != 'תוכנית' else '']|select|join(' · ') }}</small>{% endif %}{% if r.state != 'current' %}<br><span class="pill {{ css[r.state] }}">{{ labels[r.state] }}</span>{% endif %}{% if r.valid %}<br><small>בתוקף עד האישור: מהדורה {{ r.valid }}</small>{% endif %}{% if r.drive %}<br><a class="noprint" href="{{ r.drive }}" target="_blank" rel="noopener">הקובץ בדרייב</a>{% endif %}{% if r.asks %}<details><summary><span class="pill check">{{ 'סוגיה אחת לבדיקה' if r.asks|length == 1 else r.asks|length ~ ' סוגיות לבדיקה' }}</span></summary><ul>{% for x in r.asks %}<li>{{ x }}</li>{% endfor %}</ul></details>{% endif %}</td>
 <td data-l="מספר">{% if r.no %}<bdi>{{ r.no }}</bdi>{% else %}<small>לא כתוב</small>{% endif %}</td>
 <td data-l="מהדורה">{% if r.edition %}<bdi>{{ r.edition }}</bdi>{% else %}<small>לא כתובה</small>{% endif %}{% if r.came %}<br><small>הגרסה עלתה {{ r.came|ddmmyy }}</small>{% endif %}</td>
 <td class="day" data-l="תאריך עדכון">{% if r.date %}{{ r.date|ddmmyy }}{% endif %}{% if r.warn %}{% if r.date %}<br>{% endif %}<span class="no-date">{{ r.warn }}</span>{% endif %}</td>
@@ -158,10 +158,10 @@ def plan_list_file(site_id):
     ws = book.active
     ws.title, ws.sheet_view.rightToLeft, ws.freeze_panes = "רשימת תוכניות", True, "A2"
     say = lambda c: f"{R._heb(c['date']) or 'בלי תאריך'}: {c['text'] or NO_CHANGE}"
-    table = [["מקצוע", "שם תוכנית", "מספר תוכנית", "בניין", "סוג", "מהדורה", "תאריך עדכון", "הערה לתאריך", "מה בעדכון", "שינויים קודמים", "מצב"]] + [
+    table = [["מקצוע", "שם תוכנית", "מספר תוכנית", "בניין", "סוג", "מהדורה", "תאריך עדכון", "הערה לתאריך", "מה בעדכון", "שינויים קודמים", "מצב", "סוגיות לבדיקה", "קישור לדרייב"]] + [
         [r["trade"], r["title"], r["no"], r["building"], r["kind"], r["edition"], R._heb(r["date"]), r["warn"], r["what"] or NO_CHANGE,
-         "\n".join(say(c) for c in r["before"]), P.STATE_LABEL[r["state"]]] for r in rows] + [
-        [r["trade"], r["title"], "", r["building"], r["kind"], r["edition"], "", "", "", "", "לבדיקת פרטים: " + (r["why"] or r["file"])] for r in unchecked]
+         "\n".join(say(c) for c in r["before"]), P.STATE_LABEL[r["state"]] + (f". בתוקף עד האישור: מהדורה {r['valid']}" if r["valid"] else ""), "\n".join(r["asks"]), r["drive"]] for r in rows] + [
+        [r["trade"], r["title"], "", r["building"], r["kind"], r["edition"], "", "", "", "", "לבדיקת פרטים: " + (r["why"] or r["file"]), "", r["drive"]] for r in unchecked]
     for i, line in enumerate(table, 1):
         for k, text in enumerate(line, 1):
             cell = ws.cell(i, k, openpyxl.cell.cell.ILLEGAL_CHARACTERS_RE.sub("", text))
@@ -169,9 +169,11 @@ def plan_list_file(site_id):
             cell.alignment = Alignment(wrap_text=True, vertical="top", horizontal="right")
             if i == 1:
                 cell.font, cell.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3A56")
+            elif k == 13 and text:
+                cell.hyperlink, cell.value, cell.font = text, "פתיחה בדרייב", Font(color="0563C1", underline="single")
             elif k == 8 and text:
                 cell.fill = PatternFill("solid", fgColor="FFF0DC")
-    for k, width in enumerate((16, 42, 18, 16, 14, 10, 13, 24, 48, 48, 14), 1):
+    for k, width in enumerate((16, 42, 18, 16, 14, 10, 13, 24, 48, 48, 14, 48, 16), 1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(k)].width = width
     ws.auto_filter.ref = ws.dimensions
     out = io.BytesIO()
