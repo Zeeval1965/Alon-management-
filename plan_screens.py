@@ -4,13 +4,14 @@ import json
 import os
 import re
 
-from flask import Response, abort, flash, jsonify, redirect, request, send_from_directory, url_for
+from flask import Response, abort, flash, jsonify, redirect, render_template_string, request, send_from_directory, url_for
 
 import drive_storage
 import plan_docs as P
 import plan_intake as I
 import plan_reader
 import plan_rules as R
+import plan_view as V
 
 CSS = """<style>
 .pl{max-width:80rem;margin:0 auto}.pl h2{font-size:1.25rem;margin:1.4rem 0 .5rem}
@@ -58,8 +59,8 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 <div class="pl-top">{% if views|length > 1 %}<nav class="pl-seg" aria-label="בניין">{% for b in views %}<a href="{{ url_for('plans_view', site_id=s['id'], b=b['id']) }}"{% if b['id'] == v.b['id'] %} aria-current="page"{% endif %}>{{ b['name'] }}</a>{% endfor %}</nav>{% endif %}
 {% if manage %}<span class="sp">{% if intake %}<a href="{{ url_for('plan_intake_view', site_id=s['id']) }}">קצב הקליטה</a> &nbsp; {% endif %}<a href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a></span>{% endif %}</div>
 {% if intake and intake.left %}<a class="pl-box in-mini" href="{{ url_for('plan_intake_view', site_id=s['id']) }}"><b>{{ intake.done }} מתוך {{ intake.total }} קבצים עברו קליטה</b>{% if intake.left_words %} <span>נשארו {{ intake.left_words }}</span>{% endif %}<span class="in-bar"><i style="width:{{ intake.pct }}%"></i></span></a>{% endif %}
-{% if reading and not (intake and intake.left > 5) %}<p class="pl-box" role="status" id="pl-read">{{ 'קובץ אחד בקריאה' if reading == 1 else reading ~ ' קבצים בקריאה' }}. הדף יתעדכן לבד.</p>
-<script>(function(){function t(){fetch({{ url_for('plans_reading', site_id=s['id'])|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.n<{{ reading }})location.reload();else setTimeout(t,6000)}).catch(function(){setTimeout(t,20000)})}setTimeout(t,5000)})();</script>{% endif %}
+{% if reading and not (intake and intake.left > 5) %}<p class="pl-box" role="status" id="pl-read">{{ 'קובץ אחד בקריאה' if reading == 1 else reading ~ ' קבצים בקריאה' }}. הדף יתעדכן לבד.{% for x in (intake.slow if intake else []) %}<br><small><bdi>{{ x.name }}</bdi>: {{ x.why }}</small>{% endfor %}</p>
+<script>(function(){function t(){fetch({{ url_for('plans_reading', site_id=s['id'])|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.n<{{ reading }}||d.slow>{{ intake.slow|length if intake else 0 }}&&{{ 'true' if manage else 'false' }})location.reload();else setTimeout(t,6000)}).catch(function(){setTimeout(t,20000)})}setTimeout(t,5000)})();</script>{% endif %}
 {% if counts.check or counts.wait or counts.new %}<div class="pl-do">
 {% for k, name in (('check', 'לברר'), ('wait', 'מחכות לאישור'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=v.b['id'] if v, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
 {% if show == 'wait' %}<section class="pl-box"><h2>מחכות לאישור מפקח</h2>
@@ -95,13 +96,13 @@ fetch(f.action,{method:'POST',body:d,credentials:'same-origin'}).then(function(r
 DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id'], b=p['building_id']) }}">→ לכל התוכניות</a></p>
 <section class="pl-box"><div>{% if p['cancelled_at'] %}<span class="pill check">בוטלה</span>{% endif %}{{ pills(x) if x }}</div>
 <h2>{{ p['title'] }}</h2><dl class="pl-facts">{% for k, val in facts if val %}<div><dt>{{ k }}</dt><dd><bdi>{{ val }}</bdi></dd></div>{% endfor %}</dl>
-{% if cur %}<div class="pl-acts"><a class="btn" href="{{ url_for('plan_edition_file', edition_id=cur['id']) }}" target="_blank" rel="noopener">פתיחת המהדורה שבתוקף</a>{% for f in files.get(cur['id'], []) %}<a href="{{ url_for('plan_edition_file', edition_id=cur['id'], f=f['id']) }}">{{ f['ext'][1:]|upper }}</a>{% endfor %}</div>
+{% if cur %}<div class="pl-acts"><a class="btn" href="{{ url_for('plan_open', edition_id=cur['id']) }}" target="_blank" rel="noopener">פתיחת המהדורה שבתוקף</a>{% for f in files.get(cur['id'], []) %}<a href="{{ url_for('plan_edition_file', edition_id=cur['id'], f=f['id']) }}">{{ f['ext'][1:]|upper }}</a>{% endfor %}</div>
 {% else %}<p class="note">אין עדיין מהדורה בתוקף.</p>{% endif %}
 {% if p['recheck'] %}<p><b>לבדוק התאמה:</b> {{ p['recheck'] }}</p>{% if manage %}<form method="post" action="{{ url_for('plan_doc_action', doc_id=p['id']) }}"><button name="action" value="checked">נבדק, מתאים</button></form>{% endif %}{% endif %}</section>
 {% if issues %}<section class="pl-box"><h2>לברר</h2><ul>{% for i in issues %}<li>{{ i['text'] }}{% if i['for_order'] %} <span class="pill check">לברר לפני הזמנה</span>{% endif %}{% if may_task %} · <a href="{{ url_for('task_view', task_id=i['task_id']) }}">למשימה</a>{% endif %}</li>{% endfor %}</ul></section>{% endif %}
 <section class="pl-box"><h2>מהדורות</h2>
 {% for e in editions %}<div class="pl-row"><span class="pill {{ css[e['state']] }}">{{ labels[e['state']] }}</span><span class="g"><b>{{ 'מהדורה ' ~ e['edition'] if e['edition'] else 'ללא מספר מהדורה' }}</b>{% if e['edition_date'] %} · {{ e['edition_date']|ddmmyy }}{% endif %} · {{ e['stage'] or '' }}<br><small class="note">הועלתה {{ (e['uploaded_at'] or '')[:10]|ddmmyy }}{% if e['uploaded_by'] %}, {{ e['uploaded_by'] }}{% endif %}{% if e['decided_by'] %} · {{ 'נדחתה' if e['state'] == 'rejected' else 'אושרה' }} על ידי {{ e['decided_by'] }}{% endif %}{% if e['decide_note'] %} · {{ e['decide_note'] }}{% endif %}</small></span>
-<a href="{{ url_for('plan_edition_file', edition_id=e['id']) }}" target="_blank" rel="noopener">פתיחה</a>
+<a href="{{ url_for('plan_open', edition_id=e['id']) }}" target="_blank" rel="noopener">פתיחה</a>
 {% if manage %}{% if e['state'] == 'review' %}<a class="btn" href="{{ url_for('plan_review', edition_id=e['id']) }}">בדיקת הפרטים</a>{% endif %}
 <form method="post" action="{{ url_for('plan_decide', edition_id=e['id']) }}">{% if e['state'] == 'pending' %}<button class="primary" name="action" value="approve">אישור</button><a class="btn" href="{{ url_for('plan_review', edition_id=e['id']) }}">תיקון פרטים</a><button class="secondary" name="action" value="reject">דחייה</button>{% elif e['state'] in ('current', 'rejected') %}<button class="secondary" name="action" value="undo">{{ 'ביטול האישור' if e['state'] == 'current' else 'ביטול הדחייה' }}</button>{% endif %}</form>{% endif %}</div>{% endfor %}</section>
 {% if diff %}<section class="pl-box"><h2>מה השתנה ממהדורה {{ diff.old or 'קודמת' }} למהדורה {{ diff.new or 'חדשה' }}</h2>{% set d = diff.d %}
@@ -119,7 +120,7 @@ DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view',
 REVIEW_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id'], show='check') }}">→ חזרה</a></p>
 <section class="pl-box"><h2>{{ e['original_name'] or e['title'] }}</h2>
 {% if reasons %}<ul>{% for r in reasons %}<li>{{ r[1] }}</li>{% endfor %}</ul>{% endif %}
-<p><a class="btn" href="{{ url_for('plan_edition_file', edition_id=e['id']) }}" target="_blank" rel="noopener">פתיחת הקובץ</a></p>
+<p><a class="btn" href="{{ url_for('plan_open', edition_id=e['id']) }}" target="_blank" rel="noopener">פתיחת הקובץ</a></p>
 <form method="post"><div class="pl-form">
 {% macro box(name, label, val, need=False) %}<label class="{{ 'miss' if need and not val }}">{{ label }}<input name="{{ name }}" value="{{ val or '' }}"{% if need %} required{% endif %}></label>{% endmacro %}
 {% macro pick(name, label, opts, val, need=False) %}<label class="{{ 'miss' if need and not val }}">{{ label }}<select name="{{ name }}"{% if need %} required{% endif %}><option value="">{{ 'לבחור' if need else 'לא כתוב' }}</option>{% for o in opts %}<option{% if o == val %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>{% endmacro %}
@@ -170,6 +171,7 @@ INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ 0 if stopped els
 {% else %}<dl class="pl-facts"><div><dt>קצב</dt><dd>{{ i.speed ~ ' קבצים בשעה' if i.speed else 'נמדד אחרי הקבצים הראשונים' }}</dd></div>
 <div><dt>זמן שנשאר</dt><dd>{{ i.left_words or 'עוד לא ידוע' }}</dd></div>{% if i.until %}<div><dt>סיום משוער</dt><dd>{{ i.until.strftime('%H:%M') }}{% if i.until.date() != i.at.date() %}, {{ i.until.strftime('%d.%m.%y') }}{% endif %}</dd></div>{% endif %}</dl>{% endif %}
 <p class="note">התחיל ב-{{ i.started.strftime('%H:%M, %d.%m.%y') }}{% if i.left %} · {% if i.found %}{{ i.found }} מחכים להורדה מהדרייב, {% endif %}{{ i.reading }} מחכים לקריאה · עודכן ב-{{ i.at.strftime('%H:%M:%S') }}{% endif %}</p>
+{% for x in i.slow %}<p class="in-warn"><bdi>{{ x.name }}</bdi>: {{ x.why }}</p>{% endfor %}
 {% if manage and i.left and i.stuck and drive and i.found %}<form method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}"><button>להמשיך את הקליטה</button></form>{% endif %}
 {% if not reader_ok %}<p class="in-warn">קריאת תוכניות אוטומטית לא מופעלת בשרת. הקבצים נשמרים, ואת הפרטים יש למלא ידנית.</p>{% endif %}
 {% if i.drive_only %}<p class="in-warn">המקום בשרת נגמר. {{ i.drive_only }} קבצים נפתחים ישירות מהדרייב, ואין להם עותק נוסף.</p>{% endif %}</section>
@@ -253,6 +255,51 @@ def _take_in(site_id, me):
         flash(w)
 
 
+def _remarks(e):
+    """What is worth knowing before approving, though it did not hold the file back."""
+    f = P.edition_fields(e)
+    return ("" if f["office"] or e["read_how"] != "claude" else "לא כתוב מי הוציא", f["note"])
+
+
+SHEET_PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>{{ title }}</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#DCE6EE;font:1rem/1.4 system-ui,sans-serif;color:#0F2B40;overscroll-behavior:none}
+header{position:fixed;inset:0 0 auto 0;z-index:3;background:#0F2B40;color:#fff;padding:.55rem .8rem;display:flex;gap:.8rem;align-items:center}header b{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}header a{color:#fff;white-space:nowrap}
+#v{position:absolute;inset:0;isolation:isolate;z-index:0;touch-action:none;overflow:hidden;direction:ltr;cursor:grab}#v img{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
+#say{position:fixed;inset:auto 0 1rem 0;margin:auto;width:fit-content;max-width:90%;z-index:3;background:#0F2B40;color:#fff;border-radius:1rem;padding:.4rem .9rem}#say:empty{display:none}
+#zoom{position:fixed;left:.8rem;bottom:4rem;z-index:3;display:grid;gap:.5rem}#zoom button,#pages button{min-width:2.9rem;height:2.9rem;border-radius:50%;border:0;background:#0F2B40;color:#fff;font-size:1.4rem}#pages{position:fixed;right:.8rem;bottom:4rem;z-index:3;display:flex;gap:.5rem;align-items:center}#pages[hidden]{display:none}</style></head><body>
+<header><a href="{{ back }}">→ חזרה</a><b>{{ title }}</b><a href="{{ url_for('plan_edition_file', edition_id=e['id']) }}">הקובץ המקורי</a></header>
+<div id="v" role="img" aria-label="{{ title }}"></div><div id="zoom"><button aria-label="הגדלה" data-z="1.6">+</button><button aria-label="הקטנה" data-z="0.625">−</button><button aria-label="כל הגיליון" data-z="0">⤢</button></div>
+<div id="pages" hidden><button aria-label="העמוד הקודם" data-p="-1">›</button><span></span><button aria-label="העמוד הבא" data-p="1">‹</button></div><div id="say" role="status">מכינים את התוכנית לצפייה…</div>
+<script>(function(){
+var base={{ url_for('plan_sheet', edition_id=e['id'])|tojson }},T=1024,v=document.getElementById('v'),say=document.getElementById('say'),pg=document.getElementById('pages');
+var S=null,page=0,x=0,y=0,s=0,shown={},fingers={},top0=52,wait=0,asks=0;
+function best(){return S.levels[S.levels.length-1]}
+function fit(){return Math.min(innerWidth/best().w,(innerHeight-top0)/best().h)}
+function home(){s=fit();x=(innerWidth-best().w*s)/2;y=top0+(innerHeight-top0-best().h*s)/2;draw()}
+function hold(){var w=best().w*s,h=best().h*s,m=60;x=Math.min(innerWidth-m,Math.max(m-w,x));y=Math.min(innerHeight-m,Math.max(top0+m-h,y))}
+function draw(){if(!S||!S.levels.length||!S.levels[0].ready)return;hold();
+ var want=0,i,l,k,need=s*Math.min(devicePixelRatio||1,2);for(i=0;i<S.levels.length;i++){if(!S.levels[i].ready)break;want=i;if(S.levels[i].w/best().w>=need*.9)break}
+ var keep={};[0,want].forEach(function(n){l=S.levels[n];var z=best().w*s/l.w,c0=Math.max(0,Math.floor(-x/z/T)),c1=Math.min(Math.ceil(l.w/T)-1,Math.floor((innerWidth-x)/z/T)),r0=Math.max(0,Math.floor(-y/z/T)),r1=Math.min(Math.ceil(l.h/T)-1,Math.floor((innerHeight-y)/z/T));
+  if(n==0){c0=r0=0;c1=Math.ceil(l.w/T)-1;r1=Math.ceil(l.h/T)-1}
+  for(var c=c0;c<=c1;c++)for(var r=r0;r<=r1;r++){k=n+'/'+c+'/'+r;keep[k]=1;var im=shown[k];if(!im){im=shown[k]=new Image();im.alt='';im.style.zIndex=n;im.src=base+'/'+k+'?p='+page;v.appendChild(im)}
+   im.style.left=x+c*T*z+'px';im.style.top=y+r*T*z+'px';im.style.width=Math.min(T,l.w-c*T)*z+.5+'px';im.style.height=Math.min(T,l.h-r*T)*z+.5+'px'}});
+ for(k in shown)if(!keep[k]){shown[k].remove();delete shown[k]}}
+function zoom(f,cx,cy){if(!S||!s)return;var n=Math.max(fit()*.8,Math.min(2,s*f));x=cx-(cx-x)*n/s;y=cy-(cy-y)*n/s;s=n;draw()}
+function ask(){clearTimeout(wait);var mine=page;fetch(base+'/state?p='+page).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){if(mine!=page)return;
+ if(j.failed){say.textContent='אי אפשר להציג את התוכנית כאן. אפשר לפתוח את הקובץ המקורי.';return}
+ var first=!S&&j.levels.length&&j.levels[0].ready;if(j.levels.length&&(S||first)){S=j;first?home():draw()}
+ if(j.pages>1){pg.hidden=false;pg.querySelector('span').textContent=(page+1)+' / '+j.pages;pg.dataset.n=j.pages}
+ var done=j.levels.length&&j.levels.every(function(l){return l.ready});say.textContent=done?'':S?'משלימים פרטים קטנים…':++asks>25?'השרת עסוק. עוד רגע…':'מכינים את התוכנית לצפייה…';if(!done)wait=setTimeout(ask,1500)}).catch(function(){wait=setTimeout(ask,4000)})}
+function two(){var a=Object.values(fingers);return{x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2,d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)||1}}
+v.onpointerdown=function(e){v.setPointerCapture(e.pointerId);fingers[e.pointerId]={x:e.clientX,y:e.clientY}};
+v.onpointermove=function(e){var f=fingers[e.pointerId];if(!f||!S)return;var n=Object.keys(fingers).length;if(n==1){x+=e.clientX-f.x;y+=e.clientY-f.y;f.x=e.clientX;f.y=e.clientY;draw()}else if(n==2){var a=two();f.x=e.clientX;f.y=e.clientY;var b=two();x+=b.x-a.x;y+=b.y-a.y;zoom(b.d/a.d,b.x,b.y)}};
+v.onpointerup=v.onpointercancel=function(e){delete fingers[e.pointerId]};
+v.ondblclick=function(e){zoom(2.5,e.clientX,e.clientY)};v.addEventListener('wheel',function(e){e.preventDefault();zoom(e.deltaY<0?1.2:1/1.2,e.clientX,e.clientY)},{passive:false});
+document.getElementById('zoom').onclick=function(e){var z=e.target.dataset.z;if(!z||!S)return;+z?zoom(+z,innerWidth/2,(innerHeight+top0)/2):home()};
+pg.onclick=function(e){var n=page+(+e.target.dataset.p||0);if(n==page||n<0||n>=+pg.dataset.n)return;page=n;S=null;s=0;for(var k in shown)shown[k].remove();shown={};ask()};
+addEventListener('resize',function(){if(S)home()});ask()})()</script></body></html>"""
+
+
 def plans_view(site_id):
     s, me = P._site(site_id), P.core.current_contact()
     if request.method == "POST":
@@ -267,9 +314,9 @@ def plans_view(site_id):
     for r in P.db().execute("SELECT edition_id, COUNT(*) FROM plan_issues WHERE site_id=? AND status='open' GROUP BY edition_id", (site_id,)):
         issue_n[r[0]] = r[1]
     waiting = [{"id": e["id"], "title": e["title"], "issues": issue_n.get(e["id"], 0), "url": url_for("plan_doc_view", doc_id=p["id"]),
-                "file": url_for("plan_edition_file", edition_id=e["id"]),
+                "file": url_for("plan_open", edition_id=e["id"]),
                 "sub": " · ".join(x for x in (p["discipline"], f"מהדורה {e['edition']}" if e["edition"] else "", R._heb(e["edition_date"] or ""), e["stage"],
-                                              f"במקום מהדורה {p['current']['edition']}" if p["current"] and p["current"]["edition"] else "") if x)}
+                                              f"במקום מהדורה {p['current']['edition']}" if p["current"] and p["current"]["edition"] else "", *_remarks(e)) if x)}
                for p in plans for e in p["wait"]]
     review = [{"id": e["id"], "title": e["title"] or e["original_name"], "why": " · ".join(r[1] for r in json.loads(e["reasons"] or "[]"))}
               for e in P.db().execute("SELECT * FROM plan_editions WHERE site_id=? AND state='review' ORDER BY id", (site_id,))] if manage else []
@@ -287,7 +334,9 @@ def plans_view(site_id):
 
 
 def plans_reading(site_id):
-    return jsonify(n=P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0])
+    P.kick_reader()  # a file that waits for another try is taken up when its time comes, also while this page only stays open
+    n = P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0]
+    return jsonify(n=n, slow=len((I.progress(site_id) or {"slow": []})["slow"]) if n else 0)
 
 
 def plan_upload(site_id):
@@ -301,15 +350,66 @@ def plan_file(plan_id):
     return plan_edition_file(e["id"])
 
 
-def plan_edition_file(edition_id):
-    """The file itself, through the application, so whoever may not open the site's plans does not get it."""
+def _open_edition(edition_id):
+    """The edition, for whoever may see its file; else 404."""
     e, me = _edition(edition_id), P.core.current_contact()
     if e["state"] in ("reading", "review", "rejected") and not (P.can_manage(me, e["site_id"]) or me["is_guest"] or e["uploaded_by_id"] == me["id"]):
         abort(404)
+    return e
+
+
+def plan_open(edition_id):
+    """Opens a plan: on a phone as pictures, elsewhere the file itself."""
+    e = _open_edition(edition_id)
+    phone = re.search(r"Android|iPhone|iPad|Mobile", request.headers.get("User-Agent", ""))
+    return redirect(url_for("plan_sheet" if phone and e["ext"] == ".pdf" and e["sha256"] else "plan_edition_file", edition_id=edition_id))
+
+
+def plan_sheet(edition_id):
+    e = _open_edition(edition_id)
+    if e["ext"] != ".pdf" or not e["sha256"]:
+        return redirect(url_for("plan_edition_file", edition_id=edition_id))
+    return render_template_string(SHEET_PAGE, e=e, title=R.clean(e["title"] or e["original_name"]), back=_back_to(e))
+
+
+def _page_no():
+    n = request.args.get("p", 0, type=int)
+    return n if 0 <= n < 500 else abort(404)
+
+
+def plan_sheet_state(edition_id):
+    """What is drawn already of a page, and starts drawing what is not."""
+    e, page = _open_edition(edition_id), _page_no()
+    if e["ext"] != ".pdf" or not e["sha256"]:
+        abort(404)
+    s = V.state(e["sha256"], page)
+    if not V.finished(s):
+        app, row = P.core.app, {k: e[k] for k in e.keys()}
+
+        def data_of():
+            with app.app_context():
+                return P.edition_bytes(row)
+        V.draw(e["sha256"], page, data_of, app.logger)
+        s = V.state(e["sha256"], page)
+    return jsonify(s or {"pages": 0, "levels": []})
+
+
+def plan_tile(edition_id, level, col, row):
+    e = _open_edition(edition_id)
+    if not e["sha256"]:
+        abort(404)
+    resp = send_from_directory(V.folder_of(e["sha256"], _page_no()), f"{level}-{col}-{row}.webp", mimetype="image/webp")
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    return resp
+
+
+def plan_edition_file(edition_id):
+    """The file itself, through the application, so whoever may not open the site's plans does not get it."""
+    e = _open_edition(edition_id)
     row, extra = e, request.args.get("f", type=int)
     if extra:
         row = P.db().execute("SELECT * FROM plan_files WHERE id=? AND edition_id=?", (extra, edition_id)).fetchone() or abort(404)
-    name, pdf = row["original_name"] or "plan", row["ext"] == ".pdf"
+    name, pdf = R.clean(row["original_name"]) or "plan", row["ext"] == ".pdf"
     path = (row["file_path"] or "").replace("\\", "/")
     if path and os.path.exists(os.path.join(P.core.UPLOAD_DIR, *path.split("/"))):
         resp = send_from_directory(P.core.UPLOAD_DIR, path, as_attachment=not pdf, download_name=name)
@@ -605,5 +705,8 @@ def add_routes(app):
             ("/sites/<int:site_id>/plans/intake/stop", plan_stop, ["POST"]),
             ("/plans/<int:plan_id>/file", plan_file, ["GET"]), ("/plan-docs/<int:doc_id>", plan_doc_view, ["GET"]),
             ("/plan-docs/<int:doc_id>/action", plan_doc_action, ["POST"]), ("/plan-editions/<int:edition_id>/file", plan_edition_file, ["GET"]),
+            ("/plan-editions/<int:edition_id>/open", plan_open, ["GET"]), ("/plan-editions/<int:edition_id>/sheet", plan_sheet, ["GET"]),
+            ("/plan-editions/<int:edition_id>/sheet/state", plan_sheet_state, ["GET"]),
+            ("/plan-editions/<int:edition_id>/sheet/<int:level>/<int:col>/<int:row>", plan_tile, ["GET"]),
             ("/plan-editions/<int:edition_id>/review", plan_review, ["GET", "POST"]), ("/plan-editions/<int:edition_id>/decide", plan_decide, ["POST"])):
         app.add_url_rule(rule, view.__name__, view, methods=methods)

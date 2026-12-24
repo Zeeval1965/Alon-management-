@@ -90,6 +90,10 @@ class ReaderUnavailable(Exception):
     """The file could not be read now (no key, no connection, or the answer was unusable)."""
 
 
+class NoSecondTry(ReaderUnavailable):
+    """The reading was done and paid for and gave nothing to use: another one would most likely end the same."""
+
+
 class ServerBusy(ReaderUnavailable):
     """The server has no memory to spare now."""
 
@@ -225,6 +229,16 @@ def _cache_path(data):
     return os.path.join(CACHE_DIR, f"{hashlib.sha256(data).hexdigest()}-{VERSION}.json") if CACHE_DIR else None
 
 
+def read_before(sha):
+    """What the file with this content said when it was read, or None. Costs nothing."""
+    path = os.path.join(CACHE_DIR, f"{sha}-{VERSION}.json") if CACHE_DIR and sha else ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 def ask_claude(content):
     """The fields Claude finds in the document (content blocks). Raises ReaderUnavailable when there is no answer to use."""
     import anthropic  # only needed when a file is read
@@ -243,11 +257,11 @@ def ask_claude(content):
     except anthropic.APIStatusError as exc:
         raise ReaderUnavailable(f"error {exc.status_code}: {exc.message}") from exc
     if message.stop_reason != "end_turn":
-        raise ReaderUnavailable(f"the reading stopped ({message.stop_reason})")
+        raise NoSecondTry(f"the reading stopped ({message.stop_reason})")
     try:
         return json.loads(next((b.text for b in message.content if b.type == "text"), ""))
     except ValueError as exc:
-        raise ReaderUnavailable("the reading returned no fields") from exc
+        raise NoSecondTry("the reading returned no fields") from exc
 
 
 def plain_fields(text):
@@ -329,7 +343,7 @@ def read_apart(data, ext, hint=""):
             done = subprocess.run([sys.executable, os.path.abspath(__file__), source, ext, answer, CACHE_DIR or "", str(most)],
                                   input=hint.encode("utf-8"), timeout=CHILD_SECONDS, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except subprocess.TimeoutExpired as exc:
-            raise ReaderUnavailable("the reading took too long") from exc
+            raise NoSecondTry("the reading took too long") from exc
         if done.returncode or not os.path.exists(answer):
             raise TooHeavy(f"the reading process ended ({done.returncode}): {done.stderr[-300:].decode('utf-8', 'replace')}")
         with open(answer, encoding="utf-8") as fh:
@@ -337,12 +351,12 @@ def read_apart(data, ext, hint=""):
     if got.get("heavy"):
         raise TooHeavy("out of memory")
     if "trouble" in got:
-        raise ReaderUnavailable(got["trouble"])
+        raise (NoSecondTry if got.get("last") else ReaderUnavailable)(got["trouble"])
     return got["fields"], got["how"]
 
 
-def _child(source, ext, answer, cache, most):
-    global CACHE_DIR
+def limit_process(most, cpu):
+    """This process gives way to the site: last for the processor, first to go, and with a ceiling on memory (MB) and work."""
     import resource
     os.nice(15)
     try:
@@ -350,8 +364,13 @@ def _child(source, ext, answer, cache, most):
             fh.write("1000")  # if the server runs out of memory after all, this process goes and not the site
     except OSError:
         pass
-    resource.setrlimit(resource.RLIMIT_DATA, (int(most) * 2 ** 20,) * 2)
-    resource.setrlimit(resource.RLIMIT_CPU, (CHILD_CPU,) * 2)
+    resource.setrlimit(resource.RLIMIT_DATA, (most * 2 ** 20,) * 2)
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu,) * 2)
+
+
+def _child(source, ext, answer, cache, most):
+    global CACHE_DIR
+    limit_process(int(most), CHILD_CPU)
     CACHE_DIR = cache or None
     hint = sys.stdin.buffer.read().decode("utf-8")
     with open(source, "rb") as fh:
@@ -362,7 +381,7 @@ def _child(source, ext, answer, cache, most):
     except MemoryError:
         out = {"heavy": True}
     except ReaderUnavailable as exc:
-        out = {"heavy": True} if isinstance(exc.__cause__, MemoryError) else {"trouble": str(exc)}
+        out = {"heavy": True} if isinstance(exc.__cause__, MemoryError) else {"trouble": str(exc), "last": isinstance(exc, NoSecondTry)}
     with open(answer, "w", encoding="utf-8") as fh:
         json.dump(out, fh, ensure_ascii=False)
 

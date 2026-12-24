@@ -12,7 +12,7 @@ EXECUTION = "לביצוע"
 SAME_FLOOR = 0.35      # two levels closer than this (concrete and finish) are one floor
 FILE_DATE_GAP = 30     # days between the date in the file's name and every date inside it, before it is worth asking
 
-_MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffd]")
 DISCIPLINE_WORDS = (
     ("קונסטרוקטור", ("קונסטרוק", "הנדסת בנין", "הנדסת בניין", "structur", "שלד")), ("אדריכל", ("אדריכל", "architect")),
     ("אלומיניום", ("אלומיניום", "אלומניום")), ("אקוסטיקה", ("אקוסט", "acoust")), ("ניהול בים", ("ניהול בים", "bim", "בים")),
@@ -83,7 +83,7 @@ def file_date(name):
 
 def discipline_of(text, known=()):
     """The register's name of a trade for what a sheet says ('יועץ תנועה' -> 'תנועה'); '' when nothing fits."""
-    t = clean(text)
+    t = re.sub(r"(קומ[הת]|קומות|תקרת|רצפת|מפלס)\s+ה?קרקע", " ", clean(text)).strip()  # the ground floor is no soil consultant
     if not t:
         return ""
     if t in known and t not in ("בים", "יועץ תנועה"):
@@ -100,6 +100,12 @@ def discipline_of(text, known=()):
         if near:
             return near[0]
     return ""
+
+
+def folder_kind(name):
+    """The kind of document a folder is kept for ('רשימות' -> 'רשימה'); '' when its name does not say."""
+    word = (clean(name).split() or [""])[0]
+    return {"רשימות": "רשימה", "נספחים": "נספח"}.get(word, "")
 
 
 def stage_of(stages):

@@ -80,8 +80,8 @@ class Register(AppTestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def send(self, c, fields, name="p.pdf", site=1, **form):
-        data = b"%PDF-1.4 " + json.dumps([fields, name], ensure_ascii=False).encode()
+    def send(self, c, fields, name="p.pdf", site=1, data=None, **form):
+        data = data or b"%PDF-1.4 " + json.dumps([fields, name], ensure_ascii=False).encode()
         self.sheets[data] = fields
         return c.post(f"/sites/{site}/plans/upload", data={"file": (io.BytesIO(data), name), **form}, content_type="multipart/form-data", follow_redirects=True)
 
@@ -532,6 +532,55 @@ class Register(AppTestCase):
                     self.assertFalse(P.read_edition(P._claim()))
             self.assertEqual(("reading", 0), tuple(d.execute("SELECT state, read_starts FROM plan_editions").fetchone()))
 
+    def test_no_file_stays_in_reading_for_ever(self):
+        """No free memory, no answer, or a reading that gave nothing: each ends with a person, and the screens say what it waits for."""
+        c = self.login("sup@test")
+        with mock.patch.object(P, "kick_reader"):
+            self.send(c, sheet("תקרה", "+4.50", "1"), "a.pdf")
+        row = lambda: A.db().execute("SELECT state, reasons, wait_since, read_started FROM plan_editions").fetchone()
+
+        def once(trouble):
+            with mock.patch.object(plan_reader, "read", side_effect=trouble):
+                P.read_edition(P._claim())
+            return row()
+
+        def again():
+            A.db().execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, wait_since=NULL")
+            A.db().execute("UPDATE plan_intake SET state='reading', tries=0, done_at=NULL")
+            A.db().commit()
+
+        def pages():
+            with mock.patch.object(P, "kick_reader"):
+                return [c.get(u).get_data(as_text=True) for u in ("/sites/1/plans", "/sites/1/plans/intake")]
+        with A.app.app_context():
+            self.assertEqual("reading", once(plan_reader.ServerBusy("x"))["state"])
+            for html in pages():
+                self.assertIn("מחכה לזיכרון פנוי", html)
+                self.assertNotIn("נשארו כמה דקות", html)
+            A.db().execute("UPDATE plan_editions SET wait_since=?", (P._minutes_ago(P.WAIT_LIMIT_MINUTES + 1),))
+            r = once(plan_reader.ServerBusy("x"))
+            self.assertEqual(("review", None), (r["state"], r["wait_since"]))
+            self.assertIn("זיכרון פנוי", r["reasons"])
+            again()  # read once and to no use: not paid for again
+            with mock.patch.object(P.intake, "BIG_BATCH", 1):
+                self.assertIn("יש למלא את הפרטים ידנית", once(plan_reader.NoSecondTry("x"))["reasons"])
+                again()  # no answer: tried again in a few minutes, three times in all
+                for n in (2, 3):
+                    self.assertEqual("reading", once(plan_reader.ReaderUnavailable("x"))["state"])
+                    self.assertIsNone(P._claim())
+                    for html in pages():
+                        self.assertIn(f"ניסיון {n} מתוך 3", html)
+                    A.db().execute("UPDATE plan_editions SET read_started=?", (P._minutes_ago(P.STALE_READ_MINUTES + 1),))
+                self.assertEqual("review", once(plan_reader.ReaderUnavailable("x"))["state"])
+            again()
+            P._claim()
+            A.db().execute("UPDATE plan_editions SET read_started=?", (P._minutes_ago(6),))
+            A.db().commit()
+            self.assertIn("בקריאה מאז", pages()[0])
+        with mock.patch.object(P, "kick_reader") as kick:  # the plans page, left open, goes on with the file by itself
+            self.assertEqual({"n": 1, "slow": 1}, c.get("/sites/1/plans/reading").get_json())
+            kick.assert_called_once()
+
     def test_the_intake_can_be_stopped(self):
         content = {f"f{i}": b"%PDF-1.4 " + str(i).encode() for i in range(3)}
         for i, x in enumerate(content.values()):
@@ -569,6 +618,99 @@ class Register(AppTestCase):
         self.assertEqual((b"%PDF-1.4 abc", ""), (bytes(got), P.file_problem(got, ".pdf")))
         with A.app.app_context():
             self.assertEqual("new", P.ingest(1, got, "a.pdf")[0])
+
+    def test_files_that_waited_are_placed_again_without_reading(self):
+        """The construction folder of a real site: the trade is only in the linked folder's name, 'קומת קרקע' is a floor and
+        no trade, a small detail names no office, and one office writes its name in two ways."""
+        self.assertEqual(["", "קרקע", "אלומיניום"], [R.discipline_of(x, A.PLAN_DISCIPLINES) for x in ("תכנית חיזוקים לתקרת קומת קרקע", "יועץ קרקע", "אלומיניום קומת קרקע")])
+        content = {k: b"%PDF-1.4 " + k.encode() for k in "abcd"}
+        self.sheets[content["a"]] = sheet("פרט השענה", "", "", discipline="", office="", note="חלק מהכיתוב מטושטש")
+        self.sheets[content["b"]] = sheet("תקרת מרתף 1", "-3.00", "TA44-099", discipline="", office='שילר-דוגמה הנדסה בע"מ')
+        self.sheets[content["c"]] = sheet("תקרת מרתף 2", "-6.00", "TA44-098", discipline="", office="שילר דוגמה הנדסה")
+        self.sheets[content["d"]] = sheet("חיזוקים לתקרה", "+3.81", "TA44-101", discipline="", office="")
+        self.drive([{"id": k, "name": k + ".pdf", "size": "9", "md5Checksum": k, "folders": ["חיזוקים לתקרת קומת קרקע"] if k == "d" else ["פרטים"]} for k in content], content)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        self.assertEqual(["review"] * 4, [r[0] for r in self.rows("SELECT state FROM plan_editions")])  # nothing says the trade
+        with A.app.app_context():  # as it was taken in before: the ground floor taken for the soil consultant
+            A.db().execute("UPDATE plan_editions SET hints=json_set(hints,'$.folder_discipline','קרקע'), fields=json_set(fields,'$.discipline','קרקע') WHERE original_name='d.pdf'")
+            A.db().commit()
+        with mock.patch.object(P.drive_storage, "folder_name", return_value="קונסטרוקציה "), mock.patch.object(plan_reader, "read", side_effect=AssertionError("read again")):
+            c.post("/sites/1/plans/scan")
+            got = {r[0]: r[1:] for r in self.rows("SELECT original_name, state, json_extract(fields,'$.discipline'), reasons FROM plan_editions")}
+            self.assertEqual({"קונסטרוקטור"}, {v[1] for v in got.values()})
+            self.assertEqual(["pending", "review", "review", "pending"], [got[k + ".pdf"][0] for k in "abcd"])
+            html = c.get("/sites/1/plans?show=wait").get_data(as_text=True)
+            for words in ("לא כתוב מי הוציא", "חלק מהכיתוב מטושטש"):
+                self.assertIn(words, html)
+            eid = self.rows("SELECT id FROM plan_editions WHERE original_name='b.pdf'")[0][0]
+            self.confirm(c, eid)  # one confirmation of the office lets in its other files
+        self.assertEqual([], self.rows("SELECT original_name FROM plan_editions WHERE state='review'"))
+        self.assertEqual([(4,)], self.rows("SELECT COUNT(*) FROM plan_docs"))
+
+    def test_the_folders_of_an_architect(self):
+        """discipline / building / {OLD, sets, lists, details}: the folder fills only what the sheet does not say."""
+        with A.app.app_context():
+            hints = {n: P.path_hints(1, ["התבור 44", n], "אדריכלות") for n in ("רשימות", "סט לביצוע 2026", "פרטים דני")}
+        self.assertEqual({"אדריכל"}, {h["folder_discipline"] for h in hints.values()})
+        self.assertEqual(1, len({h.get("folder_building") for h in hints.values()}))
+        self.assertEqual(["רשימה", None, None], [h.get("folder_kind") for h in hints.values()])
+        content = {"a": b"%PDF-1.4 a", "b": b"%PDF-1.4 b"}
+        self.sheets[content["a"]] = sheet("דלתות פנים", "", "", discipline="", office="", kind="")
+        self.sheets[content["b"]] = sheet("הנחיות", "", "", discipline="", office="", kind="נספח")
+        self.drive([{"id": k, "name": k + ".pdf", "size": "9", "md5Checksum": k, "folders": ["אדריכלות", "התבור 44", "רשימות"]} for k in content], content)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        self.assertEqual([("רשימה", "אדריכל"), ("נספח", "אדריכל")], [tuple(r) for r in self.rows(
+            "SELECT json_extract(fields,'$.kind'), json_extract(fields,'$.discipline') FROM plan_editions ORDER BY original_name")])
+
+    def test_a_small_picture_of_a_big_sheet_keeps_its_colours(self):
+        import plan_view as V
+        import pypdfium2
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        page = canvas.Canvas(buf, pagesize=(5180, 2560))
+        page.setFillColorRGB(0, 0.9, 0.9)
+        page.rect(500, 1000, 4000, 12, fill=1, stroke=0)
+        page.setLineWidth(0.1)
+        for y in range(1000, 1013, 3):  # thin lines over a coloured beam
+            page.line(500, y, 4500, y)
+        page.save()
+        band = V._band(pypdfium2.PdfDocument(buf.getvalue())[0], 1280, 0, 632, 4)
+        r, g, b = band.getpixel((600, 384))
+        self.assertGreater(g, r + 60)
+        self.assertEqual((255, 255, 255), band.getpixel((600, 300)))
+
+    def test_a_plan_as_pictures_on_a_phone(self):
+        import plan_view as V
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        page = canvas.Canvas(buf, pagesize=(3370, 2384))
+        page.rect(3000, 100, 300, 300, fill=1)  # low on the right
+        page.save()
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה", "+4.50", "1"), "Sheet-\ufffdתקרה.pdf", data=buf.getvalue())
+        phone = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) Mobile"}
+        self.assertTrue(c.get("/plan-editions/1/open", headers=phone).headers["Location"].endswith("/plan-editions/1/sheet"))
+        self.assertTrue(c.get("/plan-editions/1/open").headers["Location"].endswith("/plan-editions/1/file"))
+        self.assertNotIn("\ufffd", c.get("/plan-editions/1/sheet").get_data(as_text=True))
+        with mock.patch.object(V, "ROOT", os.path.join(A.UPLOAD_DIR, "pages")), mock.patch.object(V.threading, "Thread", side_effect=lambda target, **k: mock.Mock(start=target)):
+            s = c.get("/plan-editions/1/sheet/state").get_json()
+            self.assertTrue(s["levels"] and all(x["ready"] for x in s["levels"]))
+            wide = s["levels"][0]["w"]
+            self.assertEqual((1, True), (s["pages"], 1024 < wide <= 1700))
+            from PIL import Image
+            tile = lambda url: Image.open(io.BytesIO(c.get(url).data)).convert("L")
+            whole = tile("/plan-editions/1/sheet/0/1/0")  # the right column of the smallest size
+            self.assertEqual(wide - 1024, whole.size[0])
+            k = wide / 3370
+            self.assertLess(whole.getpixel((int(3150 * k) - 1024, int((2384 - 250) * k))), 40)
+            self.assertGreater(whole.getpixel((int(3150 * k) - 1024, 100)), 215)
+            self.assertEqual(404, c.get("/plan-editions/1/sheet/0/9/9").status_code)
+            self.assertEqual(404, self.login("owner@test").get("/plan-editions/1/sheet/0/0/0").status_code)  # not checked yet
+            with mock.patch.object(V, "KEEP", 0):
+                V.make_room(None)
+            self.assertIsNone(V.state(self.rows("SELECT sha256 FROM plan_editions")[0][0], 0))
 
     def test_a_full_server_leaves_the_file_in_drive_and_never_opens_another_content(self):
         content = {"f": b"%PDF-1.4 a"}

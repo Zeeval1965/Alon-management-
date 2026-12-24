@@ -31,6 +31,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              scan_picture_tables, guess_columns)
 import plan_docs
 import plan_reader
+import plan_view
 import scan_reader
 import invoice_reader
 
@@ -701,6 +702,7 @@ def init_db():
                  "ALTER TABLE contacts ADD COLUMN first_login_at TEXT",
                  "ALTER TABLE plan_buildings ADD COLUMN aka TEXT",
                  "ALTER TABLE plan_editions ADD COLUMN read_starts INTEGER DEFAULT 0",
+                 "ALTER TABLE plan_editions ADD COLUMN wait_since TEXT",
                  "ALTER TABLE contacts ADD COLUMN is_guest INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN guest_token_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
@@ -2252,6 +2254,7 @@ CODE_UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uplo
 UPLOAD_DIR = os.environ.get("APP_UPLOAD_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "uploads")
 scan_reader.CACHE_DIR = os.path.join(UPLOAD_DIR, "scan_cache")  # a picture-only file is read once
 plan_reader.CACHE_DIR = os.path.join(UPLOAD_DIR, "plan_cache")
+plan_view.ROOT = os.path.join(UPLOAD_DIR, "plan_pages")  # sheets drawn as pictures, for the phone
 
 
 def bring_old_uploads(old=CODE_UPLOAD_DIR, new=None):
