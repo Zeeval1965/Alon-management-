@@ -1231,6 +1231,31 @@ def tell_supervisor(site_id, text):
             core.enqueue(site_id, c, text, "יומי", "email")
 
 
+# ---------- what is new for a person ----------
+
+def news(site_id, me, since):
+    """What happened in the site's plans after a time, newest first: [{id, doc_id, title, sub, what, css, url, at}]. An edition that
+    became valid is news for everyone; what waits for a person, or a file that left the folder, for those who manage the
+    plans. What the person did themselves is no news to them."""
+    manage, me_name, out = can_manage(me, site_id), _who(me), []
+    for e in db().execute(f"""SELECT * FROM (SELECT e.*, p.cancelled_at, CASE WHEN e.state='current' THEN e.decided_at
+                              ELSE COALESCE((SELECT MAX(i.done_at) FROM plan_intake i WHERE i.edition_id=e.id AND i.state IN ('read','unread')), e.uploaded_at) END came
+                              FROM plan_editions e LEFT JOIN plan_docs p ON p.id=e.doc_id WHERE e.site_id=? AND e.state IN ({"'current','pending','review'" if manage else "'current'"}))
+                              WHERE cancelled_at IS NULL AND (came>? OR gone_at>?)""", (site_id, since, since)):
+        left = manage and e["state"] == "current" and e["gone"] in GONE and (e["gone_at"] or "") > since
+        if not left and ((e["came"] or "") <= since or e["state"] == "current" and e["decided_by"] == me_name):
+            continue
+        what = "הקובץ ירד מהתיקייה" if left else {"current": "מהדורה חדשה בתוקף", "pending": "מחכה לאישור", "review": "לבדיקת פרטים"}[e["state"]]
+        f, blds = edition_fields(e), {b["id"]: b["name"] for b in buildings(site_id)}
+        bid, known = file_building(e, f)
+        where = "" if len(blds) < 2 else blds.get(bid) or ("כל הבניינים" if known else "לא ידוע לאיזה בניין")
+        out.append({"id": e["id"], "doc_id": e["doc_id"], "title": e["title"] or e["original_name"], "what": what, "at": e["gone_at"] if left else e["came"],
+                    "css": "check" if left or e["state"] == "review" else "wait" if e["state"] == "pending" else "new",
+                    "url": url_for("plan_review", edition_id=e["id"]) if e["state"] == "review" else url_for("plan_doc_view", doc_id=e["doc_id"]),
+                    "sub": " · ".join(x for x in (f["discipline"], f["sheet_no"], where, f"מהדורה {e['edition']}" if e["edition"] else "", R._heb(e["edition_date"] or "")) if x)})
+    return sorted(out, key=lambda x: (x["at"], x["id"]), reverse=True)
+
+
 # ---------- what the screens show ----------
 
 def site_plans(site_id):
@@ -1565,7 +1590,7 @@ def mark_gone(site_id, present, moved):
         now = None if ids & present else "old" if ids & moved else "gone"
         if now == e["gone"] or now and e["gone"] == "kept":
             continue
-        d.execute("UPDATE plan_editions SET gone=? WHERE id=?", (now, e["id"]))
+        d.execute("UPDATE plan_editions SET gone=?, gone_at=? WHERE id=?", (now, _now() if now else None, e["id"]))
         if now and not e["gone"] and e["state"] == "current":
             fresh.append(e["id"])
     if has_request_context():

@@ -29,6 +29,7 @@ import threads as thread_engine
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
+import bar_news
 import plan_docs
 import plan_reader
 import plan_view
@@ -670,6 +671,7 @@ def init_db():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA)
     c.executescript(plan_docs.SCHEMA)
+    c.executescript(bar_news.SCHEMA)
     _seed_topic_equivalences(c)
     _drop_site_copies_of_general_pending(c)
     c.execute("UPDATE tasks SET status='בוטלה' WHERE status='לא רלוונטי'")
@@ -704,6 +706,7 @@ def init_db():
                  "ALTER TABLE plan_editions ADD COLUMN read_starts INTEGER DEFAULT 0",
                  "ALTER TABLE plan_editions ADD COLUMN wait_since TEXT",
                  "ALTER TABLE plan_editions ADD COLUMN gone TEXT",
+                 "ALTER TABLE plan_editions ADD COLUMN gone_at TEXT",
                  "ALTER TABLE contacts ADD COLUMN is_guest INTEGER DEFAULT 0",
                  "ALTER TABLE contacts ADD COLUMN guest_token_hash TEXT",
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
@@ -4241,7 +4244,8 @@ def _desk_menu(me, kind, site_id):
         if s_id is not None and not may_open(me, s_id, ep):
             continue
         side.append({"group": "", "label": label, "url": url_for(ep, site_id=s_id) if s_id is not None else url_for(ep),
-                     "on": request.endpoint == ep, "count": 0})
+                     "on": request.endpoint == ep, "news": ep in bar_news.PAGES,
+                     "count": bar_news.count(ep, s_id, me) if ep in bar_news.PAGES else 0})
     title = ""
     if site_id is not None:
         row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
@@ -8677,6 +8681,8 @@ header.top .who b,header.top .who small{overflow:hidden;text-overflow:ellipsis;w
 .side a:hover{color:var(--ink);background:var(--gray-light)}
 .side a.on{color:var(--red);border-bottom-color:var(--red);font-weight:700}
 .navcnt{display:inline-block;min-width:22px;text-align:center;background:var(--accent);color:var(--accent-ink);border-radius:11px;font-size:0.8125rem;font-weight:700;padding:0 6px;margin-inline-start:6px;line-height:20px}
+.newsbox{background:#fff;border:2px solid #D92D20;border-radius:14px;padding:.8rem 1rem;margin:0 0 1rem}.newsbox h2{margin:0 0 .4rem;font-size:1.125rem}.newsbox ul{list-style:none;margin:0;padding:0}.newsbox li{padding:.5rem 0;border-top:1px solid #EEF0F3;overflow-wrap:anywhere}.newsbox li:first-child{border-top:0}.newsbox small{color:#4A5260}.newsbox .nw{background:#FEE4E2;color:#912018;border-radius:99px;padding:.1rem .6rem;font-size:.8125rem;font-weight:700;white-space:nowrap}.newsbox summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+.navcnt.news{background:#D92D20;color:#fff;box-shadow:0 0 0 2px #fff}
 .shell{display:block}
 main{padding:20px 24px 40px;max-width:67rem;margin:0 auto;width:100%;box-sizing:border-box}
 .crumbs{font-size:0.875rem;color:var(--gray);margin:0 0 4px}.crumbs a{color:var(--gray)}
@@ -8826,7 +8832,7 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
 {% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
 {% else %}<b class="site-name">{{ brand }}</b>{% endif %}
-{% if side or app_admin_url or home_url %}<nav class="side" aria-label="תפריט האתר">{% if not side and home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt">{{ it['count'] }}</span>{% endif %}</a>{% endfor %}
+{% if side or app_admin_url or home_url %}<nav class="side" aria-label="תפריט האתר">{% if not side and home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt{{ ' news' if it['news'] }}"{% if it['news'] %} role="img" aria-label="יש עדכון, {{ it['count'] }}" title="יש עדכון"{% endif %}>{{ it['count'] if it['count'] < 100 else '99+' }}</span>{% endif %}</a>{% endfor %}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
 <div class="fsz" role="group" aria-label="גודל טקסט"><button type="button" onclick="fsStep(-1)" title="הקטנת טקסט" aria-label="הקטנת טקסט">א-</button><button type="button" class="big" onclick="fsStep(1)" title="הגדלת טקסט" aria-label="הגדלת טקסט">א+</button></div>
 <script>function fsStep(d){var h=document.documentElement,c=parseInt(h.getAttribute("data-fs")||(matchMedia("(max-width:640px)").matches?"2":"3"),10),n=Math.max(1,Math.min(5,c+d));h.setAttribute("data-fs",n);try{localStorage.setItem("fs",n)}catch(e){}}</script>
@@ -8838,7 +8844,7 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 {% if crumbs and crumbs|length > 1 %}<nav class="crumbs" aria-label="מיקום">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% elif loop.last %}<span aria-current="page">{{ c[0] }}</span>{% endif %}{% endfor %}</nav>{% endif %}
 <h1>{{ heading or title }}</h1>
 {% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
-{{ body|safe }}</main></div>
+{{ news_box|safe }}{{ body|safe }}</main></div>
 <script>
 {% if request.method == 'GET' %}(function(){
   // The phone's back button shows a page as it was before a task was saved. After a save, such a page loads again.
@@ -9165,8 +9171,9 @@ def _side_menu():
                                                                          ("plan_vs_paid_page", "building_map_page", "invoice_refine"))
                                  or (endpoint == "site_search" and request.endpoint == "task_view")
                                  or (endpoint == "plans_view" and request.endpoint in plan_docs.ENDPOINTS),
+                                 "news": bool(bar_news.count(endpoint, site_id, me)),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
-                                 protocols_waiting(site_id) if endpoint == "protocol_desk" else 0})
+                                 protocols_waiting(site_id) if endpoint == "protocol_desk" else bar_news.count(endpoint, site_id, me)})
     if side and len(my_sites(me)) > 1:
         side.append({"group": "", "label": "הפריטים שלי מכל האתרים", "url": url_for("my_items"),
                      "on": request.endpoint == "my_items", "count": 0})
@@ -9352,7 +9359,7 @@ def page(title, body, **ctx):
     return render_template_string(PAGE, title=title, heading=heading, strip_bar=strip_bar, me_name=me_name, me_role=me_role, body=strip + render_template_string(body, pic_mark=pic_mark, **ctx) + PICK_SEARCH_SCRIPT,
                                   url_for=url_for, get_flashed_messages=get_flashed_messages, brand=brand,
                                   crumbs=crumbs, signed_in=has_request_context() and current_contact() is not None,
-                                  **_side_menu())
+                                  news_box=bar_news.box() if me_name else "", **_side_menu())
 
 
 def admin_home_data(today=None):
@@ -17330,6 +17337,7 @@ def admin_today_groups(me, today=None):
 
 
 plan_docs.register(app, sys.modules[__name__])
+bar_news.register(sys.modules[__name__])
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
 # so the database schema must be created here on the server.

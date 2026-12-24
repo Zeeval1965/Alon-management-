@@ -259,6 +259,56 @@ class Register(AppTestCase):
         c.post("/sites/1/plans/scan")
         self.assertEqual([(None,)] * 3, self.rows("SELECT gone FROM plan_editions"))
 
+    def test_the_menu_says_that_there_is_something_new_in_the_plans(self):
+        mark = lambda c, url="/sites/1/today": (re.findall(r'navcnt news"[^>]*>([^<]+)<', c.get(url).get_data(as_text=True).split("</nav>")[0]) or [""])[0]
+        c = self.login("sup@test")
+        self.assertEqual("", mark(c))
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05"), "a.pdf")  # the upload ends on the plans page
+        self.assertEqual("", mark(c))
+        self.assertIn("חדש מאז הכניסה הקודמת", c.get("/sites/1/plans").get_data(as_text=True))  # still marked during the visit
+        self.confirm(c, 1)
+
+        def long_ago():
+            with A.app.app_context():
+                A.db().execute("UPDATE bar_visits SET mark=json_set(mark,'$.at','2026-01-02T00:00:00'), prev=json_set(prev,'$.at','2026-01-01T00:00:00')")
+                A.db().commit()
+        long_ago()
+        self.assertEqual("", mark(c))  # approved by the same person
+        with A.app.app_context():
+            A.db().execute("UPDATE plan_editions SET decided_by='מישהו אחר'")
+            A.db().commit()
+        self.assertEqual("1", mark(c))
+        html = c.get("/sites/1/plans").get_data(as_text=True)
+        self.assertIn("מהדורה חדשה בתוקף", html)
+        self.assertIn(">חדש<", html)
+        self.assertEqual("", mark(c))
+
+    def test_every_page_of_the_bar_says_that_it_has_something_new(self):
+        c = self.login("sup@test")
+        bar = lambda: dict(re.findall(r'href="/sites/1/([a-z-]+)[^"]*">[^<]*<span class="navcnt news"[^>]*>([^<]+)<', c.get("/sites/1/manage").get_data(as_text=True).split("</nav>")[0]))
+        self.assertEqual({}, bar())
+        with A.app.app_context():
+            d = A.db()
+            add = lambda no, status, **kw: d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, target_date) VALUES (1,?,'נושא',?,?,'2026-01-01',?)",
+                                                     (no, "משימה " + no, status, kw.get("target"))).lastrowid
+            add("n1", "פתוחה")
+            add("n2", "החלטה")
+            d.execute("INSERT INTO meetings(site_id, kind, title, status, staged_rows) VALUES (1,'ביצוע','פרוטוקול חדש','draft','[]')")
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month, created_at) VALUES (1,9,'2026-11','2999-01-01T00:00')")
+            d.commit()
+        got = bar()
+        self.assertEqual(4, len(got), got)
+        with A.app.app_context():
+            pages = {A.app.view_functions[p]: p for p in A.bar_news.PAGES}
+        with A.app.test_request_context():
+            urls = {p: A.url_for(p, site_id=1) for p in pages.values()}
+        html = c.get(urls["site_search"]).get_data(as_text=True)
+        self.assertIn("משימה חדשה", html)
+        self.assertNotIn("newsbox", c.get(urls["site_search"] + "?q=x").get_data(as_text=True).split("</header>")[1])
+        for p in ("recipient_file", "protocol_desk"):
+            self.assertIn('class="newsbox"', c.get(urls[p]).get_data(as_text=True), p)
+        self.assertEqual(1, len(bar()))  # only the invoice was not looked at yet
+
     def test_for_review_edition_does_not_replace_execution(self):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", "1"), "a.pdf")
@@ -991,7 +1041,7 @@ class Register(AppTestCase):
         self.assertEqual([("תוכנית", "current"), (R.SCHEME, "pending"), (R.DETAIL, "pending")],
                          [tuple(r) for r in self.rows("SELECT p.kind, e.state FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id ORDER BY e.id")])
         self.assertEqual([], self.rows("SELECT * FROM plan_issues"))  # a detail has no sheet number, and nobody is asked for one
-        html = c.get("/sites/1/plans").get_data(as_text=True)
+        html = c.get("/sites/1/plans?b=1").get_data(as_text=True)
         at = [html.index(x) for x in ("תכנית תקרה", "<h2>סכמות ופרטים עקרוניים</h2>", "סכמה עקרונית לניקוז", "<h2>פרטים מיוחדים לאתר</h2>", "פרט חיבור לרצפה חדשה", "קובץ: פרט חיבור בניין ישן")]
         self.assertEqual(sorted(at), at)
         # the next edition of a drawing that was taken in as a plan before there were schemes
