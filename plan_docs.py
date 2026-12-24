@@ -93,7 +93,7 @@ GONE = {"old": "הקובץ הועבר לתיקיית OLD", "gone": "הקובץ �
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
              "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop",
-             "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_sheet_state", "plan_tile")
+             "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_beside", "plan_sheet_state", "plan_tile")
 MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view")
 READERS = 1            # files read at the same time; the site runs on the same small server
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
@@ -107,6 +107,8 @@ PAUSE_WHY_KEY = "plan_reader_paused_why"  # 'credit' or 'key': the reading servi
 LOOK_SECONDS = 20      # a reader with nothing to do now looks again this often while files still wait
 _reader_lock = threading.Lock()
 _readers = []
+FIRST = "אוטומטית, גרסה ראשונה"  # who decided, when the first edition of a plan became valid with nobody asked
+FIRST_BY_ITSELF = True
 _place_lock = threading.Lock()  # two files of one plan are placed one after the other, so they never open it twice
 _scan_lock = threading.Lock()
 
@@ -474,6 +476,7 @@ def read_waiting():
                 return
             e = _claim()
             if e is None:
+                first_in_force()
                 return
             if e:
                 down = 0 if read_edition(e) else down + 1
@@ -485,7 +488,9 @@ def kick_reader():
     if core.app.config.get("TESTING"):
         for e in db().execute("SELECT * FROM plan_editions WHERE state='reading' ORDER BY id").fetchall():
             read_edition(e)
+        first_in_force()
         return
+    first_in_force()
     n = db().execute("SELECT COUNT(*) FROM (SELECT 1 FROM plan_editions WHERE state='reading' LIMIT ?)", (READERS,)).fetchone()[0]
     if not n or stopped():
         return
@@ -666,6 +671,7 @@ def place(eid, f, how="", trouble=""):
     verdict, ids, why = R.match_doc(_identity(f, bid), docs) if f["title"] and f["kind"] else ("doubt", [], "")
     if verdict == "doubt" and why:
         reasons.append(["doubt", why])
+    f["rivals"] = ids[:4] if verdict != "new" else []  # the plans it may be an edition of: a person compares them
     doc_id = ids[0] if verdict == "same" else None
     if doc_id:
         reasons += _order_reasons(doc_id, e["id"], f)
@@ -1086,12 +1092,46 @@ def reconsider(site_id, root=None):
     return n
 
 
-def approve(e):
-    """Makes the edition the current one of its stage; the one before it goes to the history. An edition older than the
+def first_in_force():
+    """The first edition of a plan becomes valid by itself, with what has to be checked in it shown on it. An edition that
+    replaces a valid one waits for a person, and so does what a person took back or left waiting, a file that is no longer
+    in the folder, and two editions with no telling which is later. A site is looked at only when all its files were
+    read, so that of several editions that came together the last one is taken."""
+    if not FIRST_BY_ITSELF:
+        return
+    with _place_lock:
+        d, by_site, docs = db(), {}, {}
+        for e in d.execute("""SELECT e.* FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.state='pending' AND p.cancelled_at IS NULL
+                              AND NOT EXISTS (SELECT 1 FROM plan_editions c WHERE c.doc_id=e.doc_id AND c.state='current')
+                              AND NOT EXISTS (SELECT 1 FROM plan_editions c WHERE c.site_id=e.site_id AND c.state='reading') ORDER BY e.id""").fetchall():
+            docs.setdefault(e["doc_id"], []).append(e)
+        for mine in docs.values():
+            if any(json.loads(e["hints"] or "{}").get("by_hand") for e in mine):
+                continue
+            here = [e for e in mine if e["gone"] not in GONE]
+            last = [e for e in here if all(o is e or R.edition_order(edition_fields(e), edition_fields(o)) == 1 for o in here)]
+            if last:
+                noted = bool(concerns(last[0]))
+                approve(last[0], FIRST)
+                by_site.setdefault(last[0]["site_id"], []).append(noted)
+        for site_id, noted in by_site.items():
+            n, m = len(noted), sum(noted)
+            tell_users(site_id, ("תוכנית אחת נכנסה לתוקף" if n == 1 else f"{n} תוכניות נכנסו לתוקף")
+                       + ("" if not m else ". יש בה מה לבדוק לפני שימוש" if n == 1 else f". ב-{m} מהן יש מה לבדוק לפני שימוש" if m > 1 else ". באחת מהן יש מה לבדוק לפני שימוש") + ".")
+        d.commit()
+
+
+def left_to_a_person(eid):
+    """A person decided that this edition waits: it does not become valid by itself."""
+    hints = json.loads(db().execute("SELECT hints FROM plan_editions WHERE id=?", (eid,)).fetchone()[0] or "{}")
+    db().execute("UPDATE plan_editions SET hints=? WHERE id=?", (json.dumps({**hints, "by_hand": 1}, ensure_ascii=False), eid))
+
+
+def approve(e, by=""):
+    """by = who decided when it was no person; its news is then told once for all. Makes the edition the current one of its stage; the one before it goes to the history. An edition older than the
     current one goes straight to the history. Returns 'current' or 'replaced'."""
-    d, me = db(), core.current_contact()
-    f = edition_fields(e)
-    now, who = _now(), _who(me)
+    d, f = db(), edition_fields(e)
+    now, who = _now(), by or _who(core.current_contact())
     peers = [c for c in d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"])).fetchall()
              if (c["stage"] or "לא מוגדר") in (e["stage"] or "לא מוגדר", "לא מוגדר")]
     newer = next((c for c in peers if R.edition_order(f, edition_fields(c)) == -1), None)
@@ -1111,8 +1151,9 @@ def approve(e):
     if peers:
         d.execute("UPDATE plan_docs SET recheck=NULL WHERE id=?", (e["doc_id"],))
         flag_dependents(e)
-    core.audit(e["site_id"], "אישור מהדורה", f"{e['title']} מהדורה {e['edition'] or ''}" + (f", במקום {peers[0]['edition'] or ''}" if peers else ""))
-    tell_people(e, peers[0] if peers else None)
+    core.audit(e["site_id"], "אישור מהדורה", f"{e['title']} מהדורה {e['edition'] or ''}" + (f", במקום {peers[0]['edition'] or ''}" if peers else "") + (f", {by}" if by else ""))
+    if not by:
+        tell_people(e, peers[0] if peers else None)
     return "current"
 
 
@@ -1130,6 +1171,7 @@ def undo(e):
             d.execute("UPDATE plan_editions SET state='current', replaced_by=NULL WHERE id=?", (c["id"],))
             _update_doc(c["doc_id"], edition_fields(c), edition_fields(c).get("building_id")) if edition_fields(c)["title"] else None
     d.execute("UPDATE plan_editions SET state=?, decided_at=NULL, decided_by=NULL, decide_note=NULL WHERE id=?", ("pending" if e["doc_id"] else "review", e["id"]))
+    left_to_a_person(e["id"])
     core.audit(e["site_id"], "ביטול החלטה על מהדורה", f"{e['title']} מהדורה {e['edition'] or ''}")
 
 
@@ -1188,7 +1230,7 @@ def questions(e, issues=None):
 
 def concerns(e, issues=None):
     """What whoever opens an edition has to know before using it: its open questions, and what was not clear in its details."""
-    return list(dict.fromkeys(questions(e, issues) + [x for x in doubts(e) if x != NO_OFFICE]))
+    return list(dict.fromkeys(questions(e, issues) + [x for x in (index_says(e), *doubts(e)) if x and x != NO_OFFICE]))
 
 
 def links_of(site_id):
@@ -1226,15 +1268,18 @@ def _site_people(site_id):
 
 def tell_people(e, old):
     """The change goes into the daily digest of the contractor's people and of the planners with a discipline on the site."""
-    planners = {r[0] for r in db().execute("SELECT contact_id FROM plan_people WHERE site_id=?", (e["site_id"],))}
     what = f"מהדורה {e['edition']}" if e["edition"] else "מהדורה חדשה"
     text = f"תוכנית בתוקף: \"{e['title']}\", {what}, {e['stage'] or ''}".rstrip(", ") + (f". מחליפה את מהדורה {old['edition'] or 'הקודמת'}." if old else ".")
-    sent = set()
-    for c in _site_people(e["site_id"]):
+    tell_users(e["site_id"], text)
+
+
+def tell_users(site_id, text):
+    planners, sent = {r[0] for r in db().execute("SELECT contact_id FROM plan_people WHERE site_id=?", (site_id,))}, set()
+    for c in _site_people(site_id):
         if c["id"] in sent or (c["email"] or "").endswith(".invalid") or not (c["site_role"] in core.DESK_CONTRACTOR_ROLES or c["id"] in planners):
             continue
         sent.add(c["id"])
-        core.enqueue(e["site_id"], c, text, "יומי", "email")
+        core.enqueue(site_id, c, text, "יומי", "email")
 
 
 def tell_supervisor(site_id, text):
@@ -1610,6 +1655,34 @@ def link_files(site_id, files):
             continue
         if new != (e["drive_file_id"], e["drive_url"], e["drive_live"]):
             d.execute("UPDATE plan_editions SET drive_file_id=?, drive_url=?, drive_live=? WHERE id=?", (*new, e["id"]))
+
+
+def rivals_of(e):
+    """The editions a person compares a waiting one with: the last one of its plan, or of each plan it may belong to."""
+    ids = [e["doc_id"]] if e["doc_id"] else edition_fields(e).get("rivals") or []
+    out = []
+    for i in ids:
+        rows = [c for c in db().execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state IN ('current','pending') ORDER BY state, id DESC", (i, e["id"]))]
+        if rows:
+            out.append(rows[0])
+    return out
+
+
+def index_says(e):
+    """What the planner's own index says when it knows a later edition than the one held here; '' otherwise."""
+    if e["state"] not in ("current", "pending"):
+        return ""
+    if not has_request_context():
+        return _index_old(e["site_id"]).get(e["id"], "")
+    kept = g.setdefault("_index_old", {})
+    if e["site_id"] not in kept:
+        kept[e["site_id"]] = _index_old(e["site_id"])
+    return kept[e["site_id"]].get(e["id"], "")
+
+
+def _index_old(site_id):
+    return {r["file"]["id"]: f"באינדקס של היועץ רשומה מהדורה {r['edition'] or R._heb(r['date'] or '')}, וכאן מהדורה {r['file']['edition'] or R._heb(r['file']['edition_date'] or '')}"
+            for x in index_checks(site_id) for r in x["rows"] if r["state"] == "old"}
 
 
 def drive_link(e):

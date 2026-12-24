@@ -81,6 +81,9 @@ class Register(AppTestCase):
     def setUp(self):
         super().setUp()
         self.sheets = {}
+        waits = mock.patch.object(P, "FIRST_BY_ITSELF", False)  # most tests follow an edition through a person's approval
+        waits.start()
+        self.addCleanup(waits.stop)
         patch = mock.patch.object(plan_reader, "read", side_effect=lambda data, ext, hint="": (self.sheets[data], "claude") if data in self.sheets else ({}, ""))
         patch.start()
         self.addCleanup(patch.stop)
@@ -339,6 +342,61 @@ class Register(AppTestCase):
         c.post("/plan-editions/2/decide", data={"action": "approve"})
         self.assertIn("מהדורה 2 בתוקף", c.get("/plan-editions/1/sheet").get_data(as_text=True))
         self.assertNotIn("זו לא הגרסה", c.get("/plan-editions/2/sheet").get_data(as_text=True))
+
+    def test_the_first_edition_is_valid_by_itself_and_a_replacement_waits(self):
+        c = self.login("sup@test")
+        with mock.patch.object(P, "FIRST_BY_ITSELF", True):
+            self.send(c, sheet("תקרה +0.10", "+0.10", "01", "1"), "a.pdf")
+            self.assertEqual("review", self.states()[0][2])  # the office is confirmed once by a person
+            self.confirm(c, 1)
+            self.send(c, sheet("תקרה +4.50", "+4.50", "", "3"), "b.pdf")  # no sheet number: valid, and says so
+            self.assertEqual(("current", P.FIRST), self.rows("SELECT state, decided_by FROM plan_editions WHERE id=2")[0])
+            self.assertIn("לא נמצא מספר תוכנית", c.get("/plan-docs/2").get_data(as_text=True))
+            self.assertIn("נכנסה לתוקף לבד", c.get("/plan-docs/2").get_data(as_text=True))
+            self.assertRegex(c.get("/sites/1/plans").get_data(as_text=True), "יש מה לבדוק|סוגיה אחת לבדיקה")
+            self.send(c, sheet("תקרה +0.10", "+0.10", "01", "2"), "a2.pdf")
+            self.assertEqual(["current", "current", "pending"], [s[2] for s in self.states()])
+            c.post("/plan-editions/3/decide", data={"action": "approve"})
+            c.post("/plan-editions/3/decide", data={"action": "undo"})
+            self.assertEqual(["current", "current", "pending"], [s[2] for s in self.states()])
+            c.post("/plan-editions/2/decide", data={"action": "undo"})
+            self.send(c, sheet("תקרה +7.80", "+7.80", "03", "1"), "d.pdf")
+            self.assertEqual(["current", "pending", "pending", "current"], [s[2] for s in self.states()])  # taken back by a person: it waits
+
+    def test_of_several_first_editions_the_last_is_taken(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה +0.10", "+0.10", "01", "1"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("תקרה +4.50", "+4.50", "02", "3"), "b3.pdf")
+        self.send(c, sheet("תקרה +4.50", "+4.50", "02", "5"), "b5.pdf")
+        self.assertEqual(["current", "pending", "pending"], [s[2] for s in self.states()])
+        with mock.patch.object(P, "FIRST_BY_ITSELF", True), A.app.app_context():
+            P.first_in_force()
+        self.assertEqual("current", self.states()[2][2])
+        self.assertNotEqual("current", self.states()[1][2])
+
+    def test_two_versions_in_doubt_are_shown_together(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05", "3"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05", "3", note="x"), "same.pdf")  # the same edition with another content
+        self.send(c, sheet("חתך כללי", "+9.00", "05", "1"), "other.pdf")  # the number belongs to another plan
+        self.assertEqual(["current", "review", "review"], [s[2] for s in self.states()])
+        for i in (2, 3):
+            self.assertIn(f"/plan-editions/{i}/beside/1", c.get(f"/plan-editions/{i}/review").get_data(as_text=True))
+        html = c.get("/plan-editions/2/beside/1").get_data(as_text=True)
+        self.assertEqual(2, html.count("<iframe"))
+        self.assertIn('style="display:none"', c.get("/plan-editions/1/sheet?bare=1").get_data(as_text=True))
+        self.assertEqual(404, self.login("cons@test").get("/plan-editions/2/beside/1").status_code)  # a file not checked yet
+
+    def test_an_edition_behind_the_planners_index_says_so(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("קרקע", "", "GF-PL-FL", "4"), "a.pdf")
+        self.confirm(c, 1)
+        with A.app.app_context(), mock.patch.object(P, "_indexes", return_value=[(9, "קונסטרוקטור", {"sheets": [{"no": "GF-PL-FL", "title": "קרקע", "edition": "5", "date": ""}]})]):
+            e = A.db().execute("SELECT * FROM plan_editions WHERE id=1").fetchone()
+            self.assertEqual("current", e["state"])
+            self.assertIn("באינדקס של היועץ רשומה מהדורה 5, וכאן מהדורה 4", P.concerns(e, []))
 
     def test_for_review_edition_does_not_replace_execution(self):
         c = self.login("sup@test")
