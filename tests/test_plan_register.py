@@ -18,7 +18,7 @@ OFFICE = "משרד דוגמה הנדסת בנין"
 def sheet(title, level="", no="", edition="1", **more):
     """What the reader finds on one structural sheet of the sample plans."""
     return {"kind": "תוכנית", "title": title, "discipline": "קונסטרוקציה", "office": OFFICE, "stages": ["לביצוע"], "sheet_no": no, "edition": edition,
-            "levels": [{"name": "", "rel": level, "abs": ""}] if level else [], "zero_abs": "14.70", **more}
+            "levels": [{"name": "", "rel": level, "abs": ""}] if level else [], "zero_abs": "14.70", "project": "הלל הזקן 14, תל אביב", **more}
 
 
 class Rules(AppTestCase):
@@ -781,6 +781,41 @@ class Register(AppTestCase):
         html = c.get(f"/plan-docs/{check['doc_id']}").get_data(as_text=True)
         for x in ("חסרות (2)", "יש מהדורה חדשה יותר באינדקס (1)", "נמצאות כאן ולא רשומות באינדקס (1)", "L01-PL-FL"):
             self.assertIn(x, html)
+
+    def test_a_name_of_a_place(self):
+        for text, name in (("תבור 44-46", "התבור 44"), ("התבור44 קרקע", "התבור 44"), ('מתחם דוגמה ,ת"א', 'מתחם דוגמה, תל אביב'), ("שיפוץ רחוב הרצל 14", "הרצל 14")):
+            self.assertTrue(R.names_place(text, [name]), text)
+        for text, name in (("התבור 10", "התבור 44"), ("בניין מגורים, חיפה", "בניין מגורים, הרצל 5"), ("קומה 14", "הרצל 14"), ("", "התבור 44"), ("משהו", "")):
+            self.assertFalse(R.names_place(text, [name]), text)
+
+    def test_a_plan_for_execution_must_be_of_the_site(self):
+        c = self.login("sup@test")
+        with A.app.app_context():
+            A.db().execute("UPDATE sites SET address='הרצל 14, תל אביב' WHERE id=1")
+            A.db().commit()
+        no = dict(office="", project="")
+        self.send(c, sheet("תקרה א", "", "A1", address="הרצל 14", **no), "address.pdf")
+        self.send(c, sheet("תקרה ב", "", "A2", **no), "nothing.pdf")
+        self.send(c, sheet("תקרה ג", "", "A3", stages=["לעיון"], **no), "for-review.pdf")
+        self.send(c, sheet("פרט חיבור", "", "", "", **no), "detail.pdf")
+        self.send(c, sheet("תקרה ד", "", "A4", office="", project="מתחם דוגמה, חיפה", job_no="1604"), "first.pdf")
+        self.send(c, sheet("תקרה ה", "", "A5", job_no="1604", **no), "same-job.pdf")
+        self.send(c, sheet("תקרה ו", "", "1604-A6", **no), "job-in-sheet.pdf")
+        self.send(c, sheet("תקרה ז", "", "A7", office="", project='מתחם דוגמה ,ת"א'), "same-name.pdf")
+        self.send(c, sheet("תקרה ח", "", "A8", job_no="1614", **no), "other-job.pdf")
+        states = lambda: dict(self.rows("SELECT original_name, state FROM plan_editions"))
+        waits = lambda: {k for k, v in states().items() if v == "review"}
+        self.assertEqual({"nothing.pdf", "first.pdf", "same-job.pdf", "job-in-sheet.pdf", "same-name.pdf", "other-job.pdf"}, waits())
+        why = dict(self.rows("SELECT original_name, reasons FROM plan_editions"))
+        self.assertIn("כתוב בה: פרויקט מתחם דוגמה, חיפה, מספר עבודה 1604", why["first.pdf"])
+        self.assertIn("לא כתוב בה אף אחד מהם", why["nothing.pdf"])
+        self.confirm(c, self.rows("SELECT id FROM plan_editions WHERE original_name='first.pdf'")[0][0])  # one confirmation teaches the name and the job number
+        self.assertEqual({"nothing.pdf", "other-job.pdf"}, waits())
+        html = c.get("/sites/1/plans/settings").get_data(as_text=True)
+        self.assertIn("מתחם דוגמה, חיפה", html)
+        self.assertIn("1604", html)
+        c.post("/sites/1/plans/settings", data={"action": "marks", "names": "מתחם דוגמה, חיפה", "jobs": "1604\r\n1614\r\n"})
+        self.assertEqual({"nothing.pdf"}, waits())
 
     def test_a_small_picture_of_a_big_sheet_keeps_its_colours(self):
         import plan_view as V

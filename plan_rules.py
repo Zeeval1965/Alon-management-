@@ -144,7 +144,8 @@ def normalize(raw, known_disciplines=()):
             levels.append({"name": clean(x.get("name")), "rel": rel, "abs": number(x.get("abs")) if clean(x.get("abs")) else None})
     f = {"kind": clean(raw.get("kind")) if clean(raw.get("kind")) in KINDS else "", "title": clean(raw.get("title")),
          "discipline": discipline_of(raw.get("discipline"), known_disciplines) or discipline_of(raw.get("office"), ()),
-         "office": clean(raw.get("office")), "project": clean(raw.get("project")), "building": clean(raw.get("building")),
+         "office": clean(raw.get("office")), "project": "" if norm_title(raw.get("project")) in ("שם פרויקט", "שם הפרויקט") else clean(raw.get("project")),
+         "job_no": clean(raw.get("job_no")), "address": clean(raw.get("address")), "building": clean(raw.get("building")),
          "track": clean(raw.get("track")) if clean(raw.get("track")) in TRACKS else "",
          "stages": stages, "stage": stage_of(stages), "sheet_no": clean(raw.get("sheet_no")),
          "edition": clean(raw.get("edition")), "edition_date": iso_date(raw.get("edition_date")),
@@ -234,6 +235,28 @@ def find_issues(f, filename=""):
 # ---------- which plan the file is an edition of ----------
 
 LIST_TRADES = (("אלומיניום", "אלומיניום|alum"), ("נגרות", "נגרות|wood|lst_nag"), ("מסגרות", "מסגרות|lst_mas|steel"), ("זכוכית", "זכוכית|זגגות|glass"), ("תגמירים", "תגמיר|גמרים"))
+
+
+_ANY_PROJECT = {"בניין", "בנין", "בנייה", "בניה", "מגורים", "פרויקט", "מתחם", "בית", "רחוב", "שימור", "חדש", "ישן", "תל", "אביב", "יפו", "דירות", "קומות"}
+
+
+def _name_words(text):
+    """'התבור44-46' -> {'תבור', '44', '46'}"""
+    t = re.sub(r"(?<=[א-תa-z])(?=\d)|(?<=\d)(?=[א-תa-z])", " ", norm_title(text))
+    return {w[1:] if len(w) > 3 and w[0] == "ה" else w for w in t.split() if len(w) > 1 or w.isdigit()}
+
+
+def names_place(text, names):
+    """Whether a text names one of these places: all the words of a name with its number, the town after a comma left out.
+    Words that any project has ('בניין מגורים') name nothing."""
+    words = _name_words(text)
+    return any(n <= words and any(not w.isdigit() and w not in _ANY_PROJECT for w in n) for x in names for n in (_name_words(x), _name_words(clean(x).split(",")[0])))
+
+
+def has_job(f, jobs):
+    """Whether the document carries one of these job numbers, as such or at the head of its sheet number."""
+    mine = {norm_sheet(x) for x in (f.get("job_no"), *f.get("report_nos", ())) if x}
+    return any(j and (j in mine or re.match(re.escape(j) + r"(?!\d)", norm_sheet(f.get("sheet_no")))) for j in map(norm_sheet, jobs))
 
 
 def same_sheet(a, b):
