@@ -78,6 +78,29 @@ def iso_date(text):
         return ""
 
 
+def _slipped(text):
+    """The dates a year written with one digit missing may stand for: '17.09.206' -> 2026-09-17 among others."""
+    m = re.search(r"(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{3})(?!\d)", clean(text))
+    if not m:
+        return set()
+    y = m.group(3)
+    years = {y[:i] + n + y[i:] for i in range(4) for n in "0123456789"}
+    return {iso_date(f"{m.group(1)}.{m.group(2)}.{x}") for x in years if "2000" <= x < "2100"} - {""}
+
+
+def mend_dates(changes, raw_dates, today=None):
+    """A row of the table of changes whose year lost a digit gets the one date that fits between the rows around it."""
+    for c, text in zip(changes, raw_dates):
+        if c["date"] or not c["no"].isdigit():
+            continue
+        rows = [(int(x["no"]), x["date"]) for x in changes if x["no"].isdigit() and x["date"]]
+        after = max((d for n, d in rows if n < int(c["no"])), default="")
+        before = min((d for n, d in rows if n > int(c["no"])), default=today or dt.date.today().isoformat())
+        fit = [d for d in _slipped(text) if after and after <= d <= before]
+        if len(fit) == 1:
+            c["date"] = fit[0]
+
+
 def file_date(name):
     """The date a file's name carries. Only a hint: names are often not updated."""
     m = re.search(r"(?<!\d)(\d{1,2})[._](\d{1,2})[._](\d{4}|\d{2})(?!\d)", clean(name))
@@ -137,8 +160,12 @@ def table_date(f):
     """The edition's date. The date in a title block often stays the first issue's; when the table of changes has a row for this
     very edition, its date stands for the sheet's own date or for one of another row."""
     own = [c["date"] for c in f["changes"] if f["edition"] and c["no"].upper() == f["edition"].upper() and c["date"]]
-    others = {c["date"] for c in f["changes"]} | {"", f["doc_date"]}
-    return max(own) if own and f["edition_date"] in others else f["edition_date"]
+    rows = {c["date"] for c in f["changes"] if c["date"]}
+    if own:
+        return max(own) if f["edition_date"] in rows | {"", f["doc_date"]} else f["edition_date"]
+    if f["edition_date"] in rows and any(f["edition"] and c["no"].upper() == f["edition"].upper() for c in f["changes"]):
+        return ""  # its own row gives no date that can be read: another edition's date is not this one's
+    return f["edition_date"]
 
 
 def normalize(raw, known_disciplines=()):
@@ -168,9 +195,11 @@ def normalize(raw, known_disciplines=()):
          "clauses": [{k: clean(x.get(k)) for k in ("no", "title", "text")} for x in raw.get("clauses") or []],
          "mismatches": [{"text": clean(x.get("text")), "order": bool(x.get("before_order"))} for x in raw.get("mismatches") or [] if clean(x.get("text"))],
          "note": clean(raw.get("note"))}
+    mend_dates(f["changes"], [x.get("date") for x in raw.get("changes") or []])
     f["edition_date"] = table_date(f)
     if not f["edition_date"]:
-        dates = [c["date"] for c in f["changes"] if c["date"]]
+        listed = any(f["edition"] and c["no"].upper() == f["edition"].upper() for c in f["changes"])
+        dates = [c["date"] for c in f["changes"] if c["date"] and not listed]
         f["edition_date"] = max(dates) if dates else f["doc_date"]
     return f
 
@@ -328,6 +357,8 @@ def match_doc(f, docs):
             elif title and title == dt_ and level:
                 if f["sheet_no"] and d["sheet_no"] and f["kind"] == SCHEME:
                     continue  # two schemes of one name, each with its own number
+                if f["sheet_no"] and d["sheet_no"] and f.get("edition") and f["edition"] == d.get("edition"):
+                    continue  # one set of sheets under one name (stairs ST01, ST02, ST03), issued together
                 if f["sheet_no"] and d["sheet_no"]:
                     doubt.append(d["id"])
                     why = f"יש תוכנית באותו שם ומפלס עם מספר גיליון אחר ({d['sheet_no']})"

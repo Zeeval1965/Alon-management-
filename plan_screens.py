@@ -572,6 +572,7 @@ def plan_decide(edition_id):
         P.undo(e)
         flash("ההחלטה בוטלה. המהדורה מחכה לאישור")
     elif action == "reread" and e["state"] in ("review", "pending"):
+        plan_reader.forget(e["sha256"])  # a person saw that it was read wrongly
         P.db().execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (edition_id,))
         P.db().commit()
         P.kick_reader()
