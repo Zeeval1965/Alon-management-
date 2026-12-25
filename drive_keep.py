@@ -8,6 +8,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -31,6 +32,7 @@ AUTH_URL, TOKEN_URL = "https://accounts.google.com/o/oauth2/v2/auth", "https://o
 TOKEN_KEY, WHO_KEY, SAID_KEY = "drive_keep_token", "drive_keep_who", "drive_keep_said"
 UNSORTED = "הועלו מהאתר"
 LOST = "ההרשאה של גוגל בוטלה או פגה. יש ללחוץ שוב על חיבור לדרייב"
+API_OFF = "Google Drive API לא מופעל בפרויקט של גוגל שבו נוצר החיבור. מפעילים אותו שם, והשמירה ממשיכה לבד בתוך כרבע שעה"
 _lock, _rest = threading.Lock(), [0.0]
 REST_SECONDS, BUSY_KEY = 900, "drive_keep_busy"
 
@@ -51,6 +53,12 @@ def client_trouble():
     """What is wrong with the client file that was pasted; '' when it is good, or was not pasted yet."""
     return "" if client() or not os.environ.get("GOOGLE_OAUTH_CLIENT_JSON", "").strip() else \
         "הערך של GOOGLE_OAUTH_CLIENT_JSON לא תקין. צריך את כל תוכן הקובץ של OAuth client מסוג Web application"
+
+
+def api_page():
+    """Where the Drive API is turned on for the client's own project; it need not be the project of the account that scans."""
+    number = client()[0].split("-")[0] if client() else ""
+    return "https://console.cloud.google.com/apis/library/drive.googleapis.com" + (f"?project={number}" if number.isdigit() else "")
 
 
 def _setting(key):
@@ -84,7 +92,7 @@ def connected():
 
 def state():
     """What the settings page and the plans page say about it."""
-    return {"ready": client() is not None, "trouble": client_trouble(), "on": connected(), "who": _setting(WHO_KEY), "said": _setting(SAID_KEY)}
+    return {"ready": client() is not None, "trouble": client_trouble(), "on": connected(), "who": _setting(WHO_KEY), "said": _setting(SAID_KEY), "api_page": api_page() if _setting(SAID_KEY) == API_OFF else ""}
 
 
 def _post(url, **data):
@@ -229,6 +237,8 @@ def _keep(e, files, svc):
 def explain(exc):
     if isinstance(exc, RefreshError):
         return LOST
+    if isinstance(exc, HttpError) and exc.resp.status == 403 and re.search(rb"accessNotConfigured|SERVICE_DISABLED|has not been used in project", exc.content):
+        return API_OFF
     if isinstance(exc, HttpError) and exc.resp.status == 403 and b"storageQuotaExceeded" in exc.content:
         return "אין מקום פנוי בדרייב"
     if isinstance(exc, HttpError) and exc.resp.status in (403, 404):

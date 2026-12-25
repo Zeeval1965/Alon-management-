@@ -103,6 +103,17 @@ class Keep(T.Register):
         self.assertEqual([(f"{ROOT}/אדריכל/התבור 46", "AVD04A.pdf")], self.added)
         self.assertNotIn(K.LOST, c.get("/sites/1/plans").get_data(as_text=True))
 
+    def test_the_drive_api_is_off_in_the_project_of_the_client(self):
+        off = K.HttpError(mock.Mock(status=403, reason="x"), b'{"error": {"errors": [{"reason": "accessNotConfigured"}]}}')
+        c = self.login("sup@test")
+        self.link(c)
+        self.connect()
+        with mock.patch.object(K.drive_storage, "add_file", side_effect=off), mock.patch.dict(os.environ, {"GOOGLE_OAUTH_CLIENT_JSON": CLIENT.replace("cid", "123-abc.apps")}):
+            self.send(c, self.facades(), name="AVD04A.pdf")
+            html = c.get("/sites/1/plans/settings").get_data(as_text=True)
+        self.assertIn(K.API_OFF, html)
+        self.assertIn("drive.googleapis.com?project=123", html)
+
     def test_connecting(self):
         sup, c = self.login("sup@test"), self.login("admin@test")
         self.assertEqual(403, sup.post("/sites/1/plans/drive/connect").status_code)
