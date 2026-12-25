@@ -1,4 +1,5 @@
 """The plan register: what an edition is, who decides, what opens a task, and that heights come only from the plans."""
+import tempfile
 import datetime as dt
 import hashlib
 import io
@@ -179,10 +180,8 @@ class Register(AppTestCase):
         self.confirm(c, 1)
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", "2"), "old.pdf")
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", "3", note="x"), "same.pdf")
-        self.assertEqual(["current", "review", "review"], [s[2] for s in self.states()])
+        self.assertEqual(["current", "replaced", "review"], [s[2] for s in self.states()])  # an old edition goes to the history, never over the valid one
         self.assertIn("כבר נמצא כאן", self.send(c, sheet("תקרה +4.50", "+4.50", "05", "3"), "a.pdf").get_data(as_text=True))
-        self.confirm(c, 2, doc="1")
-        self.assertEqual("replaced", self.states()[1][2])  # an old edition goes to the history, never over the valid one
         self.assertEqual("current", self.states()[0][2])
 
     def test_a_surely_older_edition_goes_to_the_history_by_itself(self):
@@ -374,6 +373,31 @@ class Register(AppTestCase):
             P.first_in_force()
         self.assertEqual("current", self.states()[2][2])
         self.assertNotEqual("current", self.states()[1][2])
+
+    def test_an_older_edition_under_another_name_goes_to_the_history(self):
+        c = self.login("sup@test")
+        now = sheet("תכנית חיזוקים לתקרה +3.81", "+3.81", "TA46-101", "23")
+        self.send(c, now, "a.pdf")
+        self.confirm(c, 1)
+        old = {**sheet("תכנית חיזוקים לתקרת קומת קרקע", "", "TA46-101", "18", note="x"), "levels": []}
+        self.send(c, old, "b.pdf")
+        self.assertEqual(["current", "replaced"], [s[2] for s in self.states()])
+        self.assertEqual((1, P.BY_ITSELF), self.rows("SELECT replaced_by, decided_by FROM plan_editions WHERE id=2")[0])
+        self.send(c, {**old, "edition": "24", "title": "תכנית חיזוקים לתקרת קומת קרקע"}, "c.pdf")  # a later one waits for a person
+        self.assertEqual("pending", self.states()[2][2])
+        ident = lambda title, floors=(): {"title": title, "sheet_no": "A-1", "level": None, "floors": set(floors)}
+        self.assertFalse(R.one_plan(ident("חיזוקים דירה 1"), ident("חיזוקים דירה 2")))
+        self.assertFalse(R.one_plan(ident("תכנית ביסוס"), ident("תכנית תקרה")))
+        self.assertFalse(R.one_plan(ident("תכנית תקרה", "1"), ident("תכנית תקרה", "2")))
+
+    def test_the_number_of_an_edition_decides_and_a_date_against_it_is_marked(self):
+        c = self.login("sup@test")
+        with mock.patch.object(P, "FIRST_BY_ITSELF", False):
+            self.send(c, sheet("תקרה +4.50", "+4.50", "05", "7", edition_date="01.06.26"), "a.pdf")
+            self.confirm(c, 1)
+            self.send(c, sheet("תקרה +4.50", "+4.50", "05", "5", edition_date="01.09.26"), "b.pdf")
+        self.assertEqual(["current", "replaced"], [s[2] for s in self.states()])
+        self.assertIn("התאריכים לא מסתדרים: במהדורה 5", c.get("/plan-docs/1").get_data(as_text=True))
 
     def test_two_versions_in_doubt_are_shown_together(self):
         c = self.login("sup@test")
@@ -1232,7 +1256,6 @@ class Register(AppTestCase):
 
     def test_a_small_picture_of_a_big_sheet_keeps_its_colours(self):
         import plan_view as V
-        import pypdfium2
         from reportlab.pdfgen import canvas
         buf = io.BytesIO()
         page = canvas.Canvas(buf, pagesize=(5180, 2560))
@@ -1242,10 +1265,28 @@ class Register(AppTestCase):
         for y in range(1000, 1013, 3):  # thin lines over a coloured beam
             page.line(500, y, 4500, y)
         page.save()
-        band = V._band(pypdfium2.PdfDocument(buf.getvalue())[0], 1280, 0, 632, 4)
+        sheet_ = V._Sheet(buf.getvalue(), 0, 260)
+        band = V._band(sheet_, 1280, 632, 0, 632, 4)
         r, g, b = band.getpixel((600, 384))
         self.assertGreater(g, r + 60)
         self.assertEqual((255, 255, 255), band.getpixel((600, 300)))
+        whole, draw = band.tobytes(), sheet_._render
+
+        def short(size, box):  # a sheet full of pictures: only narrow parts of it fit in the memory
+            if box[2] > 1400:
+                raise MemoryError
+            return draw(size, box)
+        with mock.patch.object(sheet_, "_render", side_effect=short), mock.patch.object(V, "_data_mb", return_value=250):
+            self.assertEqual(whole, V._band(sheet_, 1280, 632, 0, 632, 4).tobytes())
+
+    def test_a_sheet_that_was_not_drawn_is_tried_again_later(self):
+        import plan_view as V
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(V, "ROOT", root):
+            V._failed("ab", 0)
+            self.assertTrue(V.finished(V.state("ab", 0)))
+            path = os.path.join(V.folder_of("ab", 0), "sheet.json")
+            os.utime(path, (1, 1))
+            self.assertIsNone(V.state("ab", 0))
 
     def test_a_plan_as_pictures_on_a_phone(self):
         import plan_view as V

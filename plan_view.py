@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import plan_reader
 
@@ -16,10 +17,12 @@ TILE = 1024            # pixels on the side of one picture
 LONGEST = 10240        # pixels on the long side at the closest size: small print of a big sheet can be read
 SMALLEST = 1280        # the whole sheet at once
 TRUE_COLOURS = 5120    # pixels on the width from which thin lines no longer hide the colours of a big sheet
+STRIP = 2_600_000      # pixels drawn at once
 SHARPEST = 3.0         # pixels to a point at most, so a small page is not blown up for nothing
 KEEP = 120 * 1024 * 1024
-CHILD_MB, LEAST_MB, SPARE_MB, CHILD_CPU, CHILD_SECONDS = 260, 110, 40, 180, 600
-VERSION = "2"
+CHILD_MB, LEAST_MB, SPARE_MB, CHILD_CPU, CHILD_SECONDS = 400, 110, 40, 300, 900
+AGAIN_MINUTES = 60     # a sheet that could not be drawn is tried again after that: the server may have more room then
+VERSION = "3"
 _lock = threading.Lock()
 _running = {}
 
@@ -34,6 +37,8 @@ def state(sha, page):
     try:
         with open(os.path.join(folder, "sheet.json"), encoding="utf-8") as fh:
             out = json.load(fh)
+        if out.get("failed") and time.time() - os.path.getmtime(os.path.join(folder, "sheet.json")) > AGAIN_MINUTES * 60:
+            return None
     except (OSError, ValueError):
         return None
     for i, x in enumerate(out.get("levels", [])):
@@ -118,40 +123,96 @@ def make_room(keep):
             total -= size
 
 
-def _band(sheet, wide, top, tall, fine):
+class _Sheet:
+    """A page being drawn. pdfium keeps the pictures and letters it met, and on some sheets that alone fills the memory
+    there is: when it grew too much the file is opened anew, which drops all of it."""
+
+    def __init__(self, source, page, most):
+        self.source, self.page, self.most, self.doc = source, page, most, None
+        self.open()
+
+    def open(self):
+        import pypdfium2 as pdfium
+        if self.doc is not None:
+            self.sheet.close()
+            self.doc.close()
+        self.doc = pdfium.PdfDocument(self.source)
+        self.sheet = self.doc[self.page]
+        self.size, self.pages, self.empty = self.sheet.get_size(), len(self.doc), None
+
+    def part(self, whole, box):
+        """A part of the page as a picture: whole = the size of the entire page in pixels, box = left, top, width, height
+        in it. A part that is too much for the memory is drawn in two halves."""
+        from PIL import Image
+        try:
+            out = self._render(whole, box)
+        except MemoryError:
+            self.open()
+            left, top, wide, tall = box
+            if wide < 200:
+                raise
+            half, out = wide // 2, Image.new("RGB", (wide, tall))
+            for x, w in ((0, half), (half, wide - half)):
+                out.paste(self.part(whole, (left + x, top, w, tall)), (x, 0))
+        used = _data_mb()
+        self.empty = used if self.empty is None else min(self.empty, used)
+        if used > self.most * .55 and used > self.empty + 30:
+            self.open()
+        return out
+
+    def _render(self, whole, box):
+        import pypdfium2 as pdfium
+        left, top, wide, tall = box
+        bitmap = pdfium.PdfBitmap.new_native(wide, tall, pdfium.raw.FPDFBitmap_BGR, rev_byteorder=True)
+        bitmap.fill_rect((255, 255, 255, 255), 0, 0, wide, tall)
+        pdfium.raw.FPDF_RenderPageBitmap(bitmap, self.sheet, -left, -top, whole[0], whole[1], 0,
+                                         pdfium.raw.FPDF_ANNOT | pdfium.raw.FPDF_REVERSE_BYTE_ORDER | pdfium.raw.FPDF_RENDER_LIMITEDIMAGECACHE)
+        return bitmap.to_pil()
+
+
+def _data_mb():
+    """MB this process holds, by the count that its ceiling is measured in."""
+    try:
+        with open("/proc/self/status") as fh:
+            return next(int(x.split()[1]) // 1024 for x in fh if x.startswith("VmData"))
+    except (OSError, StopIteration):
+        return 0
+
+
+def _band(sheet, wide, high, top, tall, fine):
     """A strip of the sheet, full width. A line is never drawn thinner than one pixel, so on a small picture the lines
     would cover the colours between them: such a picture is drawn larger ('fine' times), a little at a time, and shrunk."""
     from PIL import Image
-    w, h = sheet.get_size()
-    scale, step = wide / w, max(TILE // 2 // fine, 1)
+    step = max(min(STRIP // (wide * fine), TILE // 2) // fine, 1)
     out = Image.new("RGB", (wide, tall), "white")
     for y in range(0, tall, step):
         n = min(step, tall - y)
-        crop = (0, max(h - (top + y + n) / scale, 0), 0, (top + y) / scale)
-        part = sheet.render(scale=scale * fine, crop=crop).to_pil().convert("RGB")
-        out.paste(part if part.size == (wide, n) else part.resize((wide, n), Image.BOX), (0, y))
+        part = sheet.part((wide * fine, high * fine), (0, (top + y) * fine, wide * fine, n * fine))
+        out.paste(part if fine == 1 else part.resize((wide, n), Image.BOX), (0, y))
+        del part
     return out
 
 
 def _child(source, page, folder, most):
     import math
-    import pypdfium2 as pdfium
+    import pypdfium2  # noqa: F401  everything is loaded before the ceiling is set
+    from PIL import Image, WebPImagePlugin  # noqa: F401
+    Image.preinit()
     plan_reader.limit_process(int(most), CHILD_CPU)
-    doc = pdfium.PdfDocument(source)
-    sheet = doc[int(page)]
-    w, h = sheet.get_size()
+    sheet = _Sheet(source, int(page), int(most))
+    w, h = sheet.size
     long = min(LONGEST, max(w, h) * SHARPEST)
     sides = [long]
     while sides[0] > SMALLEST * 1.3:
         sides.insert(0, sides[0] / 2)
     levels = [{"w": max(int(w * s / max(w, h)), 1), "h": max(int(h * s / max(w, h)), 1)} for s in sides]
     with open(os.path.join(folder, "sheet.json"), "w", encoding="utf-8") as fh:
-        json.dump({"pages": len(doc), "levels": levels}, fh)
+        json.dump({"pages": sheet.pages, "levels": levels}, fh)
     for i, x in enumerate(levels):  # the whole sheet comes first, so there is something to look at while the rest is drawn
         fine = max(round(min(TRUE_COLOURS, levels[-1]["w"]) / x["w"]), 1)
         for row in range(math.ceil(x["h"] / TILE)):
             top, tall = row * TILE, min(TILE, x["h"] - row * TILE)
-            band = _band(sheet, x["w"], top, tall, fine)
+            band = _band(sheet, x["w"], x["h"], top, tall, fine)
             for col in range(math.ceil(x["w"] / TILE)):
                 wide = min(TILE, x["w"] - col * TILE)
                 part = band.crop((col * TILE, 0, col * TILE + wide, tall))
