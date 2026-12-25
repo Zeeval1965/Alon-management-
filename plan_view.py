@@ -17,12 +17,11 @@ TILE = 1024            # pixels on the side of one picture
 LONGEST = 10240        # pixels on the long side at the closest size: small print of a big sheet can be read
 SMALLEST = 1280        # the whole sheet at once
 TRUE_COLOURS = 5120    # pixels on the width from which thin lines no longer hide the colours of a big sheet
-STRIP = 2_600_000      # pixels drawn at once
 SHARPEST = 3.0         # pixels to a point at most, so a small page is not blown up for nothing
 KEEP = 120 * 1024 * 1024
 CHILD_MB, LEAST_MB, SPARE_MB, CHILD_CPU, CHILD_SECONDS = 400, 110, 40, 300, 900
 AGAIN_MINUTES = 60     # a sheet that could not be drawn is tried again after that: the server may have more room then
-VERSION = "3"
+VERSION = "4"
 _lock = threading.Lock()
 _running = {}
 
@@ -32,7 +31,8 @@ def folder_of(sha, page):
 
 
 def state(sha, page):
-    """{"pages", "levels": [{"w", "h", "ready"}] smallest first, "failed"}; None when nothing was drawn yet."""
+    """{"pages", "levels": [{"i", "w", "h", "ready"}] smallest first, "have": the parts of the closest size that are drawn
+    while it is not ready, as "column-row", "failed"}; None when nothing was drawn yet."""
     folder = folder_of(sha, page)
     try:
         with open(os.path.join(folder, "sheet.json"), encoding="utf-8") as fh:
@@ -41,9 +41,24 @@ def state(sha, page):
             return None
     except (OSError, ValueError):
         return None
-    for i, x in enumerate(out.get("levels", [])):
-        x["ready"] = os.path.exists(os.path.join(folder, f"{i}.ok"))
+    for x in out["levels"]:
+        x["ready"] = os.path.exists(os.path.join(folder, f"{x['i']}.ok"))
+    if out["levels"] and not out["levels"][-1]["ready"]:
+        out["have"] = _parts(folder, out["levels"][-1]["i"])
     return out
+
+
+def _parts(folder, level):
+    return [x.split("-", 1)[1][:-5] for x in os.listdir(folder) if x.startswith(f"{level}-") and x.endswith(".webp")]
+
+
+def look(sha, page, x, y):
+    """Where on the page a person looks now, as parts of its width and height: that place is drawn first."""
+    try:
+        with open(os.path.join(folder_of(sha, page), "look"), "w", encoding="utf-8") as fh:
+            fh.write(f"{x:.4f} {y:.4f}")
+    except OSError:
+        pass
 
 
 def finished(s):
@@ -99,10 +114,13 @@ def _draw(sha, page, data_of):
                               timeout=CHILD_SECONDS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if done.returncode and not any(x["ready"] for x in (state(sha, page) or {"levels": []})["levels"]):
         raise RuntimeError(done.stderr[-300:].decode("utf-8", "replace"))
-    if done.returncode:  # the closer sizes were too much: what is drawn is what there is
+    if done.returncode:  # the rest was too much: what is drawn is what there is
         s = state(sha, page)
+        last = s["levels"][-1]
+        levels = [x for x in s["levels"] if x["ready"] or x is last and s["have"]]
         with open(os.path.join(folder_of(sha, page), "sheet.json"), "w", encoding="utf-8") as fh:
-            json.dump({"pages": s["pages"], "levels": [{"w": x["w"], "h": x["h"]} for x in s["levels"] if x["ready"]]}, fh)
+            json.dump({"pages": s["pages"], "levels": [{k: x[k] for k in ("i", "w", "h")} for x in levels], "have": s.get("have")}, fh)
+        open(os.path.join(folder_of(sha, page), f"{last['i']}.ok"), "w").close()
 
 
 def make_room(keep):
@@ -179,46 +197,92 @@ def _data_mb():
         return 0
 
 
-def _band(sheet, wide, high, top, tall, fine):
-    """A strip of the sheet, full width. A line is never drawn thinner than one pixel, so on a small picture the lines
-    would cover the colours between them: such a picture is drawn larger ('fine' times), a little at a time, and shrunk."""
+def _picture(sheet, wide, high, box, fine):
+    """A part of the sheet when all of it is wide x high; box = left, top, width, height. A line is never drawn thinner
+    than one pixel, so on a small picture the lines would cover the colours between them: such a picture is drawn larger
+    ('fine' times) and shrunk. It is drawn a square at a time, which on a big sheet is the fastest and takes the least."""
     from PIL import Image
-    step = max(min(STRIP // (wide * fine), TILE // 2) // fine, 1)
-    out = Image.new("RGB", (wide, tall), "white")
-    for y in range(0, tall, step):
-        n = min(step, tall - y)
-        part = sheet.part((wide * fine, high * fine), (0, (top + y) * fine, wide * fine, n * fine))
-        out.paste(part if fine == 1 else part.resize((wide, n), Image.BOX), (0, y))
-        del part
+    left, top, across, down = box
+    step, out = max(TILE // fine, 1), Image.new("RGB", (across, down), "white")
+    for y in range(0, down, step):
+        for x in range(0, across, step):
+            w, h = min(step, across - x), min(step, down - y)
+            part = sheet.part((wide * fine, high * fine), ((left + x) * fine, (top + y) * fine, w * fine, h * fine))
+            out.paste(part if fine == 1 else part.resize((w, h), Image.BOX), (x, y))
     return out
 
 
-def _child(source, page, folder, most):
+def _save(picture, folder, name):
+    """In one move, so half a picture is never sent."""
+    path = os.path.join(folder, name)
+    picture.save(path + ".new", "WEBP", quality=70, method=2)
+    os.replace(path + ".new", path)
+
+
+def _tiles(level):
     import math
+    return [(c, r, min(TILE, level["w"] - c * TILE), min(TILE, level["h"] - r * TILE))
+            for r in range(math.ceil(level["h"] / TILE)) for c in range(math.ceil(level["w"] / TILE))]
+
+
+def _nearest(left, level, folder):
+    """The part to draw next: the one closest to where a person looks now."""
+    try:
+        with open(os.path.join(folder, "look"), encoding="utf-8") as fh:
+            x, y = (float(v) for v in fh.read().split())
+    except (OSError, ValueError):
+        return left[0]
+    x, y = x * level["w"] / TILE - .5, y * level["h"] / TILE - .5
+    return min(left, key=lambda t: (t[0] - x) ** 2 + (t[1] - y) ** 2)
+
+
+def _shrunk(folder, big, small, tile):
+    """A part of a size made of the four parts of the next closer size."""
+    from PIL import Image
+    c, r, w, h = tile
+    kx, ky = big["w"] / small["w"], big["h"] / small["h"]
+    all_ = Image.new("RGB", (min(2 * TILE, big["w"] - 2 * c * TILE), min(2 * TILE, big["h"] - 2 * r * TILE)), "white")
+    for dc in (0, 1):
+        for dr in (0, 1):
+            path = os.path.join(folder, f"{big['i']}-{2 * c + dc}-{2 * r + dr}.webp")
+            if os.path.exists(path):
+                with Image.open(path) as im:
+                    all_.paste(im.convert("RGB"), (dc * TILE, dr * TILE))
+    return all_.resize((w, h), Image.BOX, box=(0, 0, min(w * kx, all_.size[0]), min(h * ky, all_.size[1])))
+
+
+def _child(source, page, folder, most):
     import pypdfium2  # noqa: F401  everything is loaded before the ceiling is set
     from PIL import Image, WebPImagePlugin  # noqa: F401
     Image.preinit()
     plan_reader.limit_process(int(most), CHILD_CPU)
     sheet = _Sheet(source, int(page), int(most))
     w, h = sheet.size
-    long = min(LONGEST, max(w, h) * SHARPEST)
-    sides = [long]
+    sides = [min(LONGEST, max(w, h) * SHARPEST)]
     while sides[0] > SMALLEST * 1.3:
         sides.insert(0, sides[0] / 2)
-    levels = [{"w": max(int(w * s / max(w, h)), 1), "h": max(int(h * s / max(w, h)), 1)} for s in sides]
+    levels = [{"i": i, "w": max(int(w * s / max(w, h)), 1), "h": max(int(h * s / max(w, h)), 1)} for i, s in enumerate(sides)]
     with open(os.path.join(folder, "sheet.json"), "w", encoding="utf-8") as fh:
         json.dump({"pages": sheet.pages, "levels": levels}, fh)
-    for i, x in enumerate(levels):  # the whole sheet comes first, so there is something to look at while the rest is drawn
-        fine = max(round(min(TRUE_COLOURS, levels[-1]["w"]) / x["w"]), 1)
-        for row in range(math.ceil(x["h"] / TILE)):
-            top, tall = row * TILE, min(TILE, x["h"] - row * TILE)
-            band = _band(sheet, x["w"], x["h"], top, tall, fine)
-            for col in range(math.ceil(x["w"] / TILE)):
-                wide = min(TILE, x["w"] - col * TILE)
-                part = band.crop((col * TILE, 0, col * TILE + wide, tall))
-                part.save(os.path.join(folder, f"{i}-{col}-{row}.webp"), "WEBP", quality=70, method=2)
-            del band
-        open(os.path.join(folder, f"{i}.ok"), "w").close()
+    done = lambda x: open(os.path.join(folder, f"{x['i']}.ok"), "w").close()
+    first, last = levels[0], levels[-1]
+    fine = max(round(min(TRUE_COLOURS, last["w"]) / first["w"]), 1)
+    for c, r, w, h in _tiles(first):  # the whole sheet comes first, so there is something to look at while the rest is drawn
+        _save(_picture(sheet, first["w"], first["h"], (c * TILE, r * TILE, w, h), fine), folder, f"{first['i']}-{c}-{r}.webp")
+    done(first)
+    if last is first:
+        return
+    left = _tiles(last)
+    while left:
+        tile = _nearest(left, last, folder)
+        left.remove(tile)
+        c, r, w, h = tile
+        _save(sheet.part((last["w"], last["h"]), (c * TILE, r * TILE, w, h)), folder, f"{last['i']}-{c}-{r}.webp")
+    done(last)
+    for small, big in list(zip(levels, levels[1:]))[:0:-1]:  # the sizes between are made of the closest one
+        for tile in _tiles(small):
+            _save(_shrunk(folder, big, small, tile), folder, f"{small['i']}-{tile[0]}-{tile[1]}.webp")
+        done(small)
 
 
 if __name__ == "__main__":

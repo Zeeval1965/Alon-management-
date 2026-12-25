@@ -291,40 +291,41 @@ SHEET_PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="ut
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#DCE6EE;font:1rem/1.4 system-ui,sans-serif;color:#0F2B40;overscroll-behavior:none}
 header{position:fixed;inset:0 0 auto 0;z-index:3;background:#0F2B40;color:#fff;padding:.55rem .8rem;display:flex;gap:.8rem;align-items:center}header b{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}header a{color:#fff;white-space:nowrap}
 #v{position:absolute;inset:0;isolation:isolate;z-index:0;touch-action:none;overflow:hidden;direction:ltr;cursor:grab}#v img{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
-#ask{position:fixed;inset:3.25rem 0 auto 0;z-index:3;background:#FFF0DC;color:#6E3900;border-bottom:2px solid #D9730D;max-height:45vh;overflow:auto}#ask summary{padding:.6rem .8rem;font-weight:700;cursor:pointer;min-height:1.6rem}#ask ul{margin:0;padding:0 1.8rem .7rem .8rem}#ask li{margin-bottom:.3rem}
+#ask{position:fixed;inset:3.25rem 0 auto 0;z-index:3;background:#FFF0DC;color:#6E3900;border-bottom:2px solid #D9730D;max-height:45vh;overflow:auto}#ask summary,#ask p{margin:0;padding:.6rem .8rem}#ask summary{cursor:pointer;min-height:1.6rem}#ask ul{margin:0;padding:0 1.8rem .7rem .8rem}#ask li{margin-bottom:.3rem}
 #say{position:fixed;inset:auto 0 1rem 0;margin:auto;width:fit-content;max-width:90%;z-index:3;background:#0F2B40;color:#fff;border-radius:1rem;padding:.4rem .9rem}#say:empty{display:none}#say.big{inset:40% 0 auto 0;text-align:center;padding:1rem 1.4rem}#say a{color:#fff;font-weight:700;display:inline-block;padding:.6rem}
 #zoom{position:fixed;left:.8rem;bottom:4rem;z-index:3;display:grid;gap:.5rem}#zoom button,#pages button{min-width:2.9rem;height:2.9rem;border-radius:50%;border:0;background:#0F2B40;color:#fff;font-size:1.4rem}#pages{position:fixed;right:.8rem;bottom:4rem;z-index:3;display:flex;gap:.5rem;align-items:center}#pages[hidden]{display:none}</style></head><body>
 <header{% if bare %} style="display:none"{% endif %}><a href="{{ back }}" target="_top">→ חזרה</a><b>{{ title }}</b><a href="{{ url_for('plan_edition_file', edition_id=e['id']) }}">הקובץ המקורי</a></header>
-{% if concerns %}<details id="ask"{% if bare %} style="top:0"{% endif %}><summary>{{ 'סוגיה אחת לבדיקה לפני שימוש' if concerns|length == 1 else concerns|length ~ ' סוגיות לבדיקה לפני שימוש' }}</summary><ul>{% for x in concerns %}<li>{{ x }}</li>{% endfor %}</ul></details>{% endif %}
+{% if concerns %}{% set many = concerns|length > 1 or concerns[0]|length > 110 %}<{{ 'details' if many else 'div' }} id="ask"{% if bare %} style="top:0"{% endif %}><{{ 'summary' if many else 'p' }}><b>לבדוק לפני שימוש:</b> {{ concerns[0]|truncate(110) }}{% if concerns|length > 1 %} · <u>ועוד {{ concerns|length - 1 }}</u>{% endif %}</{{ 'summary' if many else 'p' }}>{% if many %}<ul>{% for x in concerns %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}</{{ 'details' if many else 'div' }}>{% endif %}
 <div id="v" role="img" aria-label="{{ title }}"></div><div id="zoom"><button aria-label="הגדלה" data-z="1.6">+</button><button aria-label="הקטנה" data-z="0.625">−</button><button aria-label="כל הגיליון" data-z="0">⤢</button></div>
 <div id="pages" hidden><button aria-label="העמוד הקודם" data-p="-1">›</button><span></span><button aria-label="העמוד הבא" data-p="1">‹</button></div><div id="say" role="status">מכינים את התוכנית לצפייה…</div>
 <script>(function(){
 var base={{ url_for('plan_sheet', edition_id=e['id'])|tojson }},orig={{ url_for('plan_edition_file', edition_id=e['id'])|tojson }},T=1024,v=document.getElementById('v'),say=document.getElementById('say'),pg=document.getElementById('pages');
-var S=null,page=0,x=0,y=0,s=0,shown={},fingers={},top0={{ 0 if bare else 52 }},wait=0,asks=0;(function(){var a=document.getElementById('ask');if(a)top0=Math.round(a.getBoundingClientRect().bottom)})();
+var S=null,page=0,x=0,y=0,s=0,shown={},got={},fingers={},top0={{ 0 if bare else 52 }},wait=0,asks=0;(function(){var a=document.getElementById('ask');if(a){if(top0)a.style.top=(top0=document.querySelector('header').offsetHeight)+'px';top0=Math.round(a.getBoundingClientRect().bottom)}})();
 function best(){return S.levels[S.levels.length-1]}
 function fit(){return Math.min(innerWidth/best().w,(innerHeight-top0)/best().h)}
 function home(){s=fit();x=(innerWidth-best().w*s)/2;y=top0+(innerHeight-top0-best().h*s)/2;draw()}
 function hold(){var w=best().w*s,h=best().h*s,m=60;x=Math.min(innerWidth-m,Math.max(m-w,x));y=Math.min(innerHeight-m,Math.max(top0+m-h,y))}
 function draw(){if(!S||!S.levels.length||!S.levels[0].ready)return;hold();
- var want=0,i,l,k,need=s*Math.min(devicePixelRatio||1,2);for(i=0;i<S.levels.length;i++){if(!S.levels[i].ready)break;want=i;if(S.levels[i].w/best().w>=need*.9)break}
- var keep={};[0,want].forEach(function(n){l=S.levels[n];var z=best().w*s/l.w,c0=Math.max(0,Math.floor(-x/z/T)),c1=Math.min(Math.ceil(l.w/T)-1,Math.floor((innerWidth-x)/z/T)),r0=Math.max(0,Math.floor(-y/z/T)),r1=Math.min(Math.ceil(l.h/T)-1,Math.floor((innerHeight-y)/z/T));
+ var want=0,i,l,k,need=s*Math.min(devicePixelRatio||1,2);for(i=0;i<S.levels.length;i++){if(S.levels[i].ready)want=i;if(S.levels[i].w/best().w>=need*.9)break}
+ var end=S.levels.length-1,part=S.have&&(want<end)&&need>.3?end:-1;(S.have||[]).forEach(function(h){got[h]=1});
+ var keep={};[0,want,part].forEach(function(n){if(n<0)return;l=S.levels[n];var z=best().w*s/l.w,c0=Math.max(0,Math.floor(-x/z/T)),c1=Math.min(Math.ceil(l.w/T)-1,Math.floor((innerWidth-x)/z/T)),r0=Math.max(0,Math.floor(-y/z/T)),r1=Math.min(Math.ceil(l.h/T)-1,Math.floor((innerHeight-y)/z/T));
   if(n==0){c0=r0=0;c1=Math.ceil(l.w/T)-1;r1=Math.ceil(l.h/T)-1}
-  for(var c=c0;c<=c1;c++)for(var r=r0;r<=r1;r++){k=n+'/'+c+'/'+r;keep[k]=1;var im=shown[k];if(!im){im=shown[k]=new Image();im.alt='';im.style.zIndex=n;im.src=base+'/'+k+'?p='+page;v.appendChild(im)}
+  for(var c=c0;c<=c1;c++)for(var r=r0;r<=r1;r++){if(n==end&&S.have&&!got[c+'-'+r])continue;k=l.i+'/'+c+'/'+r;keep[k]=1;var im=shown[k];if(!im){im=shown[k]=new Image();im.alt='';im.style.zIndex=n;im.src=base+'/'+k+'?p='+page;v.appendChild(im)}
    im.style.left=x+c*T*z+'px';im.style.top=y+r*T*z+'px';im.style.width=Math.min(T,l.w-c*T)*z+.5+'px';im.style.height=Math.min(T,l.h-r*T)*z+.5+'px'}});
  for(k in shown)if(!keep[k]){shown[k].remove();delete shown[k]}}
 function zoom(f,cx,cy){if(!S||!s)return;var n=Math.max(fit()*.8,Math.min(2,s*f));x=cx-(cx-x)*n/s;y=cy-(cy-y)*n/s;s=n;draw()}
-function ask(){clearTimeout(wait);var mine=page;fetch(base+'/state?p='+page).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){if(mine!=page)return;
+function ask(){clearTimeout(wait);var mine=page;fetch(base+'/state?p='+page+(S&&s?'&x='+((innerWidth/2-x)/s/best().w).toFixed(3)+'&y='+(((innerHeight+top0)/2-y)/s/best().h).toFixed(3):'')).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){if(mine!=page)return;
  if(j.failed){document.getElementById('zoom').style.display='none';say.className='big';say.innerHTML='הגיליון לא נפתח כאן.<br><a target="_top" href="'+orig+'">פתיחת הקובץ המקורי</a>';return}
  var first=!S&&j.levels.length&&j.levels[0].ready;if(j.levels.length&&(S||first)){S=j;first?home():draw()}
  if(j.pages>1){pg.hidden=false;pg.querySelector('span').textContent=(page+1)+' / '+j.pages;pg.dataset.n=j.pages}
- var done=j.levels.length&&j.levels.every(function(l){return l.ready});say.textContent=done?'':S?'משלימים פרטים קטנים…':++asks>25?'השרת עסוק. עוד רגע…':'מכינים את התוכנית לצפייה…';if(!done)wait=setTimeout(ask,1500)}).catch(function(){wait=setTimeout(ask,4000)})}
+ var done=j.levels.length&&j.levels.every(function(l){return l.ready});say.textContent=done?'':S?'מחדדים. מתחילים במקום שמסתכלים עליו…':++asks>25?'השרת עסוק. עוד רגע…':'מכינים את התוכנית לצפייה…';if(!done)wait=setTimeout(ask,1500)}).catch(function(){wait=setTimeout(ask,4000)})}
 function two(){var a=Object.values(fingers);return{x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2,d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)||1}}
 v.onpointerdown=function(e){v.setPointerCapture(e.pointerId);fingers[e.pointerId]={x:e.clientX,y:e.clientY}};
 v.onpointermove=function(e){var f=fingers[e.pointerId];if(!f||!S)return;var n=Object.keys(fingers).length;if(n==1){x+=e.clientX-f.x;y+=e.clientY-f.y;f.x=e.clientX;f.y=e.clientY;draw()}else if(n==2){var a=two();f.x=e.clientX;f.y=e.clientY;var b=two();x+=b.x-a.x;y+=b.y-a.y;zoom(b.d/a.d,b.x,b.y)}};
 v.onpointerup=v.onpointercancel=function(e){delete fingers[e.pointerId]};
 v.ondblclick=function(e){zoom(2.5,e.clientX,e.clientY)};v.addEventListener('wheel',function(e){e.preventDefault();zoom(e.deltaY<0?1.2:1/1.2,e.clientX,e.clientY)},{passive:false});
 document.getElementById('zoom').onclick=function(e){var z=e.target.dataset.z;if(!z||!S)return;+z?zoom(+z,innerWidth/2,(innerHeight+top0)/2):home()};
-pg.onclick=function(e){var n=page+(+e.target.dataset.p||0);if(n==page||n<0||n>=+pg.dataset.n)return;page=n;S=null;s=0;for(var k in shown)shown[k].remove();shown={};ask()};
+pg.onclick=function(e){var n=page+(+e.target.dataset.p||0);if(n==page||n<0||n>=+pg.dataset.n)return;page=n;S=null;s=0;for(var k in shown)shown[k].remove();shown={};got={};ask()};
 addEventListener('resize',function(){if(S)home()});ask()})()</script></body></html>"""
 
 
@@ -451,6 +452,9 @@ def plan_sheet_state(edition_id):
         abort(404)
     s = V.state(e["sha256"], page)
     if not V.finished(s):
+        x, y = request.args.get("x", type=float), request.args.get("y", type=float)
+        if s and x is not None and y is not None and 0 <= x <= 1 and 0 <= y <= 1:
+            V.look(e["sha256"], page, x, y)
         app, row = P.core.app, {k: e[k] for k in e.keys()}
 
         def data_of():

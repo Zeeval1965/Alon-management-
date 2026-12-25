@@ -1266,18 +1266,18 @@ class Register(AppTestCase):
             page.line(500, y, 4500, y)
         page.save()
         sheet_ = V._Sheet(buf.getvalue(), 0, 260)
-        band = V._band(sheet_, 1280, 632, 0, 632, 4)
+        band = V._picture(sheet_, 1280, 632, (0, 0, 1280, 632), 4)
         r, g, b = band.getpixel((600, 384))
         self.assertGreater(g, r + 60)
         self.assertEqual((255, 255, 255), band.getpixel((600, 300)))
         whole, draw = band.tobytes(), sheet_._render
 
         def short(size, box):  # a sheet full of pictures: only narrow parts of it fit in the memory
-            if box[2] > 1400:
+            if box[2] > 700:
                 raise MemoryError
             return draw(size, box)
         with mock.patch.object(sheet_, "_render", side_effect=short), mock.patch.object(V, "_data_mb", return_value=250):
-            self.assertEqual(whole, V._band(sheet_, 1280, 632, 0, 632, 4).tobytes())
+            self.assertEqual(whole, V._picture(sheet_, 1280, 632, (0, 0, 1280, 632), 4).tobytes())
 
     def test_a_sheet_that_was_not_drawn_is_tried_again_later(self):
         import plan_view as V
@@ -1288,8 +1288,20 @@ class Register(AppTestCase):
             os.utime(path, (1, 1))
             self.assertIsNone(V.state("ab", 0))
 
+    def test_the_place_looked_at_is_drawn_first(self):
+        import plan_view as V
+        level = {"i": 3, "w": 10240, "h": 2632}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(V, "ROOT", root):
+            os.makedirs(V.folder_of("ab", 0))
+            tiles = V._tiles(level)
+            self.assertEqual((30, (9, 2, 1024, 584)), (len(tiles), tiles[-1]))
+            self.assertEqual((0, 0), V._nearest(tiles, level, V.folder_of("ab", 0))[:2])
+            V.look("ab", 0, .97, .9)
+            self.assertEqual((9, 2), V._nearest(tiles, level, V.folder_of("ab", 0))[:2])
+
     def test_a_plan_as_pictures_on_a_phone(self):
         import plan_view as V
+        from PIL import Image
         from reportlab.pdfgen import canvas
         buf = io.BytesIO()
         page = canvas.Canvas(buf, pagesize=(3370, 2384))
@@ -1305,8 +1317,10 @@ class Register(AppTestCase):
             s = c.get("/plan-editions/1/sheet/state").get_json()
             self.assertTrue(s["levels"] and all(x["ready"] for x in s["levels"]))
             wide = s["levels"][0]["w"]
+            near = lambda i: Image.open(io.BytesIO(c.get(f"/plan-editions/1/sheet/{i}/{int(3150 / 3370 * s['levels'][i]['w']) // 1024}/{int((2384 - 250) / 2384 * s['levels'][i]['h']) // 1024}").data)).convert("L")
+            for i, x in enumerate(s["levels"]):  # the black square is in its place in every size
+                self.assertLess(near(i).getpixel((int(3150 / 3370 * x["w"]) % 1024, int((2384 - 250) / 2384 * x["h"]) % 1024)), 40)
             self.assertEqual((1, True), (s["pages"], 1024 < wide <= 1700))
-            from PIL import Image
             tile = lambda url: Image.open(io.BytesIO(c.get(url).data)).convert("L")
             whole = tile("/plan-editions/1/sheet/0/1/0")  # the right column of the smallest size
             self.assertEqual(wide - 1024, whole.size[0])
