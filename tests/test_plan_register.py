@@ -348,9 +348,9 @@ class Register(AppTestCase):
             self.send(c, sheet("תקרה +0.10", "+0.10", "01", "1"), "a.pdf")
             self.assertEqual("review", self.states()[0][2])  # the office is confirmed once by a person
             self.confirm(c, 1)
-            self.send(c, sheet("תקרה +4.50", "+4.50", "", "3"), "b.pdf")  # no sheet number: valid, and says so
+            self.send(c, sheet("תקרה +4.50", "+4.50", "07", "3"), "b.pdf")  # no date: valid, and says so
             self.assertEqual(("current", P.FIRST), self.rows("SELECT state, decided_by FROM plan_editions WHERE id=2")[0])
-            self.assertIn("לא נמצא מספר תוכנית", c.get("/plan-docs/2").get_data(as_text=True))
+            self.assertIn("לא נמצא תאריך", c.get("/plan-docs/2").get_data(as_text=True))
             self.assertIn("נכנסה לתוקף לבד", c.get("/plan-docs/2").get_data(as_text=True))
             self.assertRegex(c.get("/sites/1/plans").get_data(as_text=True), "יש מה לבדוק|סוגיה אחת לבדיקה")
             self.send(c, sheet("תקרה +0.10", "+0.10", "01", "2"), "a2.pdf")
@@ -1078,8 +1078,8 @@ class Register(AppTestCase):
             self.assertEqual({"קונסטרוקטור"}, {v[1] for v in got.values()})
             self.assertEqual(["pending", "review", "review", "pending"], [got[k + ".pdf"][0] for k in "abcd"])
             html = c.get("/sites/1/plans?show=wait").get_data(as_text=True)
-            for words in ("לא כתוב מי הוציא", "חלק מהכיתוב מטושטש"):
-                self.assertIn(words, html)
+            self.assertIn("לא כתוב מי הוציא", html)
+            self.assertNotIn("חלק מהכיתוב מטושטש", html)  # text that is not clear is read in the file itself
             eid = self.rows("SELECT id FROM plan_editions WHERE original_name='b.pdf'")[0][0]
             self.confirm(c, eid)  # one confirmation of the office lets in its other files
         self.assertEqual([], self.rows("SELECT original_name FROM plan_editions WHERE state='review'"))
@@ -1287,6 +1287,28 @@ class Register(AppTestCase):
             path = os.path.join(V.folder_of("ab", 0), "sheet.json")
             os.utime(path, (1, 1))
             self.assertIsNone(V.state("ab", 0))
+
+    def test_only_what_is_about_the_version_is_shown_on_a_plan(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05", "3", edition_date="01.06.26", note="חלק מהכיתוב לא קריא", mismatches=[
+            {"text": "הכיתוב ליד הציר לא ברור", "before_order": False}, {"text": "במהדורה 3 כתובים שני תאריכים", "before_order": False},
+            {"text": "רוחב הדלת 80 בתוכנית ו-90 בטבלה", "before_order": True}]), "a.pdf")
+        self.confirm(c, 1)
+        plan, floors = c.get("/plan-docs/1").get_data(as_text=True), c.get("/sites/1/plans").get_data(as_text=True)
+        self.assertIn("במהדורה 3 כתובים שני תאריכים", plan)
+        self.assertIn("סוגיה אחת לבדיקה", floors)
+        for words in ("לא קריא", "ליד הציר", "רוחב הדלת"):
+            self.assertNotIn(words, plan)
+        self.assertEqual([(2,)], self.rows("SELECT COUNT(*) FROM plan_issues"))  # the door stays a task: it is ordered by
+        self.assertIn('href="/plan-editions/1/open"', floors)  # a press on a plan opens the drawing itself
+        self.assertIn('href="/plan-docs/1"', floors)
+        self.assertIn('href="/plan-editions/1/open"', c.get("/sites/1/plans/list").get_data(as_text=True))
+        self.assertNotIn("הדרייב נסרק", floors)  # no folder is connected
+        with A.app.app_context():
+            A.db().execute("INSERT INTO plan_drive (site_id,folder_id,last_scan,last_result) VALUES (1,'x','2026-12-25T06:00','2 קבצים חדשים')")
+            A.db().commit()
+        with mock.patch.object(P.drive_storage, "can_read", return_value=True):
+            self.assertRegex(c.get("/sites/1/plans").get_data(as_text=True), r"הדרייב נסרק לאחרונה: 25\.12\.26 \d\d:00 · 2 קבצים חדשים")
 
     def test_the_place_looked_at_is_drawn_first(self):
         import plan_view as V

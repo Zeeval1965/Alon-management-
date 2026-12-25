@@ -236,6 +236,15 @@ def _heb(iso):
     return ".".join((iso[8:10], iso[5:7], iso[2:4])) if iso else ""
 
 
+def about_version(key, text=""):
+    """Whether a remark is about the edition, its dates or the table of changes. Only these are shown on a plan (the user's
+    rule): whoever needs the rest reads it in the file itself."""
+    kind = key.split(":")[0]
+    if kind == "read":  # the reader's own words
+        return bool(re.search(r"מהדור|גרס|תארי|טבלת ה?(שינוי|עדכו|מהדור)", text)) and not re.search(r"לא (ברור|קרי|ניתן לקרוא)|מטושטש|חתוך", text)
+    return kind in ("edition_row", "file_date")
+
+
 def find_issues(f, filename=""):
     """[{key, text, order}] to clarify with whoever issued the file. The key stays the same from one reading, and one
     edition, to the next, so a question is asked once. order = to be clarified before anything is ordered."""

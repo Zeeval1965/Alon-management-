@@ -979,7 +979,8 @@ def open_issues(eid, issues):
     before = d.execute("SELECT * FROM plan_issues WHERE site_id=? AND status='open' AND (edition_id=? OR (doc_id IS NOT NULL AND doc_id=?))",
                        (e["site_id"], eid, e["doc_id"])).fetchall()
     settle_issues(e, before, {i["key"] for i in issues})
-    fresh = [i for i in issues if i["key"] not in {b["key"] for b in before}]
+    # words the reader could not make out are no question: whoever needs them opens the file
+    fresh = [i for i in issues if i["key"] not in {b["key"] for b in before} and (i["order"] or not i["key"].startswith("read:") or R.about_version(i["key"], i["text"]))]
     if not fresh:
         return None
     today = dt.date.today().isoformat()
@@ -1023,12 +1024,13 @@ def settle_issues(e, before, keys):
 
 
 def open_issue_rows(site_id):
-    """{doc id or None: [issues]} of tasks that are still open."""
+    """{doc id or None: [issues]} of tasks that are still open: what is shown on the plans, so only what is about the version."""
     out = {}
     for r in db().execute(f"""SELECT i.*, e.title AS e_title FROM plan_issues i JOIN tasks t ON t.id=i.task_id JOIN plan_editions e ON e.id=i.edition_id
                               WHERE i.site_id=? AND i.status='open' AND t.status NOT IN ({','.join('?' * len(core.CLOSED_STATUSES))}) ORDER BY i.id""",
                           (site_id, *core.CLOSED_STATUSES)):
-        out.setdefault(r["doc_id"], []).append(r)
+        if R.about_version(r["key"], r["text"]):
+            out.setdefault(r["doc_id"], []).append(r)
     return out
 
 
@@ -1196,6 +1198,7 @@ def not_old(e):
 
 
 NO_OFFICE = "לא כתוב מי הוציא"
+NO_DATE = "לא נמצא תאריך"
 
 
 def name_clash(f, filename):
@@ -1221,14 +1224,12 @@ def doubts(e):
         if f["kind"] == "תוכנית" and not f["sheet_no"]:
             out.append("לא נמצא מספר תוכנית")
         if not f["edition_date"]:
-            out.append("לא נמצא תאריך")
+            out.append(NO_DATE)
         other = name_clash(f, e["original_name"])
         if other:
             out.append(f"בשם הקובץ כתוב {other}, ובתוכנית {f['sheet_no']}")
         if not f["office"]:
             out.append(NO_OFFICE)
-        if f["note"]:
-            out.append(f["note"])
     return out
 
 
@@ -1241,8 +1242,8 @@ def questions(e, issues=None):
 
 
 def concerns(e, issues=None):
-    """What whoever opens an edition has to know before using it: its open questions, and what was not clear in its details."""
-    return list(dict.fromkeys(questions(e, issues) + [x for x in (index_says(e), date_clash(e), *doubts(e)) if x and x != NO_OFFICE]))
+    """What is shown on an edition to whoever opens it: only what is about its version, its dates and its table of changes."""
+    return list(dict.fromkeys(questions(e, issues) + [x for x in (index_says(e), date_clash(e), *(t for t in doubts(e) if t == NO_DATE or t in GONE.values())) if x]))
 
 
 def links_of(site_id):
@@ -1320,7 +1321,7 @@ def news(site_id, me, since):
         where = "" if len(blds) < 2 else blds.get(bid) or ("כל הבניינים" if known else "לא ידוע לאיזה בניין")
         out.append({"id": e["id"], "doc_id": e["doc_id"], "title": e["title"] or e["original_name"], "what": what, "at": e["gone_at"] if left else e["came"],
                     "css": "check" if left or e["state"] == "review" else "wait" if e["state"] == "pending" else "new",
-                    "url": url_for("plan_review", edition_id=e["id"]) if e["state"] == "review" else url_for("plan_doc_view", doc_id=e["doc_id"]),
+                    "url": url_for("plan_review", edition_id=e["id"]) if e["state"] == "review" else url_for("plan_open", edition_id=e["id"]),
                     "sub": " · ".join(x for x in (f["discipline"], f["sheet_no"], where, f"מהדורה {e['edition']}" if e["edition"] else "", R._heb(e["edition_date"] or "")) if x)})
     return sorted(out, key=lambda x: (x["at"], x["id"]), reverse=True)
 
@@ -1461,7 +1462,7 @@ def plan_links_for(site_id, building_key, floors):
             row = _row_of(rows, p["level"])
             keys = {row["key"]} if row and row["key"] else set(p["floors"])
             if keys & set(floors):
-                out.append({"id": p["id"], "title": p["title"], "sub": p["sub"] + (" · יש סוגיות לבדיקה" if concerns(p["current"], p["issues"]) else ""), "url": url_for("plan_doc_view", doc_id=p["id"])})
+                out.append({"id": p["id"], "title": p["title"], "sub": p["sub"] + (" · יש סוגיות לבדיקה" if concerns(p["current"], p["issues"]) else ""), "url": url_for("plan_open", edition_id=p["current"]["id"])})
     return out
 
 
@@ -1497,7 +1498,7 @@ def recent_changes(site_ids, days=14):
         return []
     since = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(timespec="minutes")
     return [{"title": r["title"], "edition": r["edition"], "site_id": r["site_id"], "when": R._heb((r["decided_at"] or "")[:10]),
-             "url": url_for("switch_site", to=r["site_id"], next=url_for("plan_doc_view", doc_id=r["doc_id"]))}
+             "url": url_for("switch_site", to=r["site_id"], next=url_for("plan_open", edition_id=r["id"]))}
             for r in db().execute(f"""SELECT e.* FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.state='current' AND e.decided_at>=? AND p.cancelled_at IS NULL
                                       AND e.site_id IN ({','.join('?' * len(site_ids))}) ORDER BY e.decided_at DESC, e.id DESC LIMIT 8""", (since, *site_ids))]
 
