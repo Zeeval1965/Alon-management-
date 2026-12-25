@@ -172,3 +172,21 @@ class Sets(T.AppTestCase):
         tabs = html[html.index('aria-label="תחום"'):]
         self.assertLess(tabs.index("אדריכל"), tabs.index("אינסטלציה"))
         self.assertEqual(["", "אדריכל"], sorted(["אדריכל", ""], key=R.trade_order)[::-1])
+
+    def test_a_sheet_that_was_split_in_two(self):
+        """The lobbies: edition 27 is one sheet, number 1. In edition 28 sheet 1 is the basements, and what was in 27 is sheet 2."""
+        def lobby(no, edition, floors, stage):
+            rows = [{"no": "16", "date": "08.05.2025", "text": "מהדורה לביצוע"}, {"no": "27", "date": "17.09.2026", "text": "עדכון תכניות לביצוע"}, {"no": "28", "date": "06.10.2026", "text": "עדכון תכניות לביצוע"}]
+            return {**pipes(no, "התבור 44", "", "", edition, "", doc_date=""), "title": "פריסת לוביים", "discipline": "אדריכל", "floors": floors, "stages": [stage], "changes": [r for r in rows if r["no"] <= edition]}
+        up, down = ["קומת קרקע", "קומה טיפוסית", "קומת גג"], ["מרתף 3-", "מרתף 2-", "מרתף 1-"]
+        old, one, two = (("אדריכלות", "פריסת לוביים.pdf"), lobby("1", "27", up, "לביצוע")), (("אדריכלות", "1-פריסת לוביים-.pdf"), lobby("1", "28", down, "לעיון")), (("אדריכלות", "2-פריסת לוביים-.pdf"), lobby("2", "28", up, "לעיון"))
+        for files in ([one, two, old], [old, one, two], [two, old, one]):
+            with self.subTest(files[0][0][1]):
+                got = self.take_in(dict(files))
+                self.assertEqual({"פריסת לוביים.pdf": "replaced", "1-פריסת לוביים-.pdf": "current", "2-פריסת לוביים-.pdf": "current"}, {k: v[4] for k, v in got.items()})
+                self.assertEqual(self.doc["2-פריסת לוביים-.pdf"], self.doc["פריסת לוביים.pdf"])
+                self.assertNotEqual(self.doc["2-פריסת לוביים-.pdf"], self.doc["1-פריסת לוביים-.pdf"])
+                with A.app.app_context():
+                    for table in ("plan_editions", "plan_docs", "plan_drive_seen", "plan_intake", "plan_buildings", "plan_offices", "plan_issues", "plan_drive"):
+                        A.db().execute(f"DELETE FROM {table}")
+                    A.db().commit()

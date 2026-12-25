@@ -435,6 +435,21 @@ def one_plan(a, b):
     return difflib.SequenceMatcher(None, gist(a), gist(b)).ratio() >= 0.6
 
 
+def renumbered(a, b):
+    """Whether two sheets of one name are editions of one plan though their running numbers differ: an office that split the
+    sheet of the lobbies in two calls the new one 1, and what was 1 is 2 from then on. The floors tell which is which."""
+    running = lambda x: re.fullmatch(r"\d{1,2}", norm_sheet(x.get("sheet_no")))
+    m, n = a.get("edition") or "", b.get("edition") or ""
+    return bool(running(a) and running(b) and m.isdigit() and n.isdigit() and m != n and norm_title(a["title"]) == norm_title(b["title"])
+                and set(a.get("floors") or ()) & set(b.get("floors") or ()))
+
+
+def for_work(f):
+    """Whether an edition was issued for execution: by the mark on the sheet, or by its own row in the table of changes. An
+    office may forget to move the mark."""
+    return f["stage"] == EXECUTION or any(f["edition"] and c["no"].upper() == f["edition"].upper() and EXECUTION in c["text"] for c in f["changes"])
+
+
 def match_doc(f, docs):
     """(verdict, ids, why): 'same' = an edition of that plan, 'new' = a plan not seen yet, 'doubt' = a person decides.
     f and docs carry kind, discipline, building_id, track, title, sheet_no, level, floors (a set of floor keys). f may carry
@@ -448,7 +463,7 @@ def match_doc(f, docs):
     near = [d for d in docs if family(d) == family(f) and d["discipline"] == f["discipline"]
             and side(d, f, "building_id") and side(d, f, "track")]
     title = norm_title(f["title"])
-    same, doubt, why = [], [], ""
+    same, doubt, why, moved = [], [], "", []
     for d in near:
         dt_, ratio = norm_title(d["title"]), 0
         ratio = difflib.SequenceMatcher(None, title, dt_).ratio()
@@ -470,6 +485,9 @@ def match_doc(f, docs):
                     continue  # two schemes of one name, each with its own number
                 if f["sheet_no"] and d["sheet_no"] and f.get("edition") and f["edition"] == d.get("edition"):
                     continue  # one set of sheets under one name (stairs ST01, ST02, ST03), issued together
+                if renumbered(f, d):
+                    moved.append(d["id"])
+                    continue
                 if f["sheet_no"] and d["sheet_no"]:
                     doubt.append(d["id"])
                     why = f"יש תוכנית באותו שם ומפלס עם מספר גיליון אחר ({d['sheet_no']})"
@@ -492,10 +510,11 @@ def match_doc(f, docs):
                 why = f"הקומות שונות מאלה של \"{d['title']}\""
         elif f["kind"] == INDEX or title and ratio >= 0.8:  # a planner's index is one document, whatever date its name carries
             same.append(d["id"])
+    same = same or ([] if doubt else moved)
     if len(same) == 1:
         return "same", same, ""
     if same or doubt:
-        return "doubt", same + doubt, why or "מתאימה ליותר מתוכנית אחת"
+        return "doubt", list(dict.fromkeys(same + doubt + moved)), why or "מתאימה ליותר מתוכנית אחת"
     return "new", [], ""
 
 
