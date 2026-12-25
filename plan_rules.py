@@ -25,6 +25,15 @@ DISCIPLINE_WORDS = (
     ("נגישות", ("נגישות",)), ("קרקע", ("ביסוס וקרקע", "יועץ קרקע")), ("פיתוח", ("פיתוח",)), ("תאורה", ("תאורה",)))
 
 
+NO_TRADE = "ללא תחום"
+FIRST_TRADES = ("אדריכל", "קונסטרוקטור", "אינסטלציה", "חשמל", "מיזוג")
+
+
+def trade_order(name):
+    """Sorts trades as they are shown: the architect always first, what has no trade last."""
+    return (FIRST_TRADES.index(name) if name in FIRST_TRADES else len(FIRST_TRADES) + (name in ("", None, NO_TRADE)), name or "")
+
+
 def clean(text):
     return re.sub(r"\s+", " ", _MARKS.sub("", str(text or ""))).strip()
 

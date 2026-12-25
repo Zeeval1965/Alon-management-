@@ -1,5 +1,6 @@
 """Whole sets of three planners, as they lie in a Drive: which building, floor and edition each file gets."""
 import json
+import re
 from unittest import mock
 
 import app as A
@@ -161,3 +162,13 @@ class Sets(T.AppTestCase):
         self.assertEqual([1, 1, 1, -1, None], [order("P3", "P1"), order("P10", "P9"), order("E4.1", "E2.3"), order("E2.1", "E2.2"), order("P3", "T1")])
         self.assertEqual(["1", "31"], R.index_keys([{"no": "5521-1"}, {"no": "5521-31"}]))
         self.assertEqual(["1604-GF", "RF"], R.index_keys([{"no": "1604-GF"}, {"no": "RF"}]))
+
+    def test_the_architect_is_always_first_and_each_plan_says_its_trade(self):
+        self.take_in({("חשמל", "a.pdf"): power("15", "תבור 44", "קומה ג'"), ("אינסטצליה", "b.pdf"): pipes("L03-PL-FL", "התבור 44", "קומה 3", WATER),
+                      ("אדריכל", "c.pdf"): {**pipes("53", "התבור 44", "קומה 3", "תוכנית"), "discipline": "אדריכל", "office": "משרד חשמל"}})
+        c = self.login("sup@test")
+        html = c.get("/sites/1/plans?b=1").get_data(as_text=True)
+        self.assertEqual(["אדריכל", "אינסטלציה", "חשמל"], re.findall(r'<span class="tr">([^<]+)', html))
+        tabs = html[html.index('aria-label="תחום"'):]
+        self.assertLess(tabs.index("אדריכל"), tabs.index("אינסטלציה"))
+        self.assertEqual(["", "אדריכל"], sorted(["אדריכל", ""], key=R.trade_order)[::-1])

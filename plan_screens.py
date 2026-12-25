@@ -20,7 +20,7 @@ CSS = """<style>
 .pl-top{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-bottom:1rem}.pl-top .sp{margin-inline-start:auto}
 .pl-seg{display:flex;flex-wrap:wrap;border:1px solid var(--gray-line);border-radius:12px;overflow:hidden;background:#fff}
 .pl-seg a{padding:.6rem 1rem;min-height:44px;box-sizing:border-box;color:var(--ink);text-decoration:none}.pl-seg a[aria-current]{background:var(--graphite);color:#fff}
-.pill.just{background:#D92D20;color:#fff}.pl-p.just{border:2px solid #D92D20}
+.pill.just{background:#D92D20;color:#fff}.pl-p.just{background:#FFF1EF}
 .pl-box.pl-ask{background:#FFF6E5;border:2px solid #D9730D}.pl-ask h2{color:#6E3900}
 .pl-do{display:flex;flex-wrap:wrap;gap:.7rem;margin-bottom:1rem}
 .pl-do a{flex:1 1 13rem;border-radius:14px;padding:.75rem 1rem;text-decoration:none;color:var(--ink);background:#fff;border:1px solid var(--line);display:flex;align-items:baseline;gap:.6rem;min-height:44px;box-sizing:border-box}
@@ -30,12 +30,16 @@ CSS = """<style>
 .pl-air{padding-inline:.8rem}.pl-soil{background:#E4D9CB;border-top:5px solid #7B6A55;border-radius:0 0 14px 14px;padding:0 .8rem .8rem}
 .pl-fl{display:grid;grid-template-columns:12.5rem minmax(0,1fr);background:#fff;border:2px solid var(--graphite);border-top:0}
 .pl-air .pl-fl:first-child{border-top:2px solid var(--graphite)}.pl-fl.roof{margin-inline:10%}.pl-air .pl-fl.roof+.pl-fl{border-top:2px solid var(--graphite)}
-.pl-fl>div{display:flex;flex-wrap:wrap;gap:.5rem;padding:.6rem}.pl-fl .nm{display:block;padding:.6rem .8rem;border-inline-end:1px solid var(--line)}
+.pl-fl .nm{display:block;padding:.6rem .8rem;border-inline-end:1px solid var(--line)}
 .pl-fl .nm b{display:block;font-size:1.0625rem}.pl-fl .nm span{display:block;color:#33485A;font-size:.9375rem}.pl-fl .nm small{color:#4A5260;font-size:.8125rem}
 .pl-fl .nm bdi{font-weight:600;unicode-bidi:isolate}
 .pl-set{display:flex;flex-wrap:wrap;gap:.6rem}
-.pl-p{display:block;background:#fff;border:1px solid var(--gray-line);border-radius:12px;min-height:44px;box-sizing:border-box;color:var(--ink);line-height:1.35;max-width:100%}.pl-p .op{display:block;padding:.5rem .8rem .2rem;color:inherit;text-decoration:none}.pl-p .op:hover b{text-decoration:underline}.pl-p .more{display:flex;align-items:center;min-height:2.75rem;padding:0 .8rem;border-top:1px solid #EEF0F3;font-size:.875rem;color:var(--brand-dark)}
-.pl-p:hover{border-color:var(--brand-dark);background:#F7FAFC}.pl-p b{display:block;overflow-wrap:anywhere}.pl-p small{color:#4A5260;font-size:.875rem}.pl-p .pill{margin-top:.25rem}.pl-p .mark{padding:0 .8rem .3rem;max-width:22rem}.pl .mark summary{font-weight:400}.mark ul{font-size:.9rem}.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.4rem 1.5rem}.key h3{margin:.4rem 0;font-size:1rem}.key dl{display:grid;grid-template-columns:3.2rem minmax(0,1fr);gap:.3rem .6rem;margin:0}.key dt{font-weight:700}.key dd{margin:0}
+.pl-rows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr));align-content:start;background:#fff}.pl-set.pl-rows{gap:0;border:1px solid var(--gray-line);border-radius:12px;overflow:hidden}
+.pl-p{--c:#46515E;--l:#ECEFF3;display:flex;min-width:0;min-height:3rem;border-bottom:1px solid #E1E9F0;color:var(--ink);line-height:1.35}
+.pl-p .tr{flex:0 0 5.6rem;box-sizing:border-box;display:grid;place-items:center;text-align:center;padding:.2rem;background:var(--l);color:var(--c);font-weight:700;font-size:.8125rem;border-inline-start:.3rem solid var(--c)}
+.pl-p.t0{--c:#0F2E46;--l:#E1EAF2}.pl-p.t1{--c:#6B4A2B;--l:#F1E9E0}.pl-p.t2{--c:#175E93;--l:#E1EFF9}.pl-p.t3{--c:#7A5200;--l:#FBEFCF}.pl-p.t4{--c:#0A6358;--l:#DDF3EF}
+.pl-p .mid{flex:1;min-width:0}.pl-p .op{display:block;padding:.4rem .6rem;color:inherit;text-decoration:none}.pl-p .op:hover b{text-decoration:underline}.pl-p .more{flex:0 0 2.75rem;display:grid;place-items:center;border-inline-start:1px solid #E1E9F0;font-size:1.3rem;text-decoration:none;color:var(--brand-dark)}
+.pl-p:hover{background:#F7FAFC}.pl-p b{display:block;font-weight:600;overflow-wrap:anywhere}.pl-p small{color:#4A5260;font-size:.875rem}.pl-p .pill{padding:.05rem .5rem;font-size:.8125rem}.pl-p .mark{padding:0 .6rem .3rem}.pl .mark summary{font-weight:400}.mark ul{font-size:.9rem}.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.4rem 1.5rem}.key h3{margin:.4rem 0;font-size:1rem}.key dl{display:grid;grid-template-columns:3.2rem minmax(0,1fr);gap:.3rem .6rem;margin:0}.key dt{font-weight:700}.key dd{margin:0}
 .pl-long,.pl-warn{overflow-wrap:anywhere}.pl-warn{background:#FDECEA;color:#8E1B14;border-radius:.6rem;padding:.7rem .9rem}.pl-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1rem 1.2rem;margin-bottom:1rem}.pl-box h2:first-child,.pl-box h3:first-child{margin-top:0}
 .pl-row{display:flex;flex-wrap:wrap;gap:.5rem .9rem;align-items:center;padding:.65rem 0;border-top:1px solid #EEF0F3}.pl-row:first-of-type{border-top:0}.pl-row .g{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere}
 .in-num{font-size:1.0625rem;margin:0 0 .5rem}.in-num em{font-style:normal}.in-num strong{font-size:2.25rem;line-height:1}.in-num{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem}.in-num span{margin-inline-start:auto;font-weight:700;font-size:1.25rem}
@@ -49,7 +53,7 @@ CSS = """<style>
 .pl-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.7rem 1.2rem;margin:0}.pl-facts dt{color:#4A5260;font-size:.8125rem}.pl-facts dd{margin:0;font-weight:600;overflow-wrap:anywhere}
 .pl ul{margin:.3rem 0;padding-inline-start:1.2rem}.pl li{margin-bottom:.3rem}.pl details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
 .pl del{color:#912018}.pl ins{color:#0A564C;text-decoration:none;font-weight:600}
-@media(max-width:700px){.pl-row .g{flex-basis:60%}.in-row{grid-template-columns:1fr auto;gap:.2rem .8rem}.in-row .in-bar{grid-column:1/-1;grid-row:2}.in-tiles{grid-template-columns:1fr 1fr}.pl-fl{grid-template-columns:minmax(0,1fr)}.pl-fl .nm{border:0;padding-bottom:0;display:flex;flex-wrap:wrap;gap:0 .8rem;align-items:baseline}.pl-fl .nm b{flex-basis:100%}.pl-fl.roof{margin-inline:5%}.pl-air,.pl-soil{padding-inline:.4rem}.pl-p{flex:1 1 100%}}
+@media(max-width:700px){.pl-row .g{flex-basis:60%}.in-row{grid-template-columns:1fr auto;gap:.2rem .8rem}.in-row .in-bar{grid-column:1/-1;grid-row:2}.in-tiles{grid-template-columns:1fr 1fr}.pl-fl{grid-template-columns:minmax(0,1fr)}.pl-fl .nm{border:0;padding-bottom:0;display:flex;flex-wrap:wrap;gap:0 .8rem;align-items:baseline}.pl-fl .nm b{flex-basis:100%}.pl-fl.roof{margin-inline:0}.pl-air,.pl-soil{padding-inline:0}.pl-fl .nm{padding-bottom:.4rem;background:#F5F8FB}}
 </style>"""
 
 # "it is right": the mark goes away at once, with the page where it was. Without scripts the form is sent as any other
@@ -59,10 +63,10 @@ fetch(f.getAttribute('action'),{method:'POST',body:d,credentials:'same-origin'})
 MACROS = """
 {% macro mark(p) %}{% set list = asks(p) %}{% if list %}<details class="mark"><summary><span class="pill check">{{ 'סוגיה אחת לבדיקה' if list|length == 1 else list|length ~ ' סוגיות לבדיקה' }}</span></summary><ul>{% for x in list %}<li>{{ x }}</li>{% endfor %}</ul><form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=p.latest['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form></details>{% endif %}{% endmacro %}
 {% macro pills(p, marks=True) %}{% if p.id in (new_docs or ()) %}<span class="pill just">חדש</span> {% endif %}{% if not marks %}{% elif p.issues %}<span class="pill check">{{ 'סוגיה אחת לבדיקה' if p.issues|length == 1 else p.issues|length ~ ' סוגיות לבדיקה' }}</span> {% elif asks(p) %}<span class="pill check">יש מה לבדוק</span> {% endif %}{% if p.review and manage %}<span class="pill check">לבדיקה</span> {% endif %}{% if p.wait %}<span class="pill wait">{{ 'מהדורה ' ~ p.wait[-1]['edition'] ~ ' ' if p.wait[-1]['edition'] and p.current }}מחכה לאישור</span> {% endif %}{% if p.recheck %}<span class="pill check">לבדוק התאמה</span> {% endif %}{% if p.fresh %}<span class="pill new">התחלפה השבוע</span>{% endif %}{% endmacro %}
-{% macro chip(p) %}<div id="p-{{ p.id }}" class="pl-p{{ ' just' if p.id in (new_docs or ()) }}"><a class="op" href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener" title="פתיחת השרטוט"><b>{{ p.title }}</b><small>{{ p.sub }}</small>{% if p.id in (new_docs or ()) or not manage and (p.issues or asks(p)) or p.wait or p.recheck or p.fresh or (p.review and manage) %}<br>{{ pills(p, not manage) }}{% endif %}</a>{% if manage %}{{ mark(p) }}{% endif %}<a class="more" href="{{ url_for('plan_doc_view', doc_id=p.id) }}" aria-label="פרטים וגרסאות של {{ p.title }}">פרטים וגרסאות</a></div>{% endmacro %}
+{% macro chip(p) %}<div id="p-{{ p.id }}" class="pl-p t{{ first_trades.index(p.discipline) if p.discipline in first_trades else 'x' }}{{ ' just' if p.id in (new_docs or ()) }}"><span class="tr">{{ p.discipline }}</span><div class="mid"><a class="op" href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener" title="פתיחת השרטוט"><b>{{ p.title }}</b><small>{% for x in p.about %}{{ ' · ' if not loop.first }}<bdi>{{ x }}</bdi>{% endfor %}</small> {{ pills(p, not manage) }}</a>{% if manage %}{{ mark(p) }}{% endif %}</div><a class="more" href="{{ url_for('plan_doc_view', doc_id=p.id) }}" aria-label="פרטים וגרסאות של {{ p.title }}" title="פרטים וגרסאות">⋯</a></div>{% endmacro %}
 {% macro key_of(x, open=False) %}<section class="pl-box"><details{{ ' open' if open }}><summary>מקרא למספרי התוכניות, {{ x.discipline }}</summary><div class="key">{% for g in x.groups %}<div><h3>{{ g.title }}</h3><dl>{% for r in g.rows %}<dt><bdi dir="ltr">{{ r.code }}</bdi></dt><dd>{{ r.words }}</dd>{% endfor %}</dl></div>{% endfor %}</div><p class="note">מתוך <a href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}">אינדקס התוכניות של היועץ</a></p></details></section>{% endmacro %}
 {% macro floor(r) %}<div class="pl-fl{{ ' roof' if r.key == 'roof' }}" id="fl-{{ r.key or loop_no }}"><span class="nm"><b>{% if r.name %}{{ r.name }}{% else %}מפלס <bdi dir="ltr">{{ r.level }}</bdi>{% endif %}</b>{% if r.level %}{% if r.name %}<span>מפלס <bdi dir="ltr">{{ r.level }}</bdi></span>{% endif %}{% if r.abs %}<span title="{{ r.abs_from }}"><bdi dir="ltr">{{ r.abs }}</bdi> מעל פני הים</span>{% else %}<small>גובה מעל פני הים לא כתוב בתוכנית</small>{% endif %}{% endif %}</span>
-<div>{% for p in r.plans %}{{ chip(p) }}{% endfor %}</div></div>{% endmacro %}
+<div class="pl-rows">{% for p in r.plans %}{{ chip(p) }}{% endfor %}</div></div>{% endmacro %}
 """
 
 PLANS_TPL = CSS + MACROS + """<div class="pl">
@@ -95,7 +99,7 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 {% if v and v.n %}
 {% if v.up %}<div class="pl-air">{% for r in v.up %}{% set loop_no = loop.index %}{{ floor(r) }}{% endfor %}</div>{% endif %}
 {% if v.low %}<div class="pl-soil">{% for r in v.low %}{% set loop_no = loop.index + 100 %}{{ floor(r) }}{% endfor %}</div>{% endif %}
-{% for name, list in v.groups %}<h2>{{ name }}{{ ' · ' ~ b['name'] if views|length > 1 }}</h2><div class="pl-set">{% for p in list %}{{ chip(p) }}{% endfor %}</div>{% endfor %}
+{% for name, list in v.groups %}<h2>{{ name }}{{ ' · ' ~ b['name'] if views|length > 1 }}</h2><div class="pl-set pl-rows">{% for p in list %}{{ chip(p) }}{% endfor %}</div>{% endfor %}
 {% for m in v.missing %}<p class="note">רשימת {{ m.trade }} חסרה ל: {{ m.floors|join(', ') }}</p>{% endfor %}
 {% elif b['id'] and not reading and not review %}<p class="pl-box">עדיין אין תוכניות{{ ' לבניין הזה' if views|length > 1 }}.</p>{% endif %}
 {% if discs is none or discs %}<section class="pl-box" id="upload" style="margin-top:1.4rem"><h2>העלאת קבצים</h2>
@@ -111,7 +115,7 @@ var d=new FormData(),x=files[k];[].forEach.call(f.elements,function(e){if(e.name
 fetch(f.action,{method:'POST',body:d,credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw 0;return r.json()}).then(function(j){if(j.ok)ok++;else bad.push(j.words[0]||x.name)}).catch(function(){bad.push(x.name)}).then(function(){k++;one()})}one()})})();</script>
 <p class="note">הפרטים נקראים מתוך הקובץ. מהדורה חדשה נכנסת לתוקף רק אחרי אישור מפקח, והקודמת נשמרת.{% if keep_to == 'on' %} הקובץ נשמר גם בתיקייה שלו בדרייב.{% endif %}</p>{% if keep_to == 'off' %}<p class="in-warn"><b>קובץ שמועלה כאן לא נשמר בדרייב.</b> כדי שיהיה בשני המקומות, יש להעלות אותו <a href="https://drive.google.com/drive/folders/{{ folder }}" target="_blank" rel="noopener">לתיקייה בדרייב</a>, ומשם הוא נקלט לבד.</p>{% endif %}</section>{% endif %}
 {% if mine %}<section class="pl-box"><h2>קבצים שהעליתי</h2>{% for e in mine %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b><br><small class="note">{{ e.sub }}{% if e.note %} · {{ e.note }}{% endif %}</small></span><span class="pill {{ e.css }}">{{ e.state }}</span></div>{% endfor %}</section>{% endif %}
-{% if cancelled %}<details><summary>תוכניות שבוטלו ({{ cancelled|length }})</summary><div class="pl-set">{% for p in cancelled %}{{ chip(p) }}{% endfor %}</div></details>{% endif %}
+{% if cancelled %}<details><summary>תוכניות שבוטלו ({{ cancelled|length }})</summary><div class="pl-set pl-rows">{% for p in cancelled %}{{ chip(p) }}{% endfor %}</div></details>{% endif %}
 </div>""" + FINE_JS
 
 DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id'], b=p['building_id']) }}">→ לכל התוכניות</a></p>
@@ -378,7 +382,7 @@ def plans_view(site_id):
     for p in plans:
         if p["kind"] == R.INDEX and mine_(p["building_id"]):
             trades.setdefault(p["discipline"], 0)  # a planner's index is no plan, and its trade is still there to choose
-    trades = dict(sorted(trades.items()))
+    trades = dict(sorted(trades.items(), key=lambda x: R.trade_order(x[0])))
     trade = trade if trade in trades else ""
     here = lambda bid, t: mine_(bid) and trade in ("", t)
     plans = [p for p in plans if here(p["building_id"], p["discipline"])]
@@ -389,7 +393,7 @@ def plans_view(site_id):
                for p in plans for e in p["wait"]]
     review = [{"id": e["id"], "file": url_for("plan_open", edition_id=e["id"]), "title": e["title"] or e["original_name"], "why": " · ".join(r[1] for r in json.loads(e["reasons"] or "[]")),
                "sub": " · ".join(x for x in (f.get("kind"), f.get("discipline") or no_trade, place(bid, known)) if x)}
-              for e, f, bid, known in check if here(bid, f.get("discipline") or no_trade)]
+              for e, f, bid, known in sorted(check, key=lambda x: R.trade_order(x[1].get("discipline"))) if here(bid, f.get("discipline") or no_trade)]
     counts = {"check": len(review), "ask": sum(1 for p in plans if p["issues"] or p["recheck"]), "wait": len(waiting), "new": sum(p["fresh"] for p in plans)}
     gone = P.gone_plans(plans) if manage else []
     counts["gone"] = len(gone)
@@ -402,7 +406,7 @@ def plans_view(site_id):
     folder = P.db().execute("SELECT folder_id FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
     folder = folder["folder_id"] if folder else ""
     return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, folder=folder, keep_to=("on" if drive_keep.connected() else "off" if manage else "") if folder else "",
-                       not_kept=len(drive_keep.waiting(site_id)) if manage else 0, keep_said=drive_keep.state()["said"], s=s, scan=P.scan_state(P.db().execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()) if manage and drive_storage.can_read() else {"kind": "none"}, views=blds, b=b, every=every, place=place, shared=shared, total=sum(trades.values()), trades=trades, trade=trade, v=P.building_view(site_id, b, plans, len(blds) > 1) if b["id"] else None, plans=plans,
+                       not_kept=len(drive_keep.waiting(site_id)) if manage else 0, keep_said=drive_keep.state()["said"], s=s, first_trades=R.FIRST_TRADES, scan=P.scan_state(P.db().execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()) if manage and drive_storage.can_read() else {"kind": "none"}, views=blds, b=b, every=every, place=place, shared=shared, total=sum(trades.values()), trades=trades, trade=trade, v=P.building_view(site_id, b, plans, len(blds) > 1) if b["id"] else None, plans=plans,
                        keys=P.legends(site_id, trade) if not show else [], index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], asks=_asks, manage=manage, new_ids=new_ids, new_docs={x["doc_id"] for x in news if x["doc_id"]}, intake=I.progress(site_id) if manage else None, counts=counts, show=show, clear=[x for x in waiting if not x["doubts"]], unsure=[x for x in waiting if x["doubts"]], gone=gone, gone_words=P.GONE, review=review, reading=reading, discs=discs,
                        all_discs=P.core.PLAN_DISCIPLINES, mine=mine, cancelled=[p for p in everything if p["cancelled"]] if manage else [])
 

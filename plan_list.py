@@ -66,7 +66,7 @@ def rows_of(site_id, manage):
                     "date": day, "date_from": where, "warn": (f"אין תאריך למהדורה {f['edition']} בתוכנית" if _table_stops_before(f) else NO_DATE) if not where else SHEET_DATE if where == "sheet" else "",
                     "now": now, "before": before, "what": "; ".join(c["text"] for c in now if c["text"]), "state": e["state"],
                     "asks": P.concerns(e, p["issues"]), "valid": (p["current"]["edition"] or "קודמת") if p["current"] and e["id"] != p["current"]["id"] else "", "drive": P.drive_link(e) if manage else "", "came": P.updated_on(p)})
-    out.sort(key=lambda r: (r["trade"] == "ללא תחום", r["trade"], r["building"], r["no"] or "\uffff", r["title"]))
+    out.sort(key=lambda r: (R.trade_order(r["trade"]), r["building"], r["no"] or "\uffff", r["title"]))
     return out
 
 
