@@ -1381,7 +1381,7 @@ class SearchStatusPopupTests(AppTestCase):
 
 class SideMenuTests(AppTestCase):
     def test_administrator_sees_general_menu_with_new_site(self):
-        html = self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("admin@test").get("/").get_data(as_text=True)
         self.assertIn('class="side"', html)
         self.assertIn("ניהול כללי", html)
         self.assertIn("אתר חדש", self.login("admin@test").get("/admin").get_data(as_text=True))

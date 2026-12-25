@@ -4670,6 +4670,8 @@ def switch_site():
     """Move to another site this person works on. The choice is remembered for the next sign-in.
     With ask=1 it first asks (a page of another site was opened, or a change came from an old tab)."""
     me = current_contact()
+    if me["is_admin"] and request.values.get("to") == "all":
+        return redirect(url_for("sites"))  # out of the site, to the administrator's home over all the sites
     to = request.values.get("to", type=int)
     mine = {s["id"]: s for s in my_sites(me)}
     if to is None or to not in mine:
@@ -8831,7 +8833,7 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 </style></head><body>
 <header class="top"><div class="bar">
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
-{% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
+{% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% elif all_sites_choice %}<option value="all">כל האתרים · ניהול כללי</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
 {% else %}<b class="site-name">{{ brand }}</b>{% endif %}
 {% if side or app_admin_url %}<nav class="side" aria-label="תפריט האתר">{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt{{ ' news' if it['news'] }}"{% if it['news'] %} role="img" aria-label="יש עדכון, {{ it['count'] }}" title="יש עדכון"{% endif %}>{{ it['count'] if it['count'] < 100 else '99+' }}</span>{% endif %}</a>{% endfor %}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
@@ -9175,9 +9177,6 @@ def _side_menu():
                                  "news": bool(bar_news.count(endpoint, site_id, me)),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else bar_news.count(endpoint, site_id, me)})
-    if side and me["is_admin"] and len(my_sites(me)) > 1:  # the application's administrator only (user, 25.12.2026)
-        side.append({"group": "", "label": "הפריטים שלי מכל האתרים", "url": url_for("my_items"),
-                     "on": request.endpoint == "my_items", "count": 0})
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
@@ -9191,13 +9190,18 @@ def _side_menu():
         # the administrator's home (option א of the site structure by role): first in the menu, and the logo
         side.insert(0, {"group": "", "label": "בית", "url": url_for("sites"), "on": request.endpoint == "sites", "count": 0})
         home_url = url_for("sites")
+        if not title and len(my_sites(me)) > 1:  # in the general mode only, never inside a site (user, 25.12.2026)
+            side.append({"group": "", "label": "הפריטים שלי מכל האתרים", "url": url_for("my_items"),
+                         "on": request.endpoint == "my_items", "count": 0})
     groups = []
     for it in side:
         if not groups or groups[-1]["name"] != it["group"]:
             groups.append({"name": it["group"], "items": []})
         groups[-1]["items"].append(it)
     return {"side": side, "side_groups": groups, "side_title": title, "home_url": home_url,
-            "app_admin_url": url_for("admin_overview") if me["is_admin"] else "",
+            # the link to general administration: in the general mode only; inside a site the picker leads back to it
+            "app_admin_url": url_for("admin_overview") if me["is_admin"] and not title else "",
+            "all_sites_choice": bool(me["is_admin"]),
             "switch_sites": my_sites(me), "current_site_id": site_id or session.get("last_site_id"),
             # a page of no site (general administration, choosing a site) names no site as the current one
             "on_site": bool(title)}
