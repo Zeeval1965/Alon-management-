@@ -63,7 +63,7 @@ def level_text(value):
 
 _MONTHS = {name: i for i, names in enumerate((("ינואר", "jan"), ("פברואר", "feb"), ("מרץ", "מרס", "mar"), ("אפריל", "apr"), ("מאי", "may"), ("יוני", "jun"), ("יולי", "jul"),
            ("אוגוסט", "aug"), ("ספטמבר", "sep"), ("אוקטובר", "oct"), ("נובמבר", "nov"), ("דצמבר", "dec")), 1) for name in names}
-_NAMED_DATE = re.compile(r"(?<!\d)(\d{1,2})[\s\-]*(?:ב|ל)?[\s\-]*(" + "|".join(_MONTHS) + r")[a-z]*\.?[\s,\-]*(\d{4})(?!\d)|(?<![a-z])(" + "|".join(m for m in _MONTHS if m.isascii()) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?!\d)")
+_NAMED_DATE = re.compile(r"(?<!\d)(\d{1,2})[\s\-]*(?:ב|ל)?[\s\-]*(" + "|".join(_MONTHS) + r")[a-z]*\.?[\s,\-]*(\d{4}|(?<=-)\d{2})(?!\d)|(?<![a-z])(" + "|".join(m for m in _MONTHS if m.isascii()) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?!\d)")
 
 
 def iso_date(text):
@@ -72,7 +72,7 @@ def iso_date(text):
     named = _NAMED_DATE.search(t.lower())
     if named:
         d, m, y, m2, d2, y2 = named.groups()
-        t = f"{y or y2}-{_MONTHS[m or m2]}-{d or d2}"
+        t = f"{'20' * (len(y or y2) == 2)}{y or y2}-{_MONTHS[m or m2]}-{d or d2}"
     m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", t)
     parts = (m.group(1), m.group(2), m.group(3)) if m else None
     if not parts:
@@ -177,7 +177,10 @@ def stage_of(stages):
 
 def table_date(f):
     """The edition's date. The date in a title block often stays the first issue's; when the table of changes has a row for this
-    very edition, its date stands for the sheet's own date or for one of another row."""
+    very edition, its date stands for the sheet's own date or for one of another row. A planner who numbers no editions tells
+    them apart by the dates of that table alone: the last of them."""
+    if not f["edition"]:
+        return max(c["date"] for c in [*f["changes"], {"date": f["edition_date"]}])
     own = [c["date"] for c in f["changes"] if f["edition"] and c["no"].upper() == f["edition"].upper() and c["date"]]
     rows = {c["date"] for c in f["changes"] if c["date"]}
     if own:
@@ -334,13 +337,36 @@ def same_sheet(a, b):
     return len(a) >= 5 and bool(re.search(r"[A-Zא-ת]", a)) and b.endswith(a) and bool(re.fullmatch(r"[A-Z]{0,2}\d+", b[:-len(a)]))
 
 
+def index_job(sheets):
+    """The job's number that opens every number of an index ('5521-1', '5521-2'); '' when none does."""
+    heads = {m[1] if m else "" for m in (re.match(r"(\d{3,})[-_/\s]+(?=\w)", x["no"]) for x in sheets)}
+    return heads.pop() if len(sheets) > 1 and len(heads) == 1 else ""
+
+
+def index_keys(sheets):
+    """The number of each row of an index as the sheets themselves write it: without the job's number when it opens them all."""
+    job = index_job(sheets)
+    return [re.sub(rf"^{job}[-_/\s]+", "", x["no"]) if job else x["no"] for x in sheets]
+
+
+def other_names(titles, key, known):
+    """What an index calls a building besides its name: the word that stands before its number ('הנובר 44'), when it is
+    written in other rows too."""
+    out = set()
+    for t in map(norm_title, titles):
+        for w in re.findall(rf"(?<![א-ת])([א-ת]{{3,}})\s+{re.escape(key)}(?!\d)", t) if key else ():
+            if not _name_words(w) & (_name_words(known) | _ANY_PROJECT | {"קומה", "קומת", "דירה", "מרתף"}) and sum(f" {w} " in f" {norm_title(x)} " for x in titles) > 1:
+                out.add(w)
+    return out
+
+
 def check_index(rows, held):
     """Each drawing of an index against the files held: state 'missing', 'old' (the index knows a later edition), 'newer'
     (the file is later than the index) or 'ok'. rows: {no, title, edition, date, building_id}; held: {sheet_no, name,
     building_id, edition, edition_date}. Returns (rows with state and 'file', the held files the index does not list)."""
     out, used = [], set()
     for r in rows:
-        mine = [h for h in held if same_sheet(r["no"], h["sheet_no"] or h["name"])
+        mine = [h for h in held if same_sheet(r.get("key") or r["no"], h["sheet_no"] or h["name"])
                 and (not r.get("building_id") or not h.get("building_id") or r["building_id"] == h["building_id"])]
         best = None
         for h in mine:
@@ -402,7 +428,8 @@ def one_plan(a, b):
 
 def match_doc(f, docs):
     """(verdict, ids, why): 'same' = an edition of that plan, 'new' = a plan not seen yet, 'doubt' = a person decides.
-    f and docs carry kind, discipline, building_id, track, title, sheet_no, level, floors (a set of floor keys)."""
+    f and docs carry kind, discipline, building_id, track, title, sheet_no, level, floors (a set of floor keys). f may carry
+    'listed', the numbers in the planner's index: two numbers of it are two plans, whatever their names."""
     def side(a, b, k):
         return not a.get(k) or not b.get(k) or a[k] == b[k]
 
@@ -419,6 +446,10 @@ def match_doc(f, docs):
         if f["kind"] in DRAWINGS:
             sheet = norm_sheet(f["sheet_no"]) and norm_sheet(f["sheet_no"]) == norm_sheet(d["sheet_no"])
             a, b = f.get("level"), d.get("level")
+            if (a is None or b is None) and f.get("floors") and d.get("floors") and not set(f["floors"]) & set(d["floors"]):
+                continue  # one name, and even one number, on the sheets of two floors
+            if not sheet and {norm_sheet(f["sheet_no"]), norm_sheet(d["sheet_no"])} <= (f.get("listed") or set()):
+                continue
             level = (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.02)
             if sheet and (level and ratio >= 0.6 or title and title == dt_ and (a is None or b is None) or one_plan(f, d)):  # one reading may have missed the level
                 same.append(d["id"])
@@ -471,6 +502,10 @@ def _written_order(new, old):
     a, b = new.get("edition") or "", old.get("edition") or ""
     if a.isdigit() and b.isdigit():
         return (int(a) > int(b)) - (int(a) < int(b))
+    m, n = (re.fullmatch(r"([A-Za-z]{1,3})[\s\-]*(\d+(?:\.\d+)*)", x) for x in (a, b))
+    if m and n and m[1].upper() == n[1].upper():  # 'P1' and 'P3', 'E2.3' and 'E4.1'
+        a, b = ([int(i) for i in x[2].split(".")] for x in (m, n))
+        return (a > b) - (a < b)
     if len(a) == 1 and len(b) == 1 and a.isalpha() and b.isalpha():
         return (a.upper() > b.upper()) - (a.upper() < b.upper())
     a, b = new.get("edition_date") or "", old.get("edition_date") or ""

@@ -1,0 +1,163 @@
+"""Whole sets of three planners, as they lie in a Drive: which building, floor and edition each file gets."""
+import json
+from unittest import mock
+
+import app as A
+import plan_docs as P
+import plan_reader
+import plan_rules as R
+import test_plan_register as T
+
+
+def dates(*days):
+    return [{"no": "", "date": d, "text": "עדכון רקע"} for d in days]
+
+
+def power(no, name, *floors, **more):
+    """An electricity sheet: no edition number, and the date in its title block stays the first issue's."""
+    return {"kind": "תוכנית", "title": more.pop("title", "תכנית חשמל כח ומאור"), "discipline": "חשמל", "office": "משרד חשמל", "stages": ["לביצוע"], "sheet_no": no, "project": name, "building": name,
+            "job_no": "5521", "edition_date": "16.5.2022", "doc_date": "16.5.2022", "floors": list(floors), "changes": dates("14.04.25", "31.03.25"), **more}
+
+
+def air(no, name, edition="P0", **more):
+    return {"kind": "תוכנית", "title": name, "discipline": "מיזוג אוויר", "office": "משרד מיזוג", "stages": ["לביצוע"], "sheet_no": no, "project": "בית עמודים", "job_no": "MP-008", "edition": edition,
+            "edition_date": "", "doc_date": "01-SEP-22", "floors": [name.split(" - ")[-1]], "building": name.split(" - ")[0],
+            "changes": [{"no": n, "date": d, "text": "For Construction"} for n, d in (("P0", "07-MAY-25"), ("P1", "26.07.26"), ("P2", "10.08.2026"), ("P3", "22.11.2026")) if n <= edition], **more}
+
+
+def pipes(no, building, floor, system, edition="1", date="22.07.2025", **more):
+    return {"kind": "תוכנית", "title": f"{building} {floor} {system}", "discipline": "אינסטלציה", "office": "משרד אינסטלציה", "stages": ["לביצוע"], "sheet_no": no, "project": "מתחם בנימין, ת\"א", "job_no": "1604",
+            "building": building, "floors": [floor], "edition": edition, "edition_date": date, "doc_date": "23.05.2021", "changes": [{"no": edition, "date": date, "text": ""}], **more}
+
+
+WATER, SEWAGE = "מערכות מים וכיבוי אש", "מערכות ביוב וניקוז"
+POWER_LIST = {"kind": "אינדקס תוכניות", "title": "רשימת תוכניות חשמל", "discipline": "חשמל", "office": "משרד חשמל", "project": "בית העמודים", "sheets": [
+    {"no": f"5521-{n}", "title": t, "edition": "", "date": ""} for n, t in (
+        ("1", "קומת מרתף 3- בית העמודים"), ("2", "קומת מרתף 2- בית העמודים"), ("9", "קומת מרתף 3- הנובר"), ("12", "קומת קרקע הנובר"),
+        ("13", "קומה 1 הנובר"), ("14", "קומה 2 הנובר"), ("22", "לוחות חשמל הנובר 44 ציבורי"), ("27", "תאורת חוץ"), ("30", "תוכנית פיתוח בית העמודים התבור 44"))]}
+
+
+class Sets(T.AppTestCase):
+    rows, drive = T.Register.rows, T.Register.drive
+
+    def setUp(self):
+        super().setUp()
+        self.sheets = {}
+        patch = mock.patch.object(plan_reader, "read", side_effect=lambda data, ext, hint="": (self.sheets[data], "claude") if data in self.sheets else ({}, ""))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def take_in(self, files, known=("משרד חשמל", "משרד מיזוג", "משרד אינסטלציה")):
+        """files: {(folder, name): what the reader finds}; the offices of 'known' were confirmed before. Returns {name: (building, trade,
+        edition, date, state)} and keeps the plan of each file and the reasons that hold it."""
+        with A.app.app_context():
+            for k in ("44", "46"):
+                A.db().execute("INSERT INTO plan_buildings(site_id, name, key) VALUES (1,?,?)", (f"התבור {k}", k))
+            A.db().execute("UPDATE sites SET name='בית העמודים', address='התבור 44-46, תל אביב' WHERE id=1")
+            for o in known:
+                A.db().execute("INSERT INTO plan_offices(site_id, office, office_key) VALUES (1,?,?)", (o, P.office_key(o)))
+            A.db().commit()
+        tree, content = [], {}
+        for i, ((folder, name), fields) in enumerate(files.items()):
+            content[f"f{i}"] = b"%PDF-1.4 " + str(i).encode()
+            self.sheets[content[f"f{i}"]] = fields
+            tree.append({"id": f"f{i}", "name": name, "size": "9", "md5Checksum": f"m{i}", "folders": [folder]})
+        self.drive(tree, content)
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/settings", data={"action": "drive", "folder": "1AbCdEfGhIjKl"})
+        c.post("/sites/1/plans/scan")
+        return self.taken()
+
+    def taken(self):
+        with A.app.app_context():
+            names, self.doc, self.why = {b["id"]: b["name"][-2:] for b in P.buildings(1)}, {}, {}
+            out = {}
+            for e in A.db().execute("SELECT * FROM plan_editions ORDER BY id"):
+                f = json.loads(e["fields"])
+                out[e["original_name"]] = (names.get(f.get("building_id"), "all" if f.get("all_buildings") else "?"), f["discipline"], e["edition"], e["edition_date"], e["state"])
+                self.doc[e["original_name"]], self.why[e["original_name"]] = e["doc_id"], [r[0] for r in json.loads(e["reasons"] or "[]")]
+            return out
+
+    ELECTRIC = {
+        "1 בית העמודים.pdf": power("1", "בית העמודים", "קומת מרתף 3-"),
+        "2 בית העמודים.pdf": power("2", "בית העמודים", "קומת מרתף 2-"),
+        "9 בית העמודים.pdf": power("9", "בית העמודים", "קומת מרתף 3-"),
+        "תוכנית מס' 12 - תבור 44.pdf": power("12", "תבור 44", "קומת קרקע"),
+        "תוכנית מס' 12 , 14 - התבור 44.pdf": power("12", "תבור 44", "קומה ב'"),
+        "22 לוחות.pdf": power("22", "", title="לוחות חשמל ציבורי", changes=[]),
+        "27 תאורת חוץ.pdf": power("27", "בית העמודים", title="תאורת חוץ", changes=[]),
+        "30 פיתוח.pdf": power("30", "בית העמודים\\תבור 44", title="תכנית פיתוח"),
+    }
+
+    def check_electric(self, got):
+        day = "2025-04-14"  # the last row of the table of changes; 16.5.2022 in the title block is the first issue's
+        want = {"1 בית העמודים.pdf": ("46", day), "2 בית העמודים.pdf": ("46", day), "9 בית העמודים.pdf": ("44", day), "תוכנית מס' 12 - תבור 44.pdf": ("44", day),
+                "תוכנית מס' 12 , 14 - התבור 44.pdf": ("44", day), "22 לוחות.pdf": ("44", "2022-05-16"), "27 תאורת חוץ.pdf": ("all", "2022-05-16"), "30 פיתוח.pdf": ("all", day)}
+        self.assertEqual({k: (b, "חשמל", "", d, "current") for k, (b, d) in want.items()}, {k: v for k, v in got.items() if k in want})
+        self.assertEqual(len(want), len({self.doc[k] for k in want}))  # each sheet is a plan of its own
+        with A.app.test_request_context():
+            index = P.index_checks(1)[0]
+        self.assertEqual(["5521-13"], [r["no"] for r in index["rows"] if r["state"] == "missing"])
+        self.assertEqual([], index["extra"])
+        self.assertIn(("12", "14"), [(f.get("sheet_written"), f["sheet_no"]) for f in (json.loads(x) for (x,) in self.rows("SELECT fields FROM plan_editions"))])
+        self.assertTrue(any("גיליון 12" in t for (t,) in self.rows("SELECT text FROM plan_issues")))
+
+    def test_electricity_with_the_index_first(self):
+        self.check_electric(self.take_in({("חשמל ", "רשימת תוכניות.pdf08.09.26.pdf"): POWER_LIST, **{("חשמל ", k): v for k, v in self.ELECTRIC.items()}}))
+
+    def test_electricity_with_the_index_last(self):
+        self.check_electric(self.take_in({**{("חשמל ", k): v for k, v in self.ELECTRIC.items()}, ("חשמל ", "רשימת תוכניות.pdf08.09.26.pdf"): POWER_LIST}))
+
+    def test_one_confirmation_of_a_new_office_releases_its_set(self):
+        got = self.take_in({**{("חשמל ", k): v for k, v in self.ELECTRIC.items()}, ("חשמל ", "רשימת תוכניות.pdf08.09.26.pdf"): POWER_LIST}, known=())
+        self.assertEqual({"review"}, {v[4] for v in got.values()})
+        T.Register.confirm(self, self.login("sup@test"), len(got), then="keep", building_id="")
+        got = self.taken()
+        self.assertEqual("pending", got.pop("רשימת תוכניות.pdf08.09.26.pdf")[4])
+        self.check_electric(got)
+
+    def test_a_later_sheet_with_no_edition_number_replaces_by_its_table_of_changes(self):
+        got = self.take_in({("חשמל", "a.pdf"): power("15", "תבור 44", "קומה ג'"), ("חשמל", "b.pdf"): power("15", "תבור 44", "קומה ג'", changes=dates("02.07.26", "14.04.25"))})
+        self.assertEqual(["replaced", "current"], [v[4] for v in got.values()])
+        self.assertEqual("2026-07-02", got["b.pdf"][3])
+
+    def test_air_conditioning(self):
+        got = self.take_in({("מיזוג ", k): v for k, v in {
+            "3.BA-B01-AC-FL-בניין עמודים - מרתף1.pdf": air("3.BA-B01-AC-FL", "בניין עמודים - מרתף1", "P3"),
+            "10.BT-B02-AC-FL-בניין התבור - מרתף2.pdf": air("10.BT-B02-AC-FL", "בניין התבור - מרתף2"),
+            "11.BT-B01-AC-FL-בניין התבור - מרתף1.pdf": air("11.BT-B01-AC-FL", "בניין התבור - מרתף1", building=""),
+            "10 חדש.pdf": air("10.BT-B02-AC-FL", "בניין התבור - מרתף2", "P2"),
+            "AC- דירה 3.pdf": air("1500-01", "דירה 3", "3", project="מתחם העמודים", stages=["לעיון"], building="", floors=[], changes=[], edition_date="05.08.26")}.items()})
+        self.assertEqual([("46", "מיזוג", "P3", "2026-11-22", "current"), ("44", "מיזוג", "P0", "2025-05-07", "replaced"), ("44", "מיזוג", "P0", "2025-05-07", "current"),
+                          ("44", "מיזוג", "P2", "2026-08-10", "current"), ("?", "מיזוג", "3", "2026-08-05", "review")], list(got.values()))
+        self.assertEqual(["building"], self.why["AC- דירה 3.pdf"])  # nothing in it says which building flat 3 is in
+
+    def test_plumbing_with_one_number_in_both_buildings(self):
+        got = self.take_in({("אינסטצליה ", k): v for k, v in {
+            "התבור 46 קרקע ביוב.pdf": pipes("GF-PL-FL_SD", "התבור 46", "קומת קרקע", SEWAGE, "2"),
+            "1604_46-GF-PL-FL_SD.pdf": pipes("GF-PL-FL_SD", "התבור 46", "קומת קרקע", SEWAGE, "3", "04.08.2026"),
+            "התבור 44 גג.pdf": pipes("RF-PL-FL", "התבור 44", "קומת גג", SEWAGE),
+            "התבור 46 גג.pdf": pipes("RF-PL-FL", "התבור 46", "קומת גג", SEWAGE),
+            "44-46 מרתף 1.pdf": pipes("BM1-PL-FL_WF", "התבור 44-46", "מרתף 1", WATER)}.items()})
+        self.assertEqual([("46", "2", "replaced"), ("46", "3", "current"), ("44", "1", "current"), ("46", "1", "current"), ("all", "1", "current")], [(b, n, s) for b, _t, n, _d, s in got.values()])
+
+    def test_plans_already_in_are_put_right(self):
+        """A sheet that was taken in before these rules, by the first issue's date and in the building of the project's name."""
+        self.take_in({("חשמל", "x.pdf"): POWER_LIST, ("חשמל", "9.pdf"): power("9", "בית העמודים", "קומת מרתף 3-")})
+        with A.app.app_context():
+            d = A.db()
+            f = json.loads(d.execute("SELECT fields FROM plan_editions WHERE id=2").fetchone()[0])
+            f.update(edition_date="2022-05-16", building_id=2)
+            d.execute("UPDATE plan_editions SET edition_date='2022-05-16', fields=? WHERE id=2", (json.dumps(f),))
+            d.execute("UPDATE plan_docs SET building_id=2 WHERE sheet_no='9'")
+            d.execute("DELETE FROM app_settings WHERE key='plan_rules'")
+            d.commit()
+            P.again_by_new_rules()
+        self.assertEqual([("2025-04-14", "current", 1)], self.rows("SELECT e.edition_date, e.state, p.building_id FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.id=2"))
+
+    def test_words(self):
+        self.assertEqual(["2025-05-07", "2022-09-01", "2023-06-20", ""], [R.iso_date(x) for x in ("07-MAY-25", "01-SEP-22", "20 June 2023", "20 June 10:30")])
+        order = lambda a, b: R.edition_order({"edition": a}, {"edition": b})
+        self.assertEqual([1, 1, 1, -1, None], [order("P3", "P1"), order("P10", "P9"), order("E4.1", "E2.3"), order("E2.1", "E2.2"), order("P3", "T1")])
+        self.assertEqual(["1", "31"], R.index_keys([{"no": "5521-1"}, {"no": "5521-31"}]))
+        self.assertEqual(["1604-GF", "RF"], R.index_keys([{"no": "1604-GF"}, {"no": "RF"}]))
