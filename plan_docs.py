@@ -1007,8 +1007,9 @@ def _surely_older(f, new):
     same = lambda k, norm: norm(f[k]) == norm(new[k])
     a, b = _level_of(f), _level_of(new)
     named = same("title", R.norm_title) and same("sheet_no", R.norm_sheet) or R.one_plan({**f, "level": a}, {**new, "level": b}) \
+        or R.renumbered({**f, "floors": doc_floors(f)}, {**new, "floors": doc_floors(new)}) \
         or f["kind"] == "רשימה" and R.list_trade(f["title"]) == R.list_trade(new["title"]) and bool(R.same_items(f, new))
-    return bool(R.edition_order(f, new) == -1 and named and f["kind"] == new["kind"] and new["stage"] in (f["stage"], R.EXECUTION)
+    return bool(R.edition_order(f, new) == -1 and named and f["kind"] == new["kind"] and (new["stage"] == f["stage"] or R.for_work(new))
                 and (a is None or b is None or abs(a - b) < 0.02))
 
 
@@ -2144,7 +2145,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2026-12-30"  # changes when the rules of placing a file do
+RULES = "2026-12-31"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
