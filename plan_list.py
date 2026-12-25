@@ -8,7 +8,7 @@ from flask import Response, abort, request, url_for
 
 import plan_docs as P
 import plan_rules as R
-from plan_screens import CSS, STATE_CSS
+from plan_screens import CSS, FINE_JS, STATE_CSS
 
 NO_DATE, SHEET_DATE = "אין תאריך עדכון בתוכנית", "תאריך הגיליון. תאריך עדכון לא כתוב"
 NO_CHANGE = "מהות השינוי לא כתובה בתוכנית"
@@ -117,12 +117,12 @@ LIST_TPL = CSS + """<style>
 <details{% if kind or unchecked|length < 6 %} open{% endif %}><summary class="pt-show">הצגת הקבצים</summary>{% for e in unchecked %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b><br><small class="note">{{ [e.kind, e.trade, e.building, 'קובץ: ' ~ e.file if e.file else '']|select|join(' · ') }}</small>{% if e.why %}<br><small>{{ e.why }}</small>{% endif %}</span><a class="btn" href="{{ url_for('plan_review', edition_id=e.id) }}">בדיקת הפרטים</a></div>{% endfor %}</details></section>{% endif %}
 {% if rows %}<table class="pt"><thead><tr><th>מקצוע</th><th>שם תוכנית</th><th>מספר תוכנית</th><th>מהדורה</th><th>תאריך עדכון</th><th>מה בעדכון</th></tr></thead><tbody>
 {% for r in rows %}<tr><td data-l="מקצוע">{{ r.trade }}</td>
-<td><a href="{{ url_for('plan_open', edition_id=r.open) }}" target="_blank" rel="noopener" title="פתיחת השרטוט"><b>{{ r.title }}</b></a>{% if r.building or r.kind != 'תוכנית' %}<br><small>{{ [r.building, r.kind if r.kind != 'תוכנית' else '']|select|join(' · ') }}</small>{% endif %}{% if r.state != 'current' %}<br><span class="pill {{ css[r.state] }}">{{ labels[r.state] }}</span>{% endif %}{% if r.valid %}<br><small>בתוקף עד האישור: מהדורה {{ r.valid }}</small>{% endif %}<br><a class="noprint" href="{{ url_for('plan_doc_view', doc_id=r.id) }}">פרטים וגרסאות</a>{% if r.drive %} &nbsp; <a class="noprint" href="{{ r.drive }}" target="_blank" rel="noopener">הקובץ בדרייב</a>{% endif %}{% if r.asks %}<details><summary><span class="pill check">{{ 'סוגיה אחת לבדיקה' if r.asks|length == 1 else r.asks|length ~ ' סוגיות לבדיקה' }}</span></summary><ul>{% for x in r.asks %}<li>{{ x }}</li>{% endfor %}</ul></details>{% endif %}</td>
+<td><a href="{{ url_for('plan_open', edition_id=r.open) }}" target="_blank" rel="noopener" title="פתיחת השרטוט"><b>{{ r.title }}</b></a>{% if r.building or r.kind != 'תוכנית' %}<br><small>{{ [r.building, r.kind if r.kind != 'תוכנית' else '']|select|join(' · ') }}</small>{% endif %}{% if r.state != 'current' %}<br><span class="pill {{ css[r.state] }}">{{ labels[r.state] }}</span>{% endif %}{% if r.valid %}<br><small>בתוקף עד האישור: מהדורה {{ r.valid }}</small>{% endif %}<br><a class="noprint" href="{{ url_for('plan_doc_view', doc_id=r.id) }}">פרטים וגרסאות</a>{% if r.drive %} &nbsp; <a class="noprint" href="{{ r.drive }}" target="_blank" rel="noopener">הקובץ בדרייב</a>{% endif %}{% if r.asks %}<details class="mark"><summary><span class="pill check">{{ 'סוגיה אחת לבדיקה' if r.asks|length == 1 else r.asks|length ~ ' סוגיות לבדיקה' }}</span></summary><ul>{% for x in r.asks %}<li>{{ x }}</li>{% endfor %}</ul>{% if manage %}<form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=r.open) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form>{% endif %}</details>{% endif %}</td>
 <td data-l="מספר">{% if r.no %}<bdi>{{ r.no }}</bdi>{% else %}<small>לא כתוב</small>{% endif %}</td>
 <td data-l="מהדורה">{% if r.edition %}<bdi>{{ r.edition }}</bdi>{% else %}<small>לא כתובה</small>{% endif %}{% if r.came %}<br><small>הגרסה עלתה {{ r.came|ddmmyy }}</small>{% endif %}</td>
 <td class="day" data-l="תאריך עדכון">{% if r.date %}{{ r.date|ddmmyy }}{% endif %}{% if r.warn %}{% if r.date %}<br>{% endif %}<span class="no-date">{{ r.warn }}</span>{% endif %}</td>
 <td data-l="מה בעדכון">{% if r.what %}{{ r.what }}{% else %}<small>{{ no_change }}</small>{% endif %}{% if r.before %}<details><summary>{{ 'שינוי קודם אחד' if r.before|length == 1 else r.before|length ~ ' שינויים קודמים' }}</summary><ul>{% for c in r.before %}<li>{{ c.date|ddmmyy if c.date else 'בלי תאריך' }}{% if c.no %} · <bdi>{{ c.no }}</bdi>{% endif %} · {{ c.text or no_change }}</li>{% endfor %}</ul></details>{% endif %}</td></tr>
-{% endfor %}</tbody></table>{% elif not unchecked %}<p class="pl-box">{{ none_of.get(kind, 'אין תוכניות להצגה.') }}</p>{% endif %}</div>"""
+{% endfor %}</tbody></table>{% elif not unchecked %}<p class="pl-box">{{ none_of.get(kind, 'אין תוכניות להצגה.') }}</p>{% endif %}</div>""" + FINE_JS
 
 
 def _asked(site_id):
@@ -145,7 +145,7 @@ def _asked(site_id):
 def plan_list(site_id):
     s, rows, unchecked, asked = _asked(site_id)
     return P.core.page("רשימת תוכניות - " + s["name"], LIST_TPL, s=s, rows=rows, unchecked=unchecked, blds=P.buildings(site_id), none_of=NONE_OF,
-                       css=STATE_CSS, labels=P.STATE_LABEL, no_change=NO_CHANGE, **asked)
+                       css=STATE_CSS, labels=P.STATE_LABEL, no_change=NO_CHANGE, manage=P.can_manage(P.core.current_contact(), site_id), **asked)
 
 
 def plan_list_file(site_id):

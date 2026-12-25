@@ -34,7 +34,7 @@ CSS = """<style>
 .pl-fl .nm bdi{font-weight:600;unicode-bidi:isolate}
 .pl-set{display:flex;flex-wrap:wrap;gap:.6rem}
 .pl-p{display:block;background:#fff;border:1px solid var(--gray-line);border-radius:12px;min-height:44px;box-sizing:border-box;color:var(--ink);line-height:1.35;max-width:100%}.pl-p .op{display:block;padding:.5rem .8rem .2rem;color:inherit;text-decoration:none}.pl-p .op:hover b{text-decoration:underline}.pl-p .more{display:flex;align-items:center;min-height:2.75rem;padding:0 .8rem;border-top:1px solid #EEF0F3;font-size:.875rem;color:var(--brand-dark)}
-.pl-p:hover{border-color:var(--brand-dark);background:#F7FAFC}.pl-p b{display:block;overflow-wrap:anywhere}.pl-p small{color:#4A5260;font-size:.875rem}.pl-p .pill{margin-top:.25rem}
+.pl-p:hover{border-color:var(--brand-dark);background:#F7FAFC}.pl-p b{display:block;overflow-wrap:anywhere}.pl-p small{color:#4A5260;font-size:.875rem}.pl-p .pill{margin-top:.25rem}.pl-p .mark{padding:0 .8rem .3rem;max-width:22rem}.pl .mark summary{font-weight:400}.mark ul{font-size:.9rem}.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.4rem 1.5rem}.key h3{margin:.4rem 0;font-size:1rem}.key dl{display:grid;grid-template-columns:3.2rem minmax(0,1fr);gap:.3rem .6rem;margin:0}.key dt{font-weight:700}.key dd{margin:0}
 .pl-long,.pl-warn{overflow-wrap:anywhere}.pl-warn{background:#FDECEA;color:#8E1B14;border-radius:.6rem;padding:.7rem .9rem}.pl-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1rem 1.2rem;margin-bottom:1rem}.pl-box h2:first-child,.pl-box h3:first-child{margin-top:0}
 .pl-row{display:flex;flex-wrap:wrap;gap:.5rem .9rem;align-items:center;padding:.65rem 0;border-top:1px solid #EEF0F3}.pl-row:first-of-type{border-top:0}.pl-row .g{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere}
 .in-num{font-size:1.0625rem;margin:0 0 .5rem}.in-num em{font-style:normal}.in-num strong{font-size:2.25rem;line-height:1}.in-num{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem}.in-num span{margin-inline-start:auto;font-weight:700;font-size:1.25rem}
@@ -51,9 +51,15 @@ CSS = """<style>
 @media(max-width:700px){.pl-row .g{flex-basis:60%}.in-row{grid-template-columns:1fr auto;gap:.2rem .8rem}.in-row .in-bar{grid-column:1/-1;grid-row:2}.in-tiles{grid-template-columns:1fr 1fr}.pl-fl{grid-template-columns:minmax(0,1fr)}.pl-fl .nm{border:0;padding-bottom:0;display:flex;flex-wrap:wrap;gap:0 .8rem;align-items:baseline}.pl-fl .nm b{flex-basis:100%}.pl-fl.roof{margin-inline:5%}.pl-air,.pl-soil{padding-inline:.4rem}.pl-p{flex:1 1 100%}}
 </style>"""
 
+# "it is right": the mark goes away at once, with the page where it was. Without scripts the form is sent as any other
+FINE_JS = """<script>document.addEventListener('submit',function(ev){var f=ev.target;if(!f.classList.contains('fine')||f.dataset.go)return;ev.preventDefault();var b=f.querySelector('button'),d=new FormData();d.append('action','fine');d.append('quiet','1');b.disabled=true;
+fetch(f.getAttribute('action'),{method:'POST',body:d,credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw 0;var m=f.closest('.mark');if(m)m.remove();else location.reload()}).catch(function(){b.disabled=false;f.dataset.go=1;b.click()})})</script>"""
+
 MACROS = """
-{% macro pills(p) %}{% if p.id in (new_docs or ()) %}<span class="pill just">חדש</span> {% endif %}{% if p.issues %}<span class="pill check">{{ 'סוגיה אחת לבדיקה' if p.issues|length == 1 else p.issues|length ~ ' סוגיות לבדיקה' }}</span> {% elif asks(p) %}<span class="pill check">יש מה לבדוק</span> {% endif %}{% if p.review and manage %}<span class="pill check">לבדיקה</span> {% endif %}{% if p.wait %}<span class="pill wait">{{ 'מהדורה ' ~ p.wait[-1]['edition'] ~ ' ' if p.wait[-1]['edition'] and p.current }}מחכה לאישור</span> {% endif %}{% if p.recheck %}<span class="pill check">לבדוק התאמה</span> {% endif %}{% if p.fresh %}<span class="pill new">התחלפה השבוע</span>{% endif %}{% endmacro %}
-{% macro chip(p) %}<div class="pl-p{{ ' just' if p.id in (new_docs or ()) }}"><a class="op" href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener" title="פתיחת השרטוט"><b>{{ p.title }}</b><small>{{ p.sub }}</small>{% if p.id in (new_docs or ()) or p.issues or asks(p) or p.wait or p.recheck or p.fresh or (p.review and manage) %}<br>{{ pills(p) }}{% endif %}</a><a class="more" href="{{ url_for('plan_doc_view', doc_id=p.id) }}" aria-label="פרטים וגרסאות של {{ p.title }}">פרטים וגרסאות</a></div>{% endmacro %}
+{% macro mark(p) %}{% set list = asks(p) %}{% if list %}<details class="mark"><summary><span class="pill check">{{ 'סוגיה אחת לבדיקה' if list|length == 1 else list|length ~ ' סוגיות לבדיקה' }}</span></summary><ul>{% for x in list %}<li>{{ x }}</li>{% endfor %}</ul><form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=p.latest['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form></details>{% endif %}{% endmacro %}
+{% macro pills(p, marks=True) %}{% if p.id in (new_docs or ()) %}<span class="pill just">חדש</span> {% endif %}{% if not marks %}{% elif p.issues %}<span class="pill check">{{ 'סוגיה אחת לבדיקה' if p.issues|length == 1 else p.issues|length ~ ' סוגיות לבדיקה' }}</span> {% elif asks(p) %}<span class="pill check">יש מה לבדוק</span> {% endif %}{% if p.review and manage %}<span class="pill check">לבדיקה</span> {% endif %}{% if p.wait %}<span class="pill wait">{{ 'מהדורה ' ~ p.wait[-1]['edition'] ~ ' ' if p.wait[-1]['edition'] and p.current }}מחכה לאישור</span> {% endif %}{% if p.recheck %}<span class="pill check">לבדוק התאמה</span> {% endif %}{% if p.fresh %}<span class="pill new">התחלפה השבוע</span>{% endif %}{% endmacro %}
+{% macro chip(p) %}<div class="pl-p{{ ' just' if p.id in (new_docs or ()) }}"><a class="op" href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener" title="פתיחת השרטוט"><b>{{ p.title }}</b><small>{{ p.sub }}</small>{% if p.id in (new_docs or ()) or not manage and (p.issues or asks(p)) or p.wait or p.recheck or p.fresh or (p.review and manage) %}<br>{{ pills(p, not manage) }}{% endif %}</a>{% if manage %}{{ mark(p) }}{% endif %}<a class="more" href="{{ url_for('plan_doc_view', doc_id=p.id) }}" aria-label="פרטים וגרסאות של {{ p.title }}">פרטים וגרסאות</a></div>{% endmacro %}
+{% macro key_of(x, open=False) %}<section class="pl-box"><details{{ ' open' if open }}><summary>מקרא למספרי התוכניות, {{ x.discipline }}</summary><div class="key">{% for g in x.groups %}<div><h3>{{ g.title }}</h3><dl>{% for r in g.rows %}<dt><bdi dir="ltr">{{ r.code }}</bdi></dt><dd>{{ r.words }}</dd>{% endfor %}</dl></div>{% endfor %}</div><p class="note">מתוך <a href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}">אינדקס התוכניות של היועץ</a></p></details></section>{% endmacro %}
 {% macro floor(r) %}<div class="pl-fl{{ ' roof' if r.key == 'roof' }}" id="fl-{{ r.key or loop_no }}"><span class="nm"><b>{% if r.name %}{{ r.name }}{% else %}מפלס <bdi dir="ltr">{{ r.level }}</bdi>{% endif %}</b>{% if r.level %}{% if r.name %}<span>מפלס <bdi dir="ltr">{{ r.level }}</bdi></span>{% endif %}{% if r.abs %}<span title="{{ r.abs_from }}"><bdi dir="ltr">{{ r.abs }}</bdi> מעל פני הים</span>{% else %}<small>גובה מעל פני הים לא כתוב בתוכנית</small>{% endif %}{% endif %}</span>
 <div>{% for p in r.plans %}{{ chip(p) }}{% endfor %}</div></div>{% endmacro %}
 """
@@ -82,6 +88,7 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 {% if show == 'ask' %}<section class="pl-box"><h2>תוכניות עם שאלות לבירור</h2><p class="note">המסמכים האלה כבר כאן. בתוך כל אחד נמצא דבר שצריך לברר מול מי שהוציא אותו.</p>
 {% for p in plans if p.issues or p.recheck %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.kind, place(p.building_id), p.sub]|select|join(' · ') }}</small>{% for i in p.issues %}<br><small>{{ i['text'] }}</small>{% endfor %}{% if p.recheck %}<br><small>לבדוק התאמה: {{ p.recheck }}</small>{% endif %}</span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}
 {% if show == 'new' %}<section class="pl-box"><h2>התחלפו השבוע</h2>{% for p in plans if p.fresh %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small></span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}
+{% for x in keys %}{{ key_of(x, trade == x.discipline) }}{% endfor %}
 {% for x in index_notes %}<a class="pl-box in-mini" href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}"><b>אינדקס {{ x.discipline }}: {{ x.have }} מתוך {{ x.n }} תוכניות נמצאות כאן</b>{% if x.missing or x.old %}<br>{% if x.missing %}{{ 'אחת חסרה' if x.missing == 1 else x.missing ~ ' חסרות' }}{% endif %}{% if x.old %}{{ ', ' if x.missing }}{{ 'אחת לא מעודכנת' if x.old == 1 else x.old ~ ' לא מעודכנות' }}{% endif %}{% endif %}</a>{% endfor %}
 {% if v and v.n %}
 {% if v.up %}<div class="pl-air">{% for r in v.up %}{% set loop_no = loop.index %}{{ floor(r) }}{% endfor %}</div>{% endif %}
@@ -103,10 +110,12 @@ fetch(f.action,{method:'POST',body:d,credentials:'same-origin'}).then(function(r
 <p class="note">הפרטים נקראים מתוך הקובץ. מהדורה חדשה נכנסת לתוקף רק אחרי אישור מפקח, והקודמת נשמרת.</p></section>{% endif %}
 {% if mine %}<section class="pl-box"><h2>קבצים שהעליתי</h2>{% for e in mine %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b><br><small class="note">{{ e.sub }}{% if e.note %} · {{ e.note }}{% endif %}</small></span><span class="pill {{ e.css }}">{{ e.state }}</span></div>{% endfor %}</section>{% endif %}
 {% if cancelled %}<details><summary>תוכניות שבוטלו ({{ cancelled|length }})</summary><div class="pl-set">{% for p in cancelled %}{{ chip(p) }}{% endfor %}</div></details>{% endif %}
-</div>"""
+</div>""" + FINE_JS
 
 DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id'], b=p['building_id']) }}">→ לכל התוכניות</a></p>
-{% if issues or remarks %}<section class="pl-box pl-ask" role="note"><h2>יש לבדוק לפני שימוש</h2><ul>{% for i in issues %}<li>{{ i['text'] }}{% if i['for_order'] %} <span class="pill check">לברר לפני הזמנה</span>{% endif %}{% if may_task %} · <a href="{{ url_for('task_view', task_id=i['task_id']) }}">למשימה</a>{% endif %}</li>{% endfor %}{% for x in remarks %}<li>{{ x }}</li>{% endfor %}</ul></section>{% endif %}
+{% if issues or remarks %}<section class="pl-box pl-ask" role="note"><h2>יש לבדוק לפני שימוש</h2><ul>{% for i in issues %}<li>{{ i['text'] }}{% if i['for_order'] %} <span class="pill check">לברר לפני הזמנה</span>{% endif %}{% if may_task %} · <a href="{{ url_for('task_view', task_id=i['task_id']) }}">למשימה</a>{% endif %}</li>{% endfor %}{% for x in remarks %}<li>{{ x }}</li>{% endfor %}</ul>{% if manage and x and asks(x) %}<form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form>{% endif %}</section>{% endif %}
+{% if fine %}<section class="pl-box"><p><b>אושר כתקין{{ ' על ידי ' ~ fine.by if fine.by }}:</b> {{ fine.texts|join('; ') }}</p>{% if manage %}<form method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button class="secondary" name="action" value="not_fine">החזרת הסימון</button></form>{% endif %}</section>{% endif %}
+{% for k in keys %}{{ key_of(k, True) }}{% endfor %}
 <section class="pl-box"><div>{% if p['cancelled_at'] %}<span class="pill check">בוטלה</span>{% endif %}{{ pills(x) if x }}</div>
 <h2>{{ p['title'] }}</h2><dl class="pl-facts">{% for k, val in facts if val %}<div><dt>{{ k }}</dt><dd><bdi>{{ val }}</bdi></dd></div>{% endfor %}</dl>
 {% if cur %}<div class="pl-acts"><a class="btn" href="{{ url_for('plan_open', edition_id=cur['id']) }}" target="_blank" rel="noopener">פתיחת המהדורה שבתוקף</a>{% for f in files.get(cur['id'], []) %}<a href="{{ url_for('plan_edition_file', edition_id=cur['id'], f=f['id']) }}">{{ f['ext'][1:]|upper }}</a>{% endfor %}</div>
@@ -293,10 +302,11 @@ SHEET_PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="ut
 header{position:fixed;inset:0 0 auto 0;z-index:3;background:#0F2B40;color:#fff;padding:.55rem .8rem;display:flex;gap:.8rem;align-items:center}header b{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}header a{color:#fff;white-space:nowrap}
 #v{position:absolute;inset:0;isolation:isolate;z-index:0;touch-action:none;overflow:hidden;direction:ltr;cursor:grab}#v img{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
 #ask{position:fixed;inset:3.25rem 0 auto 0;z-index:3;background:#FFF0DC;color:#6E3900;border-bottom:2px solid #D9730D;max-height:45vh;overflow:auto}#ask summary,#ask p{margin:0;padding:.6rem .8rem}#ask summary{cursor:pointer;min-height:1.6rem}#ask ul{margin:0;padding:0 1.8rem .7rem .8rem}#ask li{margin-bottom:.3rem}
+#ask form{padding:0 .8rem .6rem}#ask button{min-height:2.75rem;padding:.3rem 1rem;border:1px solid #6E3900;border-radius:999px;background:#fff;color:#6E3900;font:inherit;font-weight:600}
 #say{position:fixed;inset:auto 0 1rem 0;margin:auto;width:fit-content;max-width:90%;z-index:3;background:#0F2B40;color:#fff;border-radius:1rem;padding:.4rem .9rem}#say:empty{display:none}#say.big{inset:40% 0 auto 0;text-align:center;padding:1rem 1.4rem}#say a{color:#fff;font-weight:700;display:inline-block;padding:.6rem}
 #zoom{position:fixed;left:.8rem;bottom:4rem;z-index:3;display:grid;gap:.5rem}#zoom button,#pages button{min-width:2.9rem;height:2.9rem;border-radius:50%;border:0;background:#0F2B40;color:#fff;font-size:1.4rem}#pages{position:fixed;right:.8rem;bottom:4rem;z-index:3;display:flex;gap:.5rem;align-items:center}#pages[hidden]{display:none}</style></head><body>
 <header{% if bare %} style="display:none"{% endif %}><a href="{{ back }}" target="_top">→ חזרה</a><b>{{ title }}</b><a href="{{ url_for('plan_edition_file', edition_id=e['id']) }}">הקובץ המקורי</a></header>
-{% if concerns %}{% set many = concerns|length > 1 or concerns[0]|length > 110 %}<{{ 'details' if many else 'div' }} id="ask"{% if bare %} style="top:0"{% endif %}><{{ 'summary' if many else 'p' }}><b>לבדוק לפני שימוש:</b> {{ concerns[0]|truncate(110) }}{% if concerns|length > 1 %} · <u>ועוד {{ concerns|length - 1 }}</u>{% endif %}</{{ 'summary' if many else 'p' }}>{% if many %}<ul>{% for x in concerns %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}</{{ 'details' if many else 'div' }}>{% endif %}
+{% if concerns %}{% set many = concerns|length > 1 or concerns[0]|length > 110 %}<{{ 'details' if many else 'div' }} id="ask"{% if bare %} style="top:0"{% endif %}><{{ 'summary' if many else 'p' }}><b>לבדוק לפני שימוש:</b> {{ concerns[0]|truncate(110) }}{% if concerns|length > 1 %} · <u>ועוד {{ concerns|length - 1 }}</u>{% endif %}</{{ 'summary' if many else 'p' }}>{% if many %}<ul>{% for x in concerns %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}{% if may_fine %}<form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=e['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form>{% endif %}</{{ 'details' if many else 'div' }}>{% endif %}
 <div id="v" role="img" aria-label="{{ title }}"></div><div id="zoom"><button aria-label="הגדלה" data-z="1.6">+</button><button aria-label="הקטנה" data-z="0.625">−</button><button aria-label="כל הגיליון" data-z="0">⤢</button></div>
 <div id="pages" hidden><button aria-label="העמוד הקודם" data-p="-1">›</button><span></span><button aria-label="העמוד הבא" data-p="1">‹</button></div><div id="say" role="status">מכינים את התוכנית לצפייה…</div>
 <script>(function(){
@@ -327,7 +337,7 @@ v.onpointerup=v.onpointercancel=function(e){delete fingers[e.pointerId]};
 v.ondblclick=function(e){zoom(2.5,e.clientX,e.clientY)};v.addEventListener('wheel',function(e){e.preventDefault();zoom(e.deltaY<0?1.2:1/1.2,e.clientX,e.clientY)},{passive:false});
 document.getElementById('zoom').onclick=function(e){var z=e.target.dataset.z;if(!z||!S)return;+z?zoom(+z,innerWidth/2,(innerHeight+top0)/2):home()};
 pg.onclick=function(e){var n=page+(+e.target.dataset.p||0);if(n==page||n<0||n>=+pg.dataset.n)return;page=n;S=null;s=0;for(var k in shown)shown[k].remove();shown={};got={};ask()};
-addEventListener('resize',function(){if(S)home()});ask()})()</script></body></html>"""
+addEventListener('resize',function(){if(S)home()});ask()})()</script>""" + FINE_JS + """</body></html>"""
 
 
 def plans_view(site_id):
@@ -380,7 +390,7 @@ def plans_view(site_id):
         for e in P.db().execute("SELECT * FROM plan_editions WHERE site_id=? AND uploaded_by_id=? ORDER BY id DESC LIMIT 20", (site_id, me["id"]))]
     reading = P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0]
     return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, s=s, scan=P.scan_state(P.db().execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()) if manage and drive_storage.can_read() else {"kind": "none"}, views=blds, b=b, every=every, place=place, shared=shared, total=sum(trades.values()), trades=trades, trade=trade, v=P.building_view(site_id, b, plans, len(blds) > 1) if b["id"] else None, plans=plans,
-                       index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], asks=_asks, manage=manage, new_ids=new_ids, new_docs={x["doc_id"] for x in news if x["doc_id"]}, intake=I.progress(site_id) if manage else None, counts=counts, show=show, clear=[x for x in waiting if not x["doubts"]], unsure=[x for x in waiting if x["doubts"]], gone=gone, gone_words=P.GONE, review=review, reading=reading, discs=discs,
+                       keys=P.legends(site_id, trade) if not show else [], index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], asks=_asks, manage=manage, new_ids=new_ids, new_docs={x["doc_id"] for x in news if x["doc_id"]}, intake=I.progress(site_id) if manage else None, counts=counts, show=show, clear=[x for x in waiting if not x["doubts"]], unsure=[x for x in waiting if x["doubts"]], gone=gone, gone_words=P.GONE, review=review, reading=reading, discs=discs,
                        all_discs=P.core.PLAN_DISCIPLINES, mine=mine, cancelled=[p for p in everything if p["cancelled"]] if manage else [])
 
 
@@ -413,7 +423,7 @@ def plan_open(edition_id):
     """Opens a plan: on a phone, or when it is not the last edition or a question about it is open, in the app's own viewer; elsewhere the file itself."""
     e = _open_edition(edition_id)
     phone = re.search(r"Android|iPhone|iPad|Mobile", request.headers.get("User-Agent", ""))
-    phone = phone or P.questions(e) or P.newer_words(e)  # the file itself cannot say what has to be checked in it
+    phone = phone or P.concerns(e) or P.newer_words(e)  # the file itself cannot say what has to be checked in it
     return redirect(url_for("plan_sheet" if phone and e["ext"] == ".pdf" and e["sha256"] else "plan_edition_file", edition_id=edition_id))
 
 
@@ -438,7 +448,7 @@ def plan_sheet(edition_id):
     e = _open_edition(edition_id)
     if e["ext"] != ".pdf" or not e["sha256"]:
         return redirect(url_for("plan_edition_file", edition_id=edition_id))
-    return render_template_string(SHEET_PAGE, e=e, bare=request.args.get("bare"), title=R.clean(e["title"] or e["original_name"]), back=_back_to(e), concerns=[x for x in [P.newer_words(e)] if x] + P.concerns(e))
+    return render_template_string(SHEET_PAGE, e=e, bare=request.args.get("bare"), title=R.clean(e["title"] or e["original_name"]), back=_back_to(e), may_fine=bool(P.concerns(e)) and P.can_manage(P.core.current_contact(), e["site_id"]), concerns=[x for x in [P.newer_words(e)] if x] + P.concerns(e))
 
 
 def _page_no():
@@ -540,7 +550,13 @@ def plan_doc_view(doc_id):
              ("מספר דוח", ", ".join(f["report_nos"]))]
     return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, editions=eds, updates={e["id"] for e in eds if P.is_update(e, eds)}, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
                        index=next((c for c in P.index_checks(p["site_id"]) if c["doc_id"] == doc_id), None) if p["kind"] == R.INDEX else None,
-                       asks=_asks, by_itself=P.BY_ITSELF, first=P.FIRST, last=x["latest"]["id"] if x else None, drive_link=P.drive_link, remarks=[t for t in [P.newer_words(cur)] if t] + P.concerns(cur, []) if cur else P.concerns(eds[0], []), issues=x["issues"] if x else [], labels=P.STATE_LABEL, css=STATE_CSS, may_task=P.core.may_open(me, p["site_id"], "site_view"))
+                       keys=[k for k in P.legends(p["site_id"]) if k["doc_id"] == doc_id] if p["kind"] == R.INDEX else [], fine=_fine(x["latest"]) if x else None, asks=_asks, by_itself=P.BY_ITSELF, first=P.FIRST, last=x["latest"]["id"] if x else None, drive_link=P.drive_link, remarks=[t for t in [P.newer_words(cur)] if t] + P.concerns(cur, []) if cur else P.concerns(eds[0], []), issues=x["issues"] if x else [], labels=P.STATE_LABEL, css=STATE_CSS, may_task=P.core.may_open(me, p["site_id"], "site_view"))
+
+
+def _fine(e):
+    """What a person found right on an edition: {texts, by}, or None."""
+    hints = json.loads(e["hints"] or "{}")
+    return {"texts": hints["fine"], "by": hints.get("fine_by") or ""} if hints.get("fine") else None
 
 
 def _asks(p):
@@ -633,6 +649,11 @@ def plan_decide(edition_id):
         P.not_old(e)
         P.db().commit()
         return redirect(url_for("plan_review", edition_id=edition_id))
+    elif action in ("fine", "not_fine"):
+        (P.mark_fine if action == "fine" else P.unmark_fine)(e)
+        P.db().commit()
+        if request.form.get("quiet"):
+            return jsonify(ok=True)
     elif action == "undo" and e["state"] in ("current", "rejected"):
         P.undo(e)
         flash("ההחלטה בוטלה. המהדורה מחכה לאישור")

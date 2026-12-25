@@ -85,6 +85,7 @@ OFFICE_COMMON = {"הנדסת", "הנדסה", "מהנדסים", "מהנדס", "א
                  "ייעוץ", "יעוץ", "תכנון", "ושות", "קונסטרוקציה", "קונסטרוקטור", "אינסטלציה", "engineering", "engineers", "architects"}  # in many offices' names
 DEFAULT_LINKS = [["אדריכל", "רשימה", ""], ["אדריכל", "נספח", ""]]
 STALE_READ_MINUTES = 20
+SMALL_PDF = 3 * 1024 * 1024  # up to here a file's own text is looked at on the way
 RETRY_MINUTES = 5      # a file the reading service did not answer for is tried again after this long
 WAIT_LIMIT_MINUTES = 45  # a file that found no free memory for this long goes to a person
 SCAN_EVERY_MINUTES = 55
@@ -477,6 +478,7 @@ def read_waiting():
             e = _claim()
             if e is None:
                 first_in_force()
+                read_legends()
                 return
             if e:
                 down = 0 if read_edition(e) else down + 1
@@ -491,7 +493,7 @@ def kick_reader():
         first_in_force()
         return
     first_in_force()
-    n = db().execute("SELECT COUNT(*) FROM (SELECT 1 FROM plan_editions WHERE state='reading' LIMIT ?)", (READERS,)).fetchone()[0]
+    n = db().execute("SELECT COUNT(*) FROM (SELECT 1 FROM plan_editions WHERE state='reading' LIMIT ?)", (READERS,)).fetchone()[0] or int(bool(_legends_to_read()))
     if not n or stopped():
         return
     with _reader_lock:
@@ -500,6 +502,55 @@ def kick_reader():
             t = threading.Thread(target=keep_reading, name="plan-reader", daemon=True)
             _readers.append(t)
             t.start()
+
+
+_legend_try = [0.0]  # when the last try failed: another one only after RETRY_MINUTES
+
+
+def _legends_to_read():
+    if not plan_reader.available() or reader_paused_until() or time.time() - _legend_try[0] < RETRY_MINUTES * 60:
+        return []
+    return [e for e in _index_editions() if e["ext"] == ".pdf" and e["sha256"] and plan_reader.legend_before(e["sha256"]) is None]
+
+
+def read_legends():
+    """Reads the key to the letters in the drawings' numbers, once for each planner's index."""
+    if stopped():
+        return
+    for e in _legends_to_read():
+        try:
+            data = edition_bytes(e)
+            if data is None:
+                continue
+            (plan_reader.read if core.app.config.get("TESTING") else plan_reader.read_apart)(data, plan_reader.LEGEND, "")
+        except (plan_reader.NoSecondTry, plan_reader.TooHeavy) as exc:
+            core.app.logger.warning("the key of index %s cannot be read: %s", e["id"], exc)
+            plan_reader.keep_legend(e["sha256"], {"groups": []})
+        except Exception as exc:
+            core.app.logger.warning("the key of index %s was not read: %s", e["id"], exc)
+            _legend_try[0] = time.time()
+            return
+
+
+def legends(site_id, trade=""):
+    """What the letters in the drawings' numbers mean, as each planner wrote in their index: [{discipline, doc_id, groups}]"""
+    out = []
+    for e in _index_editions(site_id):
+        key = plan_reader.legend_before(e["sha256"]) or {}
+        groups = [{"title": R.clean(g.get("title")).strip(":. "), "rows": rows} for g in key.get("groups") or []
+                  if (rows := [{"code": R.clean(r.get("code")), "words": R.clean(r.get("words"))} for r in g.get("rows") or [] if R.clean(r.get("code")) and R.clean(r.get("words"))])]
+        if groups and trade in ("", e["discipline"]):
+            out.append({"discipline": e["discipline"], "doc_id": e["doc_id"], "groups": groups})
+    return out
+
+
+def _index_editions(site_id=None):
+    """The newest edition of every planner's index, with its trade."""
+    out = {}
+    for e in db().execute("""SELECT e.*, p.discipline FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id WHERE p.kind=? AND p.cancelled_at IS NULL AND e.state IN ('current','pending')
+                             AND (? IS NULL OR p.site_id=?) ORDER BY COALESCE(e.edition_date,''), e.id""", (R.INDEX, site_id, site_id)):
+        out[e["doc_id"]] = e
+    return list(out.values())
 
 
 def read_edition(e):
@@ -584,6 +635,7 @@ def copy_to_drive(eid, f):
 def edition_fields(e):
     f = R.normalize({})
     f.update(json.loads(e["fields"] or "{}"))
+    f["file_date"] = R.file_date(e["original_name"]) if "original_name" in e.keys() else ""
     return f
 
 
@@ -607,11 +659,15 @@ def office_known(site_id, name):
 
 def _identity(f, bid):
     return {"kind": f["kind"], "discipline": f["discipline"], "track": f["track"], "title": f["title"], "sheet_no": f["sheet_no"],
-            "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f)), "edition": f["edition"]}
+            "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f)), "edition": f["edition"], "items": f["items"]}
 
 
 def _docs_for_match(site_id):
-    return [{**dict(r), "floors": set(json.loads(r["floors"] or "[]"))} for r in
+    items = {}
+    for r in db().execute("""SELECT e.doc_id, e.fields FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE p.site_id=? AND p.kind='רשימה' AND p.cancelled_at IS NULL
+                             AND e.state IN ('current','pending') ORDER BY e.edition_date, e.id""", (site_id,)):
+        items[r["doc_id"]] = json.loads(r["fields"] or "{}").get("items")
+    return [{**dict(r), "floors": set(json.loads(r["floors"] or "[]")), "items": items.get(r["id"])} for r in
             db().execute("""SELECT p.*, (SELECT e.edition FROM plan_editions e WHERE e.doc_id=p.id AND e.state IN ('current','pending')
                             ORDER BY e.edition_date DESC, e.id DESC LIMIT 1) edition
                             FROM plan_docs p WHERE p.site_id=? AND p.cancelled_at IS NULL""", (site_id,))]
@@ -634,6 +690,13 @@ def place(eid, f, how="", trouble=""):
     f["track"] = f["track"] or hints.get("folder_track", "")
     if not hints.get("kind"):
         f["kind"] = R.drawing_kind(f["kind"], f["title"], f["sheet_no"], f["discipline"], _level_of(f))
+        if R.one_item(f, e["original_name"]):
+            f.update(_as_detail(f, e))
+        if not f["edition_date"] and not f["changes"]:
+            f["edition_date"] = _date_at_top(e)
+    if f["kind"] == "רשימה" and not hints.get("title") and R.restored(f) and not re.search("שחזור|שימור", f["title"]):
+        f["title"] += " - שחזור"  # the same office has a list of the new items under the same name
+    f["file_date"] = R.file_date(e["original_name"])
     if trouble:
         reasons.append(["read", trouble])
     elif not how and not f["title"]:
@@ -792,6 +855,48 @@ def index_note(check, bid):
     return {"doc_id": check["doc_id"], "discipline": check["discipline"], "n": len(rows), "have": len(rows) - count("missing"), "missing": count("missing"), "old": count("old")}
 
 
+def _date_at_top(e):
+    """The date at the head of a small PDF that is on this disk, by its own text; '' when there is none."""
+    path = os.path.join(core.UPLOAD_DIR, *(e["file_path"] or "").replace("\\", "/").split("/")) if e["file_path"] else ""
+    if e["ext"] != ".pdf" or not path or not os.path.exists(path) or os.path.getsize(path) > SMALL_PDF:
+        return ""
+    try:
+        with open(path, "rb") as fh:
+            return R.date_at_top(plan_reader.pdf_text(fh.read(), 1))
+    except Exception as exc:  # a damaged file: the date stays unknown
+        core.app.logger.warning("no text in plan %s: %s", e["id"], exc)
+        return ""
+
+
+def missing_dates():
+    """Editions already taken in with no date, when the file does write one: a date with the month's name was not understood before."""
+    d = db()
+    for e in d.execute("SELECT * FROM plan_editions WHERE read_how='claude' AND COALESCE(edition_date,'')='' AND state IN ('current','pending','replaced')").fetchall():
+        f, raw = edition_fields(e), plan_reader.read_before(e["sha256"])
+        got = R.normalize(raw, core.PLAN_DISCIPLINES) if raw else f
+        day = got["edition_date"] or ("" if got["changes"] else _date_at_top(e))
+        if day:
+            f.update(edition_date=day, doc_date=got["doc_date"] or f["doc_date"], changes=got["changes"] or f["changes"])
+            d.execute("UPDATE plan_editions SET edition_date=?, fields=? WHERE id=?", (day, json.dumps(f, ensure_ascii=False), e["id"]))
+
+
+def _as_detail(f, e):
+    """One item's page out of a list, as the detail it is, by the name its file was given."""
+    return {"kind": R.DETAIL, "title": R.clean(os.path.splitext(e["original_name"] or "")[0]) or f["title"]}
+
+
+def details_out_of_lists():
+    """Pages of one item that were taken in as a whole list, before that was told apart: they stood in the list's place."""
+    d = db()
+    for e in d.execute("""SELECT e.* FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE p.kind='רשימה' AND e.read_how='claude' AND e.state IN ('current','pending')
+                          AND NOT EXISTS (SELECT 1 FROM plan_editions x WHERE x.doc_id=e.doc_id AND x.id<>e.id)""").fetchall():
+        f = edition_fields(e)
+        if R.one_item(f, e["original_name"]):
+            f.update(_as_detail(f, e))
+            d.execute("UPDATE plan_editions SET fields=?, title=? WHERE id=?", (json.dumps(f, ensure_ascii=False), f["title"], e["id"]))
+            d.execute("UPDATE plan_docs SET kind=?, title=? WHERE id=?", (f["kind"], f["title"], e["doc_id"]))
+
+
 def _order_reasons(doc_id, eid, f):
     """An edition that is older than, or numbered the same as, one that is already here."""
     out = []
@@ -810,7 +915,8 @@ def _surely_older(f, new):
     wrongly (date_clash says so). What was issued for execution is not put aside for a later edition that was not."""
     same = lambda k, norm: norm(f[k]) == norm(new[k])
     a, b = _level_of(f), _level_of(new)
-    named = same("title", R.norm_title) and same("sheet_no", R.norm_sheet) or R.one_plan({**f, "level": a}, {**new, "level": b})
+    named = same("title", R.norm_title) and same("sheet_no", R.norm_sheet) or R.one_plan({**f, "level": a}, {**new, "level": b}) \
+        or f["kind"] == "רשימה" and R.list_trade(f["title"]) == R.list_trade(new["title"]) and bool(R.same_items(f, new))
     return bool(R.edition_order(f, new) == -1 and named and f["kind"] == new["kind"] and new["stage"] in (f["stage"], R.EXECUTION)
                 and (a is None or b is None or abs(a - b) < 0.02))
 
@@ -980,7 +1086,8 @@ def open_issues(eid, issues):
                        (e["site_id"], eid, e["doc_id"])).fetchall()
     settle_issues(e, before, {i["key"] for i in issues})
     # words the reader could not make out are no question: whoever needs them opens the file
-    fresh = [i for i in issues if i["key"] not in {b["key"] for b in before} and (i["order"] or not i["key"].startswith("read:") or R.about_version(i["key"], i["text"]))]
+    known = {b["key"] for b in before} | {r["key"] for r in d.execute("SELECT key FROM plan_issues WHERE status='fine' AND (edition_id=? OR (doc_id IS NOT NULL AND doc_id=?))", (eid, e["doc_id"]))}
+    fresh = [i for i in issues if i["key"] not in known and (i["order"] or not i["key"].startswith("read:") or R.about_version(i["key"], i["text"]))]
     if not fresh:
         return None
     today = dt.date.today().isoformat()
@@ -1243,7 +1350,45 @@ def questions(e, issues=None):
 
 def concerns(e, issues=None):
     """What is shown on an edition to whoever opens it: only what is about its version, its dates and its table of changes."""
-    return list(dict.fromkeys(questions(e, issues) + [x for x in (index_says(e), date_clash(e), *(t for t in doubts(e) if t == NO_DATE or t in GONE.values())) if x]))
+    fine = json.loads(e["hints"] or "{}").get("fine") or ()  # what a person looked at and found right
+    return [x for x in dict.fromkeys(questions(e, issues) + [index_says(e), date_clash(e), *(t for t in doubts(e) if t == NO_DATE or t in GONE.values())]) if x and x not in fine]
+
+
+def mark_fine(e):
+    """A person says that what is marked on a plan is right: the mark goes away wherever it is shown, and its question is closed
+    with its task when nothing else is asked there. A new remark, on this edition or on a later one, is marked again."""
+    d, asked = db(), open_issue_rows(e["site_id"]).get(e["doc_id"], []) if e["doc_id"] else []
+    who, tasks = _who(core.current_contact()), []
+    also = d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND state='current' AND id<>?", (e["doc_id"], e["id"])).fetchall() if e["doc_id"] else []
+    texts = {x["id"]: concerns(x, asked) for x in [e, *also]}
+    for i in asked:
+        d.execute("UPDATE plan_issues SET status='fine' WHERE id=?", (i["id"],))
+    for t in {i["task_id"] for i in asked}:
+        if not d.execute("SELECT 1 FROM plan_issues WHERE task_id=? AND status='open'", (t,)).fetchone():
+            d.execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (dt.date.today().isoformat(), t))
+            core.log_task_status(t, "בוצע", "הסימון בתוכנית אושר כתקין")
+            tasks.append(t)
+    for x in [e, *also]:
+        hints = json.loads(x["hints"] or "{}")
+        hints.update(fine=[*hints.get("fine", []), *texts[x["id"]]], fine_by=who)
+        if x["id"] == e["id"]:
+            hints.update(fine_issues=[*hints.get("fine_issues", []), *(i["id"] for i in asked)], fine_tasks=[*hints.get("fine_tasks", []), *tasks])
+        d.execute("UPDATE plan_editions SET hints=? WHERE id=?", (json.dumps(hints, ensure_ascii=False), x["id"]))
+    core.audit(e["site_id"], "סימון בתוכנית אושר כתקין", f"{e['title']}: " + "; ".join(texts[e["id"]]))
+
+
+def unmark_fine(e):
+    """The mark is shown again, and its question and task are open again."""
+    d = db()
+    for x in d.execute("SELECT * FROM plan_editions WHERE id=? OR doc_id=? AND state='current'", (e["id"], e["doc_id"])).fetchall():
+        hints = json.loads(x["hints"] or "{}")
+        for i in hints.get("fine_issues", []):
+            d.execute("UPDATE plan_issues SET status='open' WHERE id=? AND status='fine'", (i,))
+        for t in hints.get("fine_tasks", []):
+            if d.execute("UPDATE tasks SET status='פתוחה', closed_at=NULL WHERE id=? AND status='בוצע'", (t,)).rowcount:
+                core.log_task_status(t, "פתוחה", "הסימון בתוכנית הוחזר")
+        d.execute("UPDATE plan_editions SET hints=? WHERE id=?", (json.dumps({k: v for k, v in hints.items() if not k.startswith("fine")}, ensure_ascii=False), x["id"]))
+    core.audit(e["site_id"], "סימון בתוכנית הוחזר", e["title"])
 
 
 def links_of(site_id):
@@ -1895,7 +2040,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2026-12-28"  # changes when the rules of placing a file do
+RULES = "2026-12-29"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
@@ -1905,6 +2050,9 @@ def again_by_new_rules():
     d.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES ('plan_rules', ?)", (RULES,))
     d.commit()
     with _place_lock:
+        details_out_of_lists()
+        missing_dates()
+        d.commit()
         for (site_id,) in d.execute("SELECT DISTINCT site_id FROM plan_editions WHERE state='review'").fetchall():
             reconsider(site_id)
             d.commit()

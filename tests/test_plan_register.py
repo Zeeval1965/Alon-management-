@@ -33,6 +33,9 @@ class Rules(AppTestCase):
         self.assertEqual("±0.00", R.level_text(0))
         self.assertEqual("2026-07-01", R.iso_date("1.7.26"))
         self.assertEqual("", R.iso_date("31.2.26"))
+        self.assertEqual(["2023-06-20", "2026-03-01", "2023-06-20", "2023-06-20", ""], [R.iso_date(x) for x in ("20 יוני 2023", "1 במרץ, 2026", "20 June 2023", "June 20, 2023", "יוני 2023")])
+        self.assertEqual("2023-06-20", R.date_at_top(" \r\n20 יוני 2023 \r\nסימוכין: התבור 44 רשימת תגמירים"))
+        self.assertEqual("", R.date_at_top("הזמנה לפי הצעה של הקבלן מיום 20 יוני 2023"))
 
     def test_discipline_words(self):
         k = A.PLAN_DISCIPLINES
@@ -1310,6 +1313,85 @@ class Register(AppTestCase):
         with mock.patch.object(P.drive_storage, "can_read", return_value=True):
             self.assertRegex(c.get("/sites/1/plans").get_data(as_text=True), r"הדרייב נסרק לאחרונה: 25\.12\.26 \d\d:00 · 2 קבצים חדשים")
 
+    def test_a_date_with_a_months_name_is_found_also_in_plans_already_here(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("רשימת גוונים ותגמירים", "", "", "", kind="רשימה", doc_date="20 יוני 2023"), "a.pdf")
+        self.assertEqual([("2023-06-20",)], self.rows("SELECT edition_date FROM plan_editions"))
+        with A.app.app_context():
+            d = A.db()
+            for day in ("raw", "text"):  # what the reader kept says it, or the file itself does
+                e = d.execute("SELECT * FROM plan_editions").fetchone()
+                f = {**P.edition_fields(e), "edition_date": "", "doc_date": ""}
+                d.execute("UPDATE plan_editions SET edition_date='', fields=?, state='current'", (json.dumps(f),))
+                d.execute("DELETE FROM app_settings WHERE key='plan_rules'")
+                with mock.patch.object(plan_reader, "read_before", return_value={"doc_date": "20 יוני 2023" if day == "raw" else ""}), mock.patch.object(plan_reader, "pdf_text", return_value="\n20 יוני 2023\nסימוכין"):
+                    P.again_by_new_rules()
+                self.assertEqual("2023-06-20", d.execute("SELECT edition_date FROM plan_editions").fetchone()[0])
+
+    def test_a_mark_found_right_goes_away(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("תקרה +4.50", "+4.50", "05", "3", edition_date="01.06.26", mismatches=[{"text": "במהדורה 3 כתובים שני תאריכים", "before_order": False}]), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("תקרה +7.80", "+7.80", "06", "1"), "b.pdf")  # no date in it
+        page = lambda url: c.get(url).get_data(as_text=True)
+        marked = lambda: [page(u).count("סוגיה אחת לבדיקה") for u in ("/sites/1/plans", "/sites/1/plans/list")]
+        self.assertEqual([2, 2], marked())
+        self.assertTrue(c.get("/plan-editions/2/open").headers["Location"].endswith("/sheet"))
+        self.assertEqual({"ok": True}, c.post("/plan-editions/1/decide", data={"action": "fine", "quiet": "1"}).get_json())
+        self.assertEqual([1, 1], marked())
+        self.assertEqual([("fine", "בוצע")], self.rows("SELECT i.status, t.status FROM plan_issues i JOIN tasks t ON t.id=i.task_id"))
+        c.post("/plan-editions/2/decide", data={"action": "fine"})
+        self.assertEqual([0, 0], marked())
+        self.assertNotIn("לבדוק לפני שימוש", page("/plan-editions/2/sheet"))
+        self.assertIn("אושר כתקין", page("/plan-docs/1"))
+        c.post("/plan-editions/1/decide", data={"action": "not_fine"})
+        self.assertEqual([1, 1], marked())
+        self.assertEqual([("open", "פתוחה")], self.rows("SELECT i.status, t.status FROM plan_issues i JOIN tasks t ON t.id=i.task_id"))
+
+    def test_the_key_of_an_index_is_shown_with_its_plans(self):
+        c = self.login("sup@test")
+        self.send(c, sheet("אינדקס תוכניות", kind=R.INDEX, discipline="אינסטלציה", edition_date="04.08.26", sheets=[{"no": "GF-PL-S", "title": "קומת קרקע", "edition": "3", "date": "04.08.26"}]), "index.pdf")
+        self.confirm(c, 1)
+        page = lambda url: c.get(url).get_data(as_text=True)
+        self.assertNotIn("מקרא", page("/sites/1/plans"))
+        key = {"groups": [{"title": "1. ראשי תיבות לקביעת מספר תכנית:", "rows": [{"code": "BM", "words": "מרתף"}, {"code": "", "words": "x"}]}, {"title": "ריק", "rows": []}]}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(plan_reader, "CACHE_DIR", root), mock.patch.object(plan_reader, "available", return_value=True), \
+                mock.patch.object(plan_reader, "_pdf_content", return_value=([], "")), mock.patch.object(plan_reader, "ask_claude", return_value=key) as asked, \
+                mock.patch.object(plan_reader, "read", side_effect=lambda data, ext, hint="": (plan_reader._read_legend(data), "claude")):
+            with A.app.app_context():
+                P.read_legends()
+                P.read_legends()
+            self.assertEqual(1, asked.call_count)
+            for url in ("/sites/1/plans", "/plan-docs/1"):
+                for words in ("מקרא למספרי התוכניות, אינסטלציה", "מרתף", "ראשי תיבות לקביעת מספר תכנית"):
+                    self.assertIn(words, page(url))
+            self.assertNotIn("ריק", page("/plan-docs/1"))
+
+    def test_of_every_list_only_the_last_edition_is_kept(self):
+        """The real case: a door's page and two restoration lists, each called 'carpentry list' too, and three editions of the list of new doors."""
+        new = [{"code": f"נ-{i:02}B", "description": "דלת פנים"} for i in range(1, 30)]
+        old = [{"code": x, "description": "חלון משוחזר"} for x in ("ח-01א", "ח-01ב", "ח-02", "ח-03", "ד-01א", "ד-04")]
+        c = self.login("sup@test")
+        lst = lambda title, edition, day, items, floors=(), no="": sheet(title, "", no, edition, kind="רשימה", edition_date=day, items=items, floors=list(floors))
+        door, wood, wood_new = lst("רשימת נגרות", "", "15.07.26", [{"code": "T/04", "description": "דלת"}], ["קומת קרקע"], "T/04"), lst("רשימת נגרות", "", "", old, ["קומה 1"]), lst("רשימת נגרות", "", "", old[:5], ["קומת קרקע"])
+        with mock.patch.object(R, "one_item", return_value=False):  # as it was taken in before
+            self.send(c, door, "דלת 04 עדכון פרט.pdf")
+            self.confirm(c, 1)
+            self.send(c, wood, "wood list 16-03-26.pdf")
+            self.send(c, lst("רשימות נגרות", "21", "12.03.26", new, ["קומה 2"]), "נגרות שימור.pdf")
+        self.send(c, lst("רשימות נגרות", "26", "30.07.26", new + [{"code": "נ-35B", "description": "ארון"}], ["קומה 1"]), "רשימת נגרות.pdf")
+        self.send(c, wood_new, "wood list 11-05-26.pdf")
+        with A.app.app_context():
+            A.db().execute("DELETE FROM app_settings WHERE key='plan_rules'")
+            P.again_by_new_rules()
+            with mock.patch.object(P, "FIRST_BY_ITSELF", True):
+                P.first_in_force()
+        self.assertEqual([("דלת 04 עדכון פרט", R.DETAIL, "דלת 04 עדכון פרט.pdf"), ("רשימות נגרות", "רשימה", "רשימת נגרות.pdf"), ("רשימת נגרות - שחזור", "רשימה", "wood list 11-05-26.pdf")],
+                         sorted(self.rows("SELECT p.title, p.kind, e.original_name FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id WHERE e.state='current'")))
+        self.assertEqual([("replaced", 2)], self.rows("SELECT state, COUNT(*) FROM plan_editions WHERE state<>'current' GROUP BY state"))
+        self.assertEqual("2026-05-11", R.file_date("Rambam 14 wood list 11-05-26.pdf"))
+        self.assertEqual("", R.file_date("ST-04-05-06.pdf"))
+
     def test_the_place_looked_at_is_drawn_first(self):
         import plan_view as V
         level = {"i": 3, "w": 10240, "h": 2632}
@@ -1330,7 +1412,7 @@ class Register(AppTestCase):
         page.rect(3000, 100, 300, 300, fill=1)  # low on the right
         page.save()
         c = self.login("sup@test")
-        self.send(c, sheet("תקרה", "+4.50", "1"), "Sheet-\ufffdתקרה.pdf", data=buf.getvalue())
+        self.send(c, sheet("תקרה", "+4.50", "1", edition_date="01.06.26"), "Sheet-\ufffdתקרה.pdf", data=buf.getvalue())
         phone = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) Mobile"}
         self.assertTrue(c.get("/plan-editions/1/open", headers=phone).headers["Location"].endswith("/plan-editions/1/sheet"))
         self.assertTrue(c.get("/plan-editions/1/open").headers["Location"].endswith("/plan-editions/1/file"))
