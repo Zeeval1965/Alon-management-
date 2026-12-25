@@ -8833,7 +8833,7 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
 {% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
 {% else %}<b class="site-name">{{ brand }}</b>{% endif %}
-{% if side or app_admin_url or home_url %}<nav class="side" aria-label="תפריט האתר">{% if not side and home_url %}<a href="{{ home_url }}">לוח בקרה</a>{% endif %}{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt{{ ' news' if it['news'] }}"{% if it['news'] %} role="img" aria-label="יש עדכון, {{ it['count'] }}" title="יש עדכון"{% endif %}>{{ it['count'] if it['count'] < 100 else '99+' }}</span>{% endif %}</a>{% endfor %}
+{% if side or app_admin_url %}<nav class="side" aria-label="תפריט האתר">{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt{{ ' news' if it['news'] }}"{% if it['news'] %} role="img" aria-label="יש עדכון, {{ it['count'] }}" title="יש עדכון"{% endif %}>{{ it['count'] if it['count'] < 100 else '99+' }}</span>{% endif %}</a>{% endfor %}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
 <div class="fsz" role="group" aria-label="גודל טקסט"><button type="button" onclick="fsStep(-1)" title="הקטנת טקסט" aria-label="הקטנת טקסט">א-</button><button type="button" class="big" onclick="fsStep(1)" title="הגדלת טקסט" aria-label="הגדלת טקסט">א+</button></div>
 <script>function fsStep(d){var h=document.documentElement,c=parseInt(h.getAttribute("data-fs")||(matchMedia("(max-width:640px)").matches?"2":"3"),10),n=Math.max(1,Math.min(5,c+d));h.setAttribute("data-fs",n);try{localStorage.setItem("fs",n)}catch(e){}}</script>
@@ -9189,8 +9189,6 @@ def _side_menu():
         home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("choose_site")
     if me["is_admin"]:
         # the administrator's home (option א of the site structure by role): first in the menu, and the logo
-        if not side:
-            side.append({"group": "", "label": "לוח בקרה", "url": home_url, "on": False, "count": 0})
         side.insert(0, {"group": "", "label": "בית", "url": url_for("sites"), "on": request.endpoint == "sites", "count": 0})
         home_url = url_for("sites")
     groups = []

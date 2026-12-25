@@ -89,7 +89,6 @@ class AdminMenuTests(AppTestCase):
         html = c.get(f"/meetings/{mid}/view").get_data(as_text=True)
         self.assertIn(f'href="/sites/{other}/today">היום', html)
         self.assertIn(f'/sites/{other}/manage', html)
-        self.assertIn(f'href="/sites/{other}">לוח בקרה', c.get("/admin").get_data(as_text=True))
 
     def test_site_switch_is_remembered_for_the_next_sign_in(self):
         with A.app.app_context():
@@ -121,6 +120,25 @@ class AdminMenuTests(AppTestCase):
         self.assertNotIn("כלי מנהל", admin)
         sup = self.login("sup@test").get("/sites/1").get_data(as_text=True)
         self.assertNotIn("ניהול כללי", sup)
+
+    def test_dashboard_is_in_the_menu_only_inside_a_site(self):
+        with A.app.app_context():
+            d = A.db()
+            other = d.execute("INSERT INTO sites(name) VALUES ('אתר שני')").lastrowid
+            sup = d.execute("SELECT id FROM contacts WHERE email='sup@test'").fetchone()[0]
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?, 'מפקח')", (other, sup))
+            d.commit()
+
+        def bar(c, path):
+            html = c.get(path).get_data(as_text=True)
+            return html[html.index('<header class="top">'):html.index("</header>")]
+        admin, sup = self.login("admin@test"), self.login("sup@test")
+        for c in (admin, sup):
+            c.get("/sites/1")  # a site was open before
+        for c, path in ((admin, "/"), (admin, "/admin"), (admin, "/my-items"), (sup, "/choose-site"), (sup, "/my-items")):
+            self.assertNotIn("לוח בקרה", bar(c, path), path)
+        self.assertNotIn('<nav class="side"', bar(sup, "/choose-site"))  # no empty menu
+        self.assertIn('href="/">בית', bar(admin, "/admin"))
 
     def test_all_sites_items_link_is_for_the_administrator_only(self):
         with A.app.app_context():
