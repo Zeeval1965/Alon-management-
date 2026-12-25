@@ -24,8 +24,24 @@ class HeaderSiteTests(AppTestCase):
     def test_site_page_names_its_site(self):
         c = self.login("admin@test")
         picker = self._picker(c.get(f"/sites/{self.other}").get_data(as_text=True))
-        self.assertNotIn("כל האתרים · ניהול כללי", picker)
         self.assertIn(f'<option value="{self.other}" selected>', picker)
+        self.assertEqual(picker.count("selected"), 1)
+
+    def test_administrator_goes_back_to_all_sites_from_the_picker(self):
+        c = self.login("admin@test")
+        picker = self._picker(c.get(f"/sites/{self.other}").get_data(as_text=True))
+        self.assertIn('<option value="all">כל האתרים · ניהול כללי</option>', picker)
+        self.assertEqual(c.get("/switch-site?to=all").headers["Location"], "/")
+
+    def test_all_sites_choice_is_for_the_administrator_only(self):
+        with A.app.app_context():
+            d = A.db()
+            sup = d.execute("SELECT id FROM contacts WHERE email='sup@test'").fetchone()[0]
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?, 'מפקח')", (self.other, sup))
+            d.commit()
+        c = self.login("sup@test")
+        self.assertNotIn("כל האתרים", self._picker(c.get("/sites/1").get_data(as_text=True)))
+        self.assertEqual(c.get("/switch-site?to=all").status_code, 403)
 
 
 class AdminScreensFollowTheSiteTests(AppTestCase):

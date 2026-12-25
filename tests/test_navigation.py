@@ -115,7 +115,7 @@ class AdminMenuTests(AppTestCase):
 
     def test_main_bar_is_trimmed(self):
         admin = self.login("admin@test").get("/sites/1").get_data(as_text=True)
-        self.assertIn("ניהול כללי", admin)
+        self.assertNotIn('href="/admin"', admin[admin.index('<nav class="side"'):admin.index("</header>")])
         self.assertNotIn("ייבוא אנשי קשר", admin)
         self.assertNotIn("כלי מנהל", admin)
         sup = self.login("sup@test").get("/sites/1").get_data(as_text=True)
@@ -147,7 +147,12 @@ class AdminMenuTests(AppTestCase):
             sup = d.execute("SELECT id FROM contacts WHERE email='sup@test'").fetchone()[0]
             d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?, 'מפקח')", (other, sup))
             d.commit()
-        self.assertIn("הפריטים שלי מכל האתרים", self.login("admin@test").get("/sites/1").get_data(as_text=True))
+        admin = self.login("admin@test")
+        for path, shown in (("/", True), ("/admin", True), ("/my-items", True), ("/sites/1", False), ("/sites/1/today", False)):
+            html = admin.get(path).get_data(as_text=True)  # in the general mode only, never inside a site
+            nav = html[html.index('<nav class="side"'):html.index("</header>")]
+            for link in ('href="/my-items"', 'href="/admin"'):
+                (self.assertIn if shown else self.assertNotIn)(link, nav, path)
         c = self.login("sup@test")
         for path in ("/sites/1", f"/sites/{other}", "/choose-site"):
             self.assertNotIn("הפריטים שלי מכל האתרים", c.get(path).get_data(as_text=True), path)
