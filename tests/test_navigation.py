@@ -122,6 +122,18 @@ class AdminMenuTests(AppTestCase):
         sup = self.login("sup@test").get("/sites/1").get_data(as_text=True)
         self.assertNotIn("ניהול כללי", sup)
 
+    def test_all_sites_items_link_is_for_the_administrator_only(self):
+        with A.app.app_context():
+            d = A.db()
+            other = d.execute("INSERT INTO sites(name) VALUES ('אתר שני')").lastrowid
+            sup = d.execute("SELECT id FROM contacts WHERE email='sup@test'").fetchone()[0]
+            d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?, 'מפקח')", (other, sup))
+            d.commit()
+        self.assertIn("הפריטים שלי מכל האתרים", self.login("admin@test").get("/sites/1").get_data(as_text=True))
+        c = self.login("sup@test")
+        for path in ("/sites/1", f"/sites/{other}", "/choose-site"):
+            self.assertNotIn("הפריטים שלי מכל האתרים", c.get(path).get_data(as_text=True), path)
+
 
 if __name__ == "__main__":
     unittest.main()

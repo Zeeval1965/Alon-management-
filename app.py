@@ -4092,7 +4092,7 @@ def choose_site():
                       "awaiting": protocols_waiting(x["id"]) if can_approve_protocols(me, x["id"]) else 0})
     return page("בחירת אתר", """
 {% if cards %}<p class="note">יש לך גישה ליותר מאתר אחד. בחר את האתר שברצונך לראות. אפשר לעבור אתר בכל רגע מהפס העליון.</p>
-<p><a href="{{ url_for('my_items') }}">הפריטים שלי מכל האתרים ←</a></p>
+{% if is_admin %}<p><a href="{{ url_for('my_items') }}">הפריטים שלי מכל האתרים ←</a></p>{% endif %}
 <div class="sitepick">{% for c in cards %}<a href="{{ url_for('switch_site', to=c.id) }}"><b>{{ c.name }}</b>
 <span>{{ c.roles|join(', ') }}{% if c.manage %} · ניהול{% endif %}</span>
 {% if c.awaiting %}<span style="color:#C62828;font-weight:700">● {{ 'פרוטוקול חדש ממתין לאישור' if c.awaiting == 1 else c.awaiting ~ ' פרוטוקולים ממתינים לאישור' }}</span>{% endif %}
@@ -4101,7 +4101,7 @@ def choose_site():
 <style>.sitepick{display:grid;grid-template-columns:repeat(auto-fit,minmax(16.25rem,1fr));gap:14px;margin-top:12px}
 .sitepick a{display:flex;flex-direction:column;gap:4px;padding:18px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--ink);text-decoration:none;min-height:44px}
 .sitepick a:hover{border-color:#9AA3AF}.sitepick b{font-size:1.25rem}.sitepick small{color:var(--gray)}</style>
-""", cards=cards)
+""", cards=cards, is_admin=bool(me["is_admin"]))
 
 
 SITE_TAG_COLORS = ("#1565C0", "#6A1B9A", "#00695C", "#AD1457", "#4E342E", "#283593")
@@ -9175,7 +9175,7 @@ def _side_menu():
                                  "news": bool(bar_news.count(endpoint, site_id, me)),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else bar_news.count(endpoint, site_id, me)})
-    if side and len(my_sites(me)) > 1:
+    if side and me["is_admin"] and len(my_sites(me)) > 1:  # the application's administrator only (user, 25.12.2026)
         side.append({"group": "", "label": "הפריטים שלי מכל האתרים", "url": url_for("my_items"),
                      "on": request.endpoint == "my_items", "count": 0})
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
