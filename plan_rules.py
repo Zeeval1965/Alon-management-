@@ -329,6 +329,19 @@ def list_trade(title):
     return next((name for name, words in LIST_TRADES if re.search(words, clean(title).lower())), "")
 
 
+def one_plan(a, b):
+    """Whether two readings that carry one sheet number are of one plan though its name is written another way ('the ceiling
+    of the ground floor' and 'ceiling +3.81'). The numbers in the names count: sheets of two flats may share a number."""
+    gist = lambda x: " ".join(w for w in norm_title(x["title"]).split() if w != "תכנית")
+    digits = lambda x: set(re.findall(r"\d+", norm_title(x["title"])))
+    m, n = a.get("level"), b.get("level")
+    if not norm_sheet(a.get("sheet_no")) or norm_sheet(a["sheet_no"]) != norm_sheet(b.get("sheet_no")) or digits(a) != digits(b):
+        return False
+    if m is not None and n is not None and abs(m - n) >= 0.02 or a.get("floors") and b.get("floors") and not set(a["floors"]) & set(b["floors"]):
+        return False
+    return difflib.SequenceMatcher(None, gist(a), gist(b)).ratio() >= 0.6
+
+
 def match_doc(f, docs):
     """(verdict, ids, why): 'same' = an edition of that plan, 'new' = a plan not seen yet, 'doubt' = a person decides.
     f and docs carry kind, discipline, building_id, track, title, sheet_no, level, floors (a set of floor keys)."""
@@ -349,7 +362,7 @@ def match_doc(f, docs):
             sheet = norm_sheet(f["sheet_no"]) and norm_sheet(f["sheet_no"]) == norm_sheet(d["sheet_no"])
             a, b = f.get("level"), d.get("level")
             level = (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.02)
-            if sheet and (level and ratio >= 0.6 or title and title == dt_ and (a is None or b is None)):  # one reading may have missed the level
+            if sheet and (level and ratio >= 0.6 or title and title == dt_ and (a is None or b is None) or one_plan(f, d)):  # one reading may have missed the level
                 same.append(d["id"])
             elif sheet:
                 doubt.append(d["id"])

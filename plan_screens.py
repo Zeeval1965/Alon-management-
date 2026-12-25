@@ -292,14 +292,14 @@ SHEET_PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="ut
 header{position:fixed;inset:0 0 auto 0;z-index:3;background:#0F2B40;color:#fff;padding:.55rem .8rem;display:flex;gap:.8rem;align-items:center}header b{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}header a{color:#fff;white-space:nowrap}
 #v{position:absolute;inset:0;isolation:isolate;z-index:0;touch-action:none;overflow:hidden;direction:ltr;cursor:grab}#v img{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
 #ask{position:fixed;inset:3.25rem 0 auto 0;z-index:3;background:#FFF0DC;color:#6E3900;border-bottom:2px solid #D9730D;max-height:45vh;overflow:auto}#ask summary{padding:.6rem .8rem;font-weight:700;cursor:pointer;min-height:1.6rem}#ask ul{margin:0;padding:0 1.8rem .7rem .8rem}#ask li{margin-bottom:.3rem}
-#say{position:fixed;inset:auto 0 1rem 0;margin:auto;width:fit-content;max-width:90%;z-index:3;background:#0F2B40;color:#fff;border-radius:1rem;padding:.4rem .9rem}#say:empty{display:none}
+#say{position:fixed;inset:auto 0 1rem 0;margin:auto;width:fit-content;max-width:90%;z-index:3;background:#0F2B40;color:#fff;border-radius:1rem;padding:.4rem .9rem}#say:empty{display:none}#say.big{inset:40% 0 auto 0;text-align:center;padding:1rem 1.4rem}#say a{color:#fff;font-weight:700;display:inline-block;padding:.6rem}
 #zoom{position:fixed;left:.8rem;bottom:4rem;z-index:3;display:grid;gap:.5rem}#zoom button,#pages button{min-width:2.9rem;height:2.9rem;border-radius:50%;border:0;background:#0F2B40;color:#fff;font-size:1.4rem}#pages{position:fixed;right:.8rem;bottom:4rem;z-index:3;display:flex;gap:.5rem;align-items:center}#pages[hidden]{display:none}</style></head><body>
 <header{% if bare %} style="display:none"{% endif %}><a href="{{ back }}" target="_top">→ חזרה</a><b>{{ title }}</b><a href="{{ url_for('plan_edition_file', edition_id=e['id']) }}">הקובץ המקורי</a></header>
 {% if concerns %}<details id="ask"{% if bare %} style="top:0"{% endif %}><summary>{{ 'סוגיה אחת לבדיקה לפני שימוש' if concerns|length == 1 else concerns|length ~ ' סוגיות לבדיקה לפני שימוש' }}</summary><ul>{% for x in concerns %}<li>{{ x }}</li>{% endfor %}</ul></details>{% endif %}
 <div id="v" role="img" aria-label="{{ title }}"></div><div id="zoom"><button aria-label="הגדלה" data-z="1.6">+</button><button aria-label="הקטנה" data-z="0.625">−</button><button aria-label="כל הגיליון" data-z="0">⤢</button></div>
 <div id="pages" hidden><button aria-label="העמוד הקודם" data-p="-1">›</button><span></span><button aria-label="העמוד הבא" data-p="1">‹</button></div><div id="say" role="status">מכינים את התוכנית לצפייה…</div>
 <script>(function(){
-var base={{ url_for('plan_sheet', edition_id=e['id'])|tojson }},T=1024,v=document.getElementById('v'),say=document.getElementById('say'),pg=document.getElementById('pages');
+var base={{ url_for('plan_sheet', edition_id=e['id'])|tojson }},orig={{ url_for('plan_edition_file', edition_id=e['id'])|tojson }},T=1024,v=document.getElementById('v'),say=document.getElementById('say'),pg=document.getElementById('pages');
 var S=null,page=0,x=0,y=0,s=0,shown={},fingers={},top0={{ 0 if bare else 52 }},wait=0,asks=0;(function(){var a=document.getElementById('ask');if(a)top0=Math.round(a.getBoundingClientRect().bottom)})();
 function best(){return S.levels[S.levels.length-1]}
 function fit(){return Math.min(innerWidth/best().w,(innerHeight-top0)/best().h)}
@@ -314,7 +314,7 @@ function draw(){if(!S||!S.levels.length||!S.levels[0].ready)return;hold();
  for(k in shown)if(!keep[k]){shown[k].remove();delete shown[k]}}
 function zoom(f,cx,cy){if(!S||!s)return;var n=Math.max(fit()*.8,Math.min(2,s*f));x=cx-(cx-x)*n/s;y=cy-(cy-y)*n/s;s=n;draw()}
 function ask(){clearTimeout(wait);var mine=page;fetch(base+'/state?p='+page).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){if(mine!=page)return;
- if(j.failed){say.textContent='אי אפשר להציג את התוכנית כאן. אפשר לפתוח את הקובץ המקורי.';return}
+ if(j.failed){document.getElementById('zoom').style.display='none';say.className='big';say.innerHTML='הגיליון לא נפתח כאן.<br><a target="_top" href="'+orig+'">פתיחת הקובץ המקורי</a>';return}
  var first=!S&&j.levels.length&&j.levels[0].ready;if(j.levels.length&&(S||first)){S=j;first?home():draw()}
  if(j.pages>1){pg.hidden=false;pg.querySelector('span').textContent=(page+1)+' / '+j.pages;pg.dataset.n=j.pages}
  var done=j.levels.length&&j.levels.every(function(l){return l.ready});say.textContent=done?'':S?'משלימים פרטים קטנים…':++asks>25?'השרת עסוק. עוד רגע…':'מכינים את התוכנית לצפייה…';if(!done)wait=setTimeout(ask,1500)}).catch(function(){wait=setTimeout(ask,4000)})}

@@ -805,13 +805,25 @@ def _order_reasons(doc_id, eid, f):
 
 
 def _surely_older(f, new):
-    """Whether what was read is without doubt an earlier edition of the same sheet: the same name, number, level and stage,
-    and an earlier edition by its date too. Sheets of two flats may carry one number, and their names tell them apart."""
+    """Whether what was read is without doubt an earlier edition of the same sheet. The edition's number decides, also when
+    the dates say otherwise: no earlier edition is issued after a later one, so one of the dates was written or read
+    wrongly (date_clash says so). What was issued for execution is not put aside for a later edition that was not."""
     same = lambda k, norm: norm(f[k]) == norm(new[k])
     a, b = _level_of(f), _level_of(new)
-    return bool(R.edition_order(f, new) == -1 and f["edition_date"] and new["edition_date"] and f["edition_date"] <= new["edition_date"]
-                and same("title", R.norm_title) and same("sheet_no", R.norm_sheet) and f["kind"] == new["kind"] and f["stage"] == new["stage"]
+    named = same("title", R.norm_title) and same("sheet_no", R.norm_sheet) or R.one_plan({**f, "level": a}, {**new, "level": b})
+    return bool(R.edition_order(f, new) == -1 and named and f["kind"] == new["kind"] and new["stage"] in (f["stage"], R.EXECUTION)
                 and (a is None or b is None or abs(a - b) < 0.02))
+
+
+def date_clash(e):
+    """An earlier edition of the plan that carries a later date than this one, in words; '' when there is none."""
+    f = edition_fields(e)
+    if not e["doc_id"] or not f["edition_date"] or e["state"] not in ("current", "pending"):
+        return ""
+    for c in db().execute("SELECT * FROM plan_editions WHERE doc_id=? AND state='replaced' AND edition_date>? ORDER BY id DESC", (e["doc_id"], f["edition_date"])):
+        if f["edition"] and c["edition"] and R.edition_order(edition_fields(c), f) == -1:
+            return f"התאריכים לא מסתדרים: במהדורה {c['edition']} כתוב {R._heb(c['edition_date'])}, ובמהדורה {f['edition']} כתוב {R._heb(f['edition_date'])}"
+    return ""
 
 
 def later_one(doc_id, f, hints):
@@ -1230,7 +1242,7 @@ def questions(e, issues=None):
 
 def concerns(e, issues=None):
     """What whoever opens an edition has to know before using it: its open questions, and what was not clear in its details."""
-    return list(dict.fromkeys(questions(e, issues) + [x for x in (index_says(e), *doubts(e)) if x and x != NO_OFFICE]))
+    return list(dict.fromkeys(questions(e, issues) + [x for x in (index_says(e), date_clash(e), *doubts(e)) if x and x != NO_OFFICE]))
 
 
 def links_of(site_id):
@@ -1882,7 +1894,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2026-12-27"  # changes when the rules of placing a file do
+RULES = "2026-12-28"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
