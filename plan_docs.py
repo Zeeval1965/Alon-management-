@@ -1596,12 +1596,13 @@ def site_plans(site_id):
         show = cur or (wait or review or mine)[-1]
         name = os.path.splitext(R.clean(show["original_name"]))[0] if r["kind"] == R.DETAIL else ""  # people know a detail by its file's name
         fresh = bool(cur and (cur["decided_at"] or "") >= week and any(e["replaced_by"] == cur["id"] for e in mine))
+        about = [x for x in (r["sheet_no"], f"מהדורה {show['edition']}" if show["edition"] else "", R._heb(show["edition_date"] or ""),
+                             f"קובץ: {name}" if name and R.norm_title(name) != R.norm_title(r["title"]) else "") if x]
         out.append({"id": r["id"], "doc": r, "title": r["title"], "discipline": r["discipline"] or "ללא תחום", "sheet": r["sheet_no"] or "", "kind": r["kind"],
                     "building_id": r["building_id"], "level": r["level"], "floors": json.loads(r["floors"] or "[]"), "current": cur, "wait": wait, "editions": mine,
                     "issues": issues.get(r["id"], []), "recheck": r["recheck"], "fresh": fresh, "cancelled": bool(r["cancelled_at"]), "show": show, "latest": newer(show, wait) or show,
-                    "review": review, "sub": " · ".join(x for x in (r["discipline"], r["sheet_no"], f"מהדורה {show['edition']}" if show["edition"] else "",
-                                                                   R._heb(show["edition_date"] or ""),
-                                                                   f"קובץ: {name}" if name and R.norm_title(name) != R.norm_title(r["title"]) else "") if x)})
+                    "review": review, "about": about, "sub": " · ".join([r["discipline"]] * bool(r["discipline"]) + about)})
+    out.sort(key=lambda p: R.trade_order(p["discipline"]))  # inside a trade the order of the sheets' numbers stays
     if has_request_context():
         g.setdefault("_site_plans", {})[site_id] = out
     return out
@@ -1632,9 +1633,9 @@ def by_building(site_id):
         c["n"] += 1
         c[{"review": "check", "pending": "wait"}.get(e["state"], e["state"])] += 1
     none = {"n": 0, "current": 0, "wait": 0, "check": 0, "reading": 0}
-    out = [{"name": b["name"], "rows": [{"name": t, **cells.get((b["id"], t), none)} for t in sorted(trades)]} for b in blds]
+    out = [{"name": b["name"], "rows": [{"name": t, **cells.get((b["id"], t), none)} for t in sorted(trades, key=R.trade_order)]} for b in blds]
     for key, name in (("all", "משותף לכל הבניינים"), ("?", "לא ידוע לאיזה בניין")):
-        rows = [{"name": t, **cells[(key, t)]} for t in sorted(trades) if (key, t) in cells]
+        rows = [{"name": t, **cells[(key, t)]} for t in sorted(trades, key=R.trade_order) if (key, t) in cells]
         if rows:
             out.append({"name": name, "rows": rows})
     return out if trades else []
