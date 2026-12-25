@@ -9,3 +9,4 @@ flask-wtf
 reportlab
 python-bidi
 anthropic
+cryptography

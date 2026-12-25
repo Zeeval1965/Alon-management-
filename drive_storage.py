@@ -1,12 +1,11 @@
-"""Google Drive storage for plan files uploaded by planners.
+"""Google Drive for plan files: reading the folder of a site, and adding a file to it.
 
-Authentication uses a service account. Its JSON key is read from the
-environment variable GOOGLE_SERVICE_ACCOUNT_JSON, and the target folder id
-from DRIVE_ROOT_FOLDER_ID. The root folder must be shared with the service
-account (Editor). Files are stored as root / site / discipline / file name.
+Reading uses a service account, whose JSON key is in the environment variable GOOGLE_SERVICE_ACCOUNT_JSON and which needs the
+folder shared with it as a viewer. Adding files goes by the consent of the Drive's owner: see drive_keep.py.
 """
 import io
 import json
+import mimetypes
 import mmap
 import os
 import re
@@ -25,13 +24,6 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 
 class DriveNotConfigured(RuntimeError):
     """Raised when the Drive environment variables are missing or invalid."""
-
-
-def is_configured():
-    return bool(
-        os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-        and os.environ.get("DRIVE_ROOT_FOLDER_ID", "").strip()
-    )
 
 
 def can_read():
@@ -118,13 +110,13 @@ def folder_name(folder_id):
     return got["name"]
 
 
-def list_tree(folder_id):
-    """Every file under a folder, at any depth: [{id, name, size, md5Checksum, modifiedTime, webViewLink, folders}] where
-    folders is the path of folder names down to the file. Read only."""
-    svc = _service()
-    out, todo, seen = [], [(folder_id, [])], set()
+def list_tree(folder_id, svc=None):
+    """Every file under a folder, at any depth: [{id, name, size, md5Checksum, modifiedTime, webViewLink, folders, folder_ids, parent}]
+    where folders is the path of folder names down to the file. Read only."""
+    svc = svc or _service()
+    out, todo, seen = [], [(folder_id, [], [])], set()
     while todo:
-        parent, path = todo.pop()
+        parent, path, ids = todo.pop()
         if parent in seen:
             continue
         seen.add(parent)
@@ -136,9 +128,9 @@ def list_tree(folder_id):
                 supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
             for f in got.get("files", []):
                 if f["mimeType"] == FOLDER_MIME:
-                    todo.append((f["id"], path + [f["name"]]))
+                    todo.append((f["id"], path + [f["name"]], ids + [f["id"]]))
                 else:
-                    out.append({**f, "folders": path})
+                    out.append({**f, "folders": path, "folder_ids": ids, "parent": parent})
             token = got.get("nextPageToken")
             if not token:
                 break
@@ -153,13 +145,6 @@ def download(file_id):
             _status, done = got.next_chunk()
         fh.flush()
         return mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) if fh.seek(0, os.SEEK_END) else b""
-
-
-def _root_folder_id():
-    rid = os.environ.get("DRIVE_ROOT_FOLDER_ID", "").strip()
-    if not rid:
-        raise DriveNotConfigured("DRIVE_ROOT_FOLDER_ID לא מוגדר")
-    return rid
 
 
 def _service():
@@ -189,26 +174,8 @@ def ensure_folder(svc, parent_id, name):
     return svc.files().create(body=meta, fields="id", supportsAllDrives=True).execute()["id"]
 
 
-def upload_plan_file(data, filename, mime, site_name, discipline):
-    """Upload a plan file under root/site/discipline.
-
-    Returns a dict with the Drive file id and a link that opens it in Drive.
-    """
-    svc = _service()
-    site_folder = ensure_folder(svc, _root_folder_id(), site_name)
-    discipline_folder = ensure_folder(svc, site_folder, discipline)
-    media = MediaIoBaseUpload(
-        io.BytesIO(data), mimetype=mime or "application/octet-stream", resumable=False
-    )
-    meta = {"name": filename, "parents": [discipline_folder]}
-    created = svc.files().create(
-        body=meta,
-        media_body=media,
-        fields="id,webViewLink",
-        supportsAllDrives=True,
-    ).execute()
-    file_id = created["id"]
-    return {
-        "file_id": file_id,
-        "url": created.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view",
-    }
+def add_file(svc, parent, name, data):
+    """Adds a new file to a folder, sent in parts. Returns it as list_tree does."""
+    media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mimetypes.guess_type(name)[0] or "application/octet-stream", chunksize=4 * 1024 * 1024, resumable=True)
+    return svc.files().create(body={"name": name, "parents": [parent]}, media_body=media, fields="id, name, size, md5Checksum, modifiedTime, webViewLink",
+                              supportsAllDrives=True).execute()

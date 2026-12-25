@@ -284,7 +284,7 @@ class Register(AppTestCase):
             A.db().commit()
         self.assertEqual("1", mark(c))
         html = c.get("/sites/1/plans").get_data(as_text=True)
-        self.assertIn("מהדורה חדשה בתוקף", html)
+        self.assertIn("תוכנית חדשה בתוקף", html)
         self.assertIn(">חדש<", html)
         self.assertEqual("", mark(c))
 

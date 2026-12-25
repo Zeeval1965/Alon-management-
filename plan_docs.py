@@ -94,7 +94,7 @@ GONE = {"old": "הקובץ הועבר לתיקיית OLD", "gone": "הקובץ �
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plans_approve",
              "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop",
-             "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_beside", "plan_sheet_state", "plan_tile")
+             "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_beside", "plan_sheet_state", "plan_tile", "drive_connect", "drive_disconnect")
 MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view")
 READERS = 1            # files read at the same time; the site runs on the same small server
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
@@ -478,6 +478,7 @@ def read_waiting():
             e = _claim()
             if e is None:
                 first_in_force()
+                drive_keep.start()
                 read_legends()
                 return
             if e:
@@ -491,8 +492,10 @@ def kick_reader():
         for e in db().execute("SELECT * FROM plan_editions WHERE state='reading' ORDER BY id").fetchall():
             read_edition(e)
         first_in_force()
+        drive_keep.start()
         return
     first_in_force()
+    drive_keep.start()
     n = db().execute("SELECT COUNT(*) FROM (SELECT 1 FROM plan_editions WHERE state='reading' LIMIT ?)", (READERS,)).fetchone()[0] or int(bool(_legends_to_read()))
     if not n or stopped():
         return
@@ -606,7 +609,6 @@ def read_edition(e):
             place(e["id"], f, how, trouble)
             intake.was_read(e["id"], trouble)
             db().commit()
-        copy_to_drive(e["id"], f)
     except Exception:
         db().rollback()
         core.app.logger.exception("plan %s could not be placed", e["id"])
@@ -615,21 +617,6 @@ def read_edition(e):
         intake.was_read(e["id"], "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית")
         db().commit()
     return answered
-
-
-def copy_to_drive(eid, f):
-    """Where writing to Drive is set up, an uploaded file is also kept there, by site and discipline. The app's own copy
-    stays the one people open, so a failure here only goes to the log."""
-    e = db().execute("SELECT * FROM plan_editions WHERE id=?", (eid,)).fetchone()
-    if e is None or e["source"] != "upload" or e["drive_file_id"] or not drive_storage.is_configured():
-        return
-    try:
-        site = db().execute("SELECT name FROM sites WHERE id=?", (e["site_id"],)).fetchone()["name"]
-        got = drive_storage.upload_plan_file(edition_bytes(e), e["original_name"], "", site, f["discipline"] or "אחר")
-        db().execute("UPDATE plan_editions SET drive_file_id=?, drive_url=? WHERE id=?", (got["file_id"], got["url"], eid))
-        db().commit()
-    except Exception:
-        core.app.logger.exception("plan %s was not copied to Drive", eid)
 
 
 def edition_fields(e):
@@ -1453,7 +1440,7 @@ def news(site_id, me, since):
     became valid is news for everyone; what waits for a person, or a file that left the folder, for those who manage the
     plans. What the person did themselves is no news to them."""
     manage, me_name, out = can_manage(me, site_id), _who(me), []
-    for e in db().execute(f"""SELECT * FROM (SELECT e.*, p.cancelled_at, CASE WHEN e.state='current' THEN e.decided_at
+    for e in db().execute(f"""SELECT * FROM (SELECT e.*, p.cancelled_at, EXISTS(SELECT 1 FROM plan_editions o WHERE o.replaced_by=e.id) later, CASE WHEN e.state='current' THEN e.decided_at
                               ELSE COALESCE((SELECT MAX(i.done_at) FROM plan_intake i WHERE i.edition_id=e.id AND i.state IN ('read','unread')), e.uploaded_at) END came
                               FROM plan_editions e LEFT JOIN plan_docs p ON p.id=e.doc_id WHERE e.site_id=? AND e.state IN ({"'current','pending','review'" if manage else "'current'"}))
                               WHERE cancelled_at IS NULL AND (came>? OR gone_at>?)""", (site_id, since, since)):
@@ -1461,10 +1448,14 @@ def news(site_id, me, since):
         if not left and ((e["came"] or "") <= since or e["state"] == "current" and e["decided_by"] == me_name):
             continue
         what = "הקובץ ירד מהתיקייה" if left else {"current": "מהדורה חדשה בתוקף", "pending": "מחכה לאישור", "review": "לבדיקת פרטים"}[e["state"]]
+        if what == "מהדורה חדשה בתוקף" and not e["later"]:
+            what = "תוכנית חדשה בתוקף"
         f, blds = edition_fields(e), {b["id"]: b["name"] for b in buildings(site_id)}
         bid, known = file_building(e, f)
         where = "" if len(blds) < 2 else blds.get(bid) or ("כל הבניינים" if known else "לא ידוע לאיזה בניין")
-        out.append({"id": e["id"], "doc_id": e["doc_id"], "title": e["title"] or e["original_name"], "what": what, "at": e["gone_at"] if left else e["came"],
+        among = {"url": url_for("plans_view", site_id=site_id, b=bid or next(iter(blds))) + f"#p-{e['doc_id']}", "words": f"הצגה בין תוכניות {where}" if known else "הצגה בין התוכניות"} \
+            if e["doc_id"] and where and e["state"] != "review" else None
+        out.append({"id": e["id"], "doc_id": e["doc_id"], "building_id": bid, "among": among, "title": e["title"] or e["original_name"], "what": what, "at": e["gone_at"] if left else e["came"],
                     "css": "check" if left or e["state"] == "review" else "wait" if e["state"] == "pending" else "new",
                     "url": url_for("plan_review", edition_id=e["id"]) if e["state"] == "review" else url_for("plan_open", edition_id=e["id"]),
                     "sub": " · ".join(x for x in (f["discipline"], f["sheet_no"], where, f"מהדורה {e['edition']}" if e["edition"] else "", R._heb(e["edition_date"] or "")) if x)})
@@ -1552,10 +1543,11 @@ def _group_of(p):
     kind = R.drawing_kind(p["kind"], p["title"], p["sheet"], p["discipline"], p["level"])
     if kind not in R.DRAWINGS:
         return GROUPS[5]
+    view = re.search(r"(?<![א-ת])ה?(?:חזית|חזיתות|חתך|חתכים|חתכי)(?![א-ת])", p["title"])
+    if view and (kind == "תוכנית" or not re.search(r"פרטי?(?![א-ת])|סכי?מ|עקרוני", p["title"])):  # whatever kind it was read as
+        return GROUPS[0]
     if kind != "תוכנית":
         return GROUPS[1 if kind == R.SCHEME else 2]
-    if re.search(r"חזית|חזיתות|חתך|חתכים", p["title"]):
-        return GROUPS[0]
     return GROUPS[3] if re.search(r"מדרג|פרט|מעלית|מעליות", p["title"]) else GROUPS[4]
 
 
@@ -2009,8 +2001,10 @@ def migrate(c, upload_dir):
 
 def register(app, module):
     """Adds the plan screens to the application."""
-    global core, intake
+    global core, intake, drive_keep
     core = module
+    import drive_keep
+    drive_keep.add_routes(app)
     import plan_intake
     intake = plan_intake
     import plan_screens
