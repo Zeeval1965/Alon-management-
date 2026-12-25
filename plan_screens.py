@@ -52,8 +52,8 @@ CSS = """<style>
 </style>"""
 
 MACROS = """
-{% macro pills(p) %}{% if p.id in (new_docs or ()) %}<span class="pill just">חדש</span> {% endif %}{% if p.issues %}<span class="pill check">{{ 'סוגיה אחת לבדיקה' if p.issues|length == 1 else p.issues|length ~ ' סוגיות לבדיקה' }}</span> {% endif %}{% if p.review and manage %}<span class="pill check">לבדיקה</span> {% endif %}{% if p.wait %}<span class="pill wait">{{ 'מהדורה ' ~ p.wait[-1]['edition'] ~ ' ' if p.wait[-1]['edition'] and p.current }}מחכה לאישור</span> {% endif %}{% if p.recheck %}<span class="pill check">לבדוק התאמה</span> {% endif %}{% if p.fresh %}<span class="pill new">התחלפה השבוע</span>{% endif %}{% endmacro %}
-{% macro chip(p) %}<a class="pl-p{{ ' just' if p.id in (new_docs or ()) }}" href="{{ url_for('plan_doc_view', doc_id=p.id) }}"><b>{{ p.title }}</b><small>{{ p.sub }}</small>{% if p.id in (new_docs or ()) or p.issues or p.wait or p.recheck or p.fresh or (p.review and manage) %}<br>{{ pills(p) }}{% endif %}</a>{% endmacro %}
+{% macro pills(p) %}{% if p.id in (new_docs or ()) %}<span class="pill just">חדש</span> {% endif %}{% if p.issues %}<span class="pill check">{{ 'סוגיה אחת לבדיקה' if p.issues|length == 1 else p.issues|length ~ ' סוגיות לבדיקה' }}</span> {% elif asks(p) %}<span class="pill check">יש מה לבדוק</span> {% endif %}{% if p.review and manage %}<span class="pill check">לבדיקה</span> {% endif %}{% if p.wait %}<span class="pill wait">{{ 'מהדורה ' ~ p.wait[-1]['edition'] ~ ' ' if p.wait[-1]['edition'] and p.current }}מחכה לאישור</span> {% endif %}{% if p.recheck %}<span class="pill check">לבדוק התאמה</span> {% endif %}{% if p.fresh %}<span class="pill new">התחלפה השבוע</span>{% endif %}{% endmacro %}
+{% macro chip(p) %}<a class="pl-p{{ ' just' if p.id in (new_docs or ()) }}" href="{{ url_for('plan_doc_view', doc_id=p.id) }}"><b>{{ p.title }}</b><small>{{ p.sub }}</small>{% if p.id in (new_docs or ()) or p.issues or asks(p) or p.wait or p.recheck or p.fresh or (p.review and manage) %}<br>{{ pills(p) }}{% endif %}</a>{% endmacro %}
 {% macro floor(r) %}<div class="pl-fl{{ ' roof' if r.key == 'roof' }}" id="fl-{{ r.key or loop_no }}"><span class="nm"><b>{% if r.name %}{{ r.name }}{% else %}מפלס <bdi dir="ltr">{{ r.level }}</bdi>{% endif %}</b>{% if r.level %}{% if r.name %}<span>מפלס <bdi dir="ltr">{{ r.level }}</bdi></span>{% endif %}{% if r.abs %}<span title="{{ r.abs_from }}"><bdi dir="ltr">{{ r.abs }}</bdi> מעל פני הים</span>{% else %}<small>גובה מעל פני הים לא כתוב בתוכנית</small>{% endif %}{% endif %}</span>
 <div>{% for p in r.plans %}{{ chip(p) }}{% endfor %}</div></div>{% endmacro %}
 """
@@ -112,7 +112,8 @@ DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view',
 {% else %}<p class="note">אין עדיין מהדורה בתוקף.</p>{% endif %}
 {% if p['recheck'] %}<p><b>לבדוק התאמה:</b> {{ p['recheck'] }}</p>{% if manage %}<form method="post" action="{{ url_for('plan_doc_action', doc_id=p['id']) }}"><button name="action" value="checked">נבדק, מתאים</button></form>{% endif %}{% endif %}</section>
 <section class="pl-box"><h2>מהדורות</h2>
-{% for e in editions %}<div class="pl-row"><span class="pill {{ css[e['state']] }}">{{ labels[e['state']] }}</span>{% if e['id'] == last %}<span class="pill new">הגרסה האחרונה</span>{% endif %}<span class="g"><b>{{ 'מהדורה ' ~ e['edition'] if e['edition'] else 'ללא מספר מהדורה' }}</b>{% if e['edition_date'] %} · {{ e['edition_date']|ddmmyy }}{% endif %} · {{ e['stage'] or '' }}<br><small class="note">{% if e['id'] in updates %}הגרסה עלתה {{ (e['uploaded_at'] or '')[:10]|ddmmyy }}{% if e['uploaded_by'] %}, {{ e['uploaded_by'] }}{% endif %}{% endif %}{% if e['decided_by'] == by_itself %}{{ ' · ' if e['id'] in updates }}נשמרה בהיסטוריה לבד, כי היא ישנה מזו שבתוקף{% elif e['decided_by'] %}{{ ' · ' if e['id'] in updates }}{{ 'נדחתה' if e['state'] == 'rejected' else 'אושרה' }} על ידי {{ e['decided_by'] }}{% endif %}{% if e['decide_note'] %} · {{ e['decide_note'] }}{% endif %}</small></span>
+{% if last and cur and last != cur['id'] %}<p><a class="btn" href="{{ url_for('plan_beside', edition_id=last, other_id=cur['id']) }}">הגרסה האחרונה והגרסה שבתוקף, יחד</a></p>{% endif %}
+{% for e in editions %}<div class="pl-row"><span class="pill {{ css[e['state']] }}">{{ labels[e['state']] }}</span>{% if e['id'] == last %}<span class="pill new">הגרסה האחרונה</span>{% endif %}<span class="g"><b>{{ 'מהדורה ' ~ e['edition'] if e['edition'] else 'ללא מספר מהדורה' }}</b>{% if e['edition_date'] %} · {{ e['edition_date']|ddmmyy }}{% endif %} · {{ e['stage'] or '' }}<br><small class="note">{% if e['id'] in updates %}הגרסה עלתה {{ (e['uploaded_at'] or '')[:10]|ddmmyy }}{% if e['uploaded_by'] %}, {{ e['uploaded_by'] }}{% endif %}{% endif %}{% if e['decided_by'] == first %}{{ ' · ' if e['id'] in updates }}נכנסה לתוקף לבד, כגרסה הראשונה{% elif e['decided_by'] == by_itself %}{{ ' · ' if e['id'] in updates }}נשמרה בהיסטוריה לבד, כי היא ישנה מזו שבתוקף{% elif e['decided_by'] %}{{ ' · ' if e['id'] in updates }}{{ 'נדחתה' if e['state'] == 'rejected' else 'אושרה' }} על ידי {{ e['decided_by'] }}{% endif %}{% if e['decide_note'] %} · {{ e['decide_note'] }}{% endif %}</small></span>
 <a{% if e['state'] in ('pending', 'review') %} class="btn"{% endif %} href="{{ url_for('plan_open', edition_id=e['id']) }}" target="_blank" rel="noopener">{{ 'פתיחת התוכנית' if e['state'] in ('pending', 'review') else 'פתיחה' }}</a>
 {% if manage %}{% if drive_link(e) %}<a href="{{ drive_link(e) }}" target="_blank" rel="noopener">הקובץ בדרייב</a>{% endif %}{% if e['state'] == 'review' %}<a class="btn" href="{{ url_for('plan_review', edition_id=e['id']) }}">בדיקת הפרטים</a>{% endif %}
 <form method="post" action="{{ url_for('plan_decide', edition_id=e['id']) }}">{% if e['state'] == 'pending' %}<button class="primary" name="action" value="approve">אישור</button><a class="btn" href="{{ url_for('plan_review', edition_id=e['id']) }}">תיקון פרטים</a><button class="secondary" name="action" value="reject">דחייה</button>{% elif e['state'] in ('current', 'rejected') %}<button class="secondary" name="action" value="undo">{{ 'ביטול האישור' if e['state'] == 'current' else 'ביטול הדחייה' }}</button>{% elif e['state'] == 'replaced' and e['decided_by'] == by_itself %}<button class="secondary" name="action" value="not_old">זו לא מהדורה ישנה</button>{% endif %}</form>{% endif %}</div>{% endfor %}</section>
@@ -136,6 +137,7 @@ REVIEW_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_
 <section class="pl-box"><h2>{{ e['original_name'] or e['title'] }}</h2>
 {% if reasons %}<ul>{% for r in reasons %}<li>{{ r[1] }}</li>{% endfor %}</ul>{% endif %}
 <p><a class="btn primary" href="{{ url_for('plan_open', edition_id=e['id']) }}" target="_blank" rel="noopener">פתיחת התוכנית</a></p>
+{% for c in rivals %}<div class="pl-row"><span class="g"><small class="note">{{ 'כבר נמצאת כאן' if e['doc_id'] else 'אולי זו אותה תוכנית' }}</small><br><b>{{ c['title'] }}</b><br><small class="note">{{ [fields(c)['sheet_no'], 'מהדורה ' ~ c['edition'] if c['edition'] else '', c['edition_date']|ddmmyy if c['edition_date'] else '', labels[c['state']]]|select|join(' · ') }}</small></span><a href="{{ url_for('plan_open', edition_id=c['id']) }}" target="_blank" rel="noopener">פתיחה</a><a class="btn" href="{{ url_for('plan_beside', edition_id=e['id'], other_id=c['id']) }}">שתי התוכניות יחד</a></div>{% endfor %}
 <form method="post"><div class="pl-form">
 {% macro box(name, label, val, need=False) %}<label class="{{ 'miss' if need and not val }}">{{ label }}<input name="{{ name }}" value="{{ val or '' }}"{% if need %} required{% endif %}></label>{% endmacro %}
 {% macro pick(name, label, opts, val, need=False) %}<label class="{{ 'miss' if need and not val }}">{{ label }}<select name="{{ name }}"{% if need %} required{% endif %}><option value="">{{ 'לבחור' if need else 'לא כתוב' }}</option>{% for o in opts %}<option{% if o == val %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>{% endmacro %}
@@ -265,14 +267,14 @@ def _take_in(site_id, me):
     if took:
         P.core.audit(site_id, "העלאת תוכניות", f"{took} קבצים")
         if allowed is not None and "part" not in request.form:
-            P.tell_supervisor(site_id, f"{'הועלתה תוכנית אחת' if took == 1 else f'הועלו {took} תוכניות'} בתחום {disc}, על ידי {P._who(me)}. מחכה לאישור.")
+            P.tell_supervisor(site_id, f"{'הועלתה תוכנית אחת' if took == 1 else f'הועלו {took} תוכניות'} בתחום {disc}, על ידי {P._who(me)}.")
         words.insert(0, "הקובץ התקבל ונקרא עכשיו" if took == 1 else f"{took} קבצים התקבלו ונקראים עכשיו")
     P.db().commit()
     P.kick_reader()
     if "part" in request.form:  # one file of many, sent by the upload form's own script
         n = (request.form.get("sent", type=int) or 0) - (0 if took else 1)
         if allowed is not None and n > 0:  # the last one: the supervisor hears once about all of them
-            P.tell_supervisor(site_id, f"{'הועלתה תוכנית אחת' if n == 1 else f'הועלו {n} תוכניות'} בתחום {disc}, על ידי {P._who(me)}. מחכה לאישור.")
+            P.tell_supervisor(site_id, f"{'הועלתה תוכנית אחת' if n == 1 else f'הועלו {n} תוכניות'} בתחום {disc}, על ידי {P._who(me)}.")
             P.db().commit()
         return jsonify(ok=bool(took), words=words if not took else [])
     for w in words or ["לא נבחרו קבצים"]:
@@ -292,13 +294,13 @@ header{position:fixed;inset:0 0 auto 0;z-index:3;background:#0F2B40;color:#fff;p
 #ask{position:fixed;inset:3.25rem 0 auto 0;z-index:3;background:#FFF0DC;color:#6E3900;border-bottom:2px solid #D9730D;max-height:45vh;overflow:auto}#ask summary{padding:.6rem .8rem;font-weight:700;cursor:pointer;min-height:1.6rem}#ask ul{margin:0;padding:0 1.8rem .7rem .8rem}#ask li{margin-bottom:.3rem}
 #say{position:fixed;inset:auto 0 1rem 0;margin:auto;width:fit-content;max-width:90%;z-index:3;background:#0F2B40;color:#fff;border-radius:1rem;padding:.4rem .9rem}#say:empty{display:none}
 #zoom{position:fixed;left:.8rem;bottom:4rem;z-index:3;display:grid;gap:.5rem}#zoom button,#pages button{min-width:2.9rem;height:2.9rem;border-radius:50%;border:0;background:#0F2B40;color:#fff;font-size:1.4rem}#pages{position:fixed;right:.8rem;bottom:4rem;z-index:3;display:flex;gap:.5rem;align-items:center}#pages[hidden]{display:none}</style></head><body>
-<header><a href="{{ back }}">→ חזרה</a><b>{{ title }}</b><a href="{{ url_for('plan_edition_file', edition_id=e['id']) }}">הקובץ המקורי</a></header>
-{% if concerns %}<details id="ask"><summary>{{ 'סוגיה אחת לבדיקה לפני שימוש' if concerns|length == 1 else concerns|length ~ ' סוגיות לבדיקה לפני שימוש' }}</summary><ul>{% for x in concerns %}<li>{{ x }}</li>{% endfor %}</ul></details>{% endif %}
+<header{% if bare %} style="display:none"{% endif %}><a href="{{ back }}" target="_top">→ חזרה</a><b>{{ title }}</b><a href="{{ url_for('plan_edition_file', edition_id=e['id']) }}">הקובץ המקורי</a></header>
+{% if concerns %}<details id="ask"{% if bare %} style="top:0"{% endif %}><summary>{{ 'סוגיה אחת לבדיקה לפני שימוש' if concerns|length == 1 else concerns|length ~ ' סוגיות לבדיקה לפני שימוש' }}</summary><ul>{% for x in concerns %}<li>{{ x }}</li>{% endfor %}</ul></details>{% endif %}
 <div id="v" role="img" aria-label="{{ title }}"></div><div id="zoom"><button aria-label="הגדלה" data-z="1.6">+</button><button aria-label="הקטנה" data-z="0.625">−</button><button aria-label="כל הגיליון" data-z="0">⤢</button></div>
 <div id="pages" hidden><button aria-label="העמוד הקודם" data-p="-1">›</button><span></span><button aria-label="העמוד הבא" data-p="1">‹</button></div><div id="say" role="status">מכינים את התוכנית לצפייה…</div>
 <script>(function(){
 var base={{ url_for('plan_sheet', edition_id=e['id'])|tojson }},T=1024,v=document.getElementById('v'),say=document.getElementById('say'),pg=document.getElementById('pages');
-var S=null,page=0,x=0,y=0,s=0,shown={},fingers={},top0=52,wait=0,asks=0;(function(){var a=document.getElementById('ask');if(a)top0=Math.round(a.getBoundingClientRect().bottom)})();
+var S=null,page=0,x=0,y=0,s=0,shown={},fingers={},top0={{ 0 if bare else 52 }},wait=0,asks=0;(function(){var a=document.getElementById('ask');if(a)top0=Math.round(a.getBoundingClientRect().bottom)})();
 function best(){return S.levels[S.levels.length-1]}
 function fit(){return Math.min(innerWidth/best().w,(innerHeight-top0)/best().h)}
 function home(){s=fit();x=(innerWidth-best().w*s)/2;y=top0+(innerHeight-top0-best().h*s)/2;draw()}
@@ -376,7 +378,7 @@ def plans_view(site_id):
         for e in P.db().execute("SELECT * FROM plan_editions WHERE site_id=? AND uploaded_by_id=? ORDER BY id DESC LIMIT 20", (site_id, me["id"]))]
     reading = P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0]
     return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, s=s, views=blds, b=b, every=every, place=place, shared=shared, total=sum(trades.values()), trades=trades, trade=trade, v=P.building_view(site_id, b, plans, len(blds) > 1) if b["id"] else None, plans=plans,
-                       index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], manage=manage, new_ids=new_ids, new_docs={x["doc_id"] for x in news if x["doc_id"]}, intake=I.progress(site_id) if manage else None, counts=counts, show=show, clear=[x for x in waiting if not x["doubts"]], unsure=[x for x in waiting if x["doubts"]], gone=gone, gone_words=P.GONE, review=review, reading=reading, discs=discs,
+                       index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], asks=_asks, manage=manage, new_ids=new_ids, new_docs={x["doc_id"] for x in news if x["doc_id"]}, intake=I.progress(site_id) if manage else None, counts=counts, show=show, clear=[x for x in waiting if not x["doubts"]], unsure=[x for x in waiting if x["doubts"]], gone=gone, gone_words=P.GONE, review=review, reading=reading, discs=discs,
                        all_discs=P.core.PLAN_DISCIPLINES, mine=mine, cancelled=[p for p in everything if p["cancelled"]] if manage else [])
 
 
@@ -413,11 +415,28 @@ def plan_open(edition_id):
     return redirect(url_for("plan_sheet" if phone and e["ext"] == ".pdf" and e["sha256"] else "plan_edition_file", edition_id=edition_id))
 
 
+BESIDE_TPL = CSS + """<div class="pl" style="max-width:none"><p><a href="{{ back }}">→ חזרה</a></p><div class="pl-two">{% for e in two %}<section class="pl-box"><h2>{{ e['title'] }}</h2>
+<p class="note">{{ [fields(e)['sheet_no'], 'מהדורה ' ~ e['edition'] if e['edition'] else 'ללא מספר מהדורה', e['edition_date']|ddmmyy if e['edition_date'] else 'בלי תאריך', labels[e['state']]]|select|join(' · ') }}{% if e['original_name'] %}<br>קובץ: <bdi>{{ e['original_name'] }}</bdi>{% endif %}</p>
+{% if e['ext'] == '.pdf' and e['sha256'] %}<iframe src="{{ url_for('plan_sheet', edition_id=e['id'], bare=1) }}" title="{{ e['title'] }}"></iframe>{% endif %}
+<div class="pl-acts"><a class="btn" href="{{ url_for('plan_open', edition_id=e['id']) }}" target="_blank" rel="noopener">פתיחה במסך מלא</a></div></section>{% endfor %}</div></div>
+<style>.pl-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}.pl-two iframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:10px}@media(max-width:700px){.pl-two{grid-template-columns:minmax(0,1fr)}.pl-two iframe{height:55vh}}</style>"""
+
+
+def plan_beside(edition_id, other_id):
+    """Two plans on one screen, each to be moved and enlarged on its own."""
+    two = [_open_edition(edition_id), _open_edition(other_id)]
+    if two[0]["site_id"] != two[1]["site_id"]:
+        abort(404)
+    waits = two[0]["state"] in ("review", "pending") and P.can_manage(P.core.current_contact(), two[0]["site_id"])
+    return P.core.page("שתי התוכניות יחד", BESIDE_TPL, s=P._site(two[0]["site_id"]), two=two, fields=P.edition_fields, labels=P.STATE_LABEL,
+                       back=url_for("plan_review", edition_id=edition_id) if waits else _back_to(two[0]))
+
+
 def plan_sheet(edition_id):
     e = _open_edition(edition_id)
     if e["ext"] != ".pdf" or not e["sha256"]:
         return redirect(url_for("plan_edition_file", edition_id=edition_id))
-    return render_template_string(SHEET_PAGE, e=e, title=R.clean(e["title"] or e["original_name"]), back=_back_to(e), concerns=[x for x in [P.newer_words(e)] if x] + P.concerns(e))
+    return render_template_string(SHEET_PAGE, e=e, bare=request.args.get("bare"), title=R.clean(e["title"] or e["original_name"]), back=_back_to(e), concerns=[x for x in [P.newer_words(e)] if x] + P.concerns(e))
 
 
 def _page_no():
@@ -516,7 +535,12 @@ def plan_doc_view(doc_id):
              ("מספר דוח", ", ".join(f["report_nos"]))]
     return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, editions=eds, updates={e["id"] for e in eds if P.is_update(e, eds)}, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
                        index=next((c for c in P.index_checks(p["site_id"]) if c["doc_id"] == doc_id), None) if p["kind"] == R.INDEX else None,
-                       by_itself=P.BY_ITSELF, last=x["latest"]["id"] if x else None, drive_link=P.drive_link, remarks=[t for t in [P.newer_words(cur)] if t] + P.concerns(cur, []) if cur else P.concerns(eds[0], []), issues=x["issues"] if x else [], labels=P.STATE_LABEL, css=STATE_CSS, may_task=P.core.may_open(me, p["site_id"], "site_view"))
+                       asks=_asks, by_itself=P.BY_ITSELF, first=P.FIRST, last=x["latest"]["id"] if x else None, drive_link=P.drive_link, remarks=[t for t in [P.newer_words(cur)] if t] + P.concerns(cur, []) if cur else P.concerns(eds[0], []), issues=x["issues"] if x else [], labels=P.STATE_LABEL, css=STATE_CSS, may_task=P.core.may_open(me, p["site_id"], "site_view"))
+
+
+def _asks(p):
+    """What there is to check in the last edition of a plan, for its mark."""
+    return P.concerns(p["latest"], p["issues"])
 
 
 def plan_doc_action(doc_id):
@@ -572,12 +596,14 @@ def plan_review(edition_id):
         if request.form.get("then") == "approve":
             flash("המהדורה בתוקף" if P.approve(e) == "current" else "המהדורה ישנה מזו שבתוקף, ונשמרה בהיסטוריה")
         else:
+            P.left_to_a_person(edition_id)
             flash("הפרטים נשמרו. המהדורה מחכה לאישור")
         P.db().commit()
+        P.first_in_force()  # plans that waited only for this check
         return redirect(_back_to(e))
     reasons = json.loads(e["reasons"] or "[]")
     docs = P.db().execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL ORDER BY discipline=? DESC, title", (e["site_id"], f["discipline"])).fetchall()
-    return P.core.page("בדיקת פרטי קובץ", REVIEW_TPL, s=s, e=e, f=f, reasons=reasons, blds=blds, docs=docs, doubt=any(r[0] == "doubt" for r in reasons),
+    return P.core.page("בדיקת פרטי קובץ", REVIEW_TPL, rivals=P.rivals_of(e), fields=P.edition_fields, labels=P.STATE_LABEL, s=s, e=e, f=f, reasons=reasons, blds=blds, docs=docs, doubt=any(r[0] == "doubt" for r in reasons),
                        kinds=R.KINDS, discs=P.core.PLAN_DISCIPLINES, stages=R.STAGES, tracks=R.TRACKS, level=R.level_text(P._level_of(f)))
 
 
@@ -771,7 +797,7 @@ def add_routes(app):
             ("/sites/<int:site_id>/plans/intake", plan_intake_view, ["GET"]), ("/sites/<int:site_id>/plans/intake/retry", plan_retry, ["POST"]),
             ("/sites/<int:site_id>/plans/intake/stop", plan_stop, ["POST"]),
             ("/plans/<int:plan_id>/file", plan_file, ["GET"]), ("/plan-docs/<int:doc_id>", plan_doc_view, ["GET"]),
-            ("/plan-docs/<int:doc_id>/action", plan_doc_action, ["POST"]), ("/plan-editions/<int:edition_id>/file", plan_edition_file, ["GET"]),
+            ("/plan-docs/<int:doc_id>/action", plan_doc_action, ["POST"]), ("/plan-editions/<int:edition_id>/beside/<int:other_id>", plan_beside, ["GET"]), ("/plan-editions/<int:edition_id>/file", plan_edition_file, ["GET"]),
             ("/plan-editions/<int:edition_id>/open", plan_open, ["GET"]), ("/plan-editions/<int:edition_id>/sheet", plan_sheet, ["GET"]),
             ("/plan-editions/<int:edition_id>/sheet/state", plan_sheet_state, ["GET"]),
             ("/plan-editions/<int:edition_id>/sheet/<int:level>/<int:col>/<int:row>", plan_tile, ["GET"]),
