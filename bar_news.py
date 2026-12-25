@@ -135,7 +135,7 @@ def count(page, site_id, me):
     return 0 if request.endpoint == page else n
 
 
-BOX = """{% macro row(x) %}<li><a href="{{ x.url }}"><b>{{ x.title|truncate(140) }}</b></a> <span class="nw">{{ x.what }}</span>{% if x.sub %}<br><small>{{ x.sub }}</small>{% endif %}</li>{% endmacro %}
+BOX = """{% macro row(x) %}<li><a href="{{ x.url }}"><b>{{ x.title|truncate(140) }}</b></a> <span class="nw">{{ x.what }}</span>{% if x.sub %}<br><small>{{ x.sub }}</small>{% endif %}{% if x.among %}<br><a class="nwin" href="{{ x.among.url }}">{{ x.among.words }}</a>{% endif %}</li>{% endmacro %}
 <section class="newsbox" aria-label="עדכונים חדשים"><h2>חדש מאז הכניסה הקודמת <span class="navcnt news">{{ rows|length }}</span></h2>
 <ul>{% for x in rows[:3] %}{{ row(x) }}{% endfor %}</ul>{% if rows|length > 3 %}<details><summary>עוד {{ rows|length - 3 }}</summary><ul>{% for x in rows[3:60] %}{{ row(x) }}{% endfor %}</ul></details>{% endif %}</section>"""
 
