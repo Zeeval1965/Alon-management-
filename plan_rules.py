@@ -61,9 +61,18 @@ def level_text(value):
     return "±0.00" if abs(value) < 0.005 else f"{value:+.2f}"
 
 
+_MONTHS = {name: i for i, names in enumerate((("ינואר", "jan"), ("פברואר", "feb"), ("מרץ", "מרס", "mar"), ("אפריל", "apr"), ("מאי", "may"), ("יוני", "jun"), ("יולי", "jul"),
+           ("אוגוסט", "aug"), ("ספטמבר", "sep"), ("אוקטובר", "oct"), ("נובמבר", "nov"), ("דצמבר", "dec")), 1) for name in names}
+_NAMED_DATE = re.compile(r"(?<!\d)(\d{1,2})[\s\-]*(?:ב|ל)?[\s\-]*(" + "|".join(_MONTHS) + r")[a-z]*\.?[\s,\-]*(\d{4})(?!\d)|(?<![a-z])(" + "|".join(m for m in _MONTHS if m.isascii()) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?!\d)")
+
+
 def iso_date(text):
-    """dd.mm.yy, dd/mm/yyyy or yyyy-mm-dd as ISO; '' when it is no date."""
+    """dd.mm.yy, dd/mm/yyyy, yyyy-mm-dd or a date with the month's name ('20 יוני 2023') as ISO; '' when it is no date."""
     t = clean(text)
+    named = _NAMED_DATE.search(t.lower())
+    if named:
+        d, m, y, m2, d2, y2 = named.groups()
+        t = f"{y or y2}-{_MONTHS[m or m2]}-{d or d2}"
     m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", t)
     parts = (m.group(1), m.group(2), m.group(3)) if m else None
     if not parts:
@@ -76,6 +85,15 @@ def iso_date(text):
         return dt.date(y + 2000 if y < 100 else y, int(parts[1]), int(parts[2])).isoformat()
     except ValueError:
         return ""
+
+
+def date_at_top(text):
+    """A date that stands on a line of its own among the first lines of a document, as at the head of a letter."""
+    for line in [x for x in map(clean, (text or "").splitlines()) if x][:8]:
+        day = iso_date(line)
+        if day and len(re.sub(r"תאריך|date|[\s:.,/\-]", "", line, flags=re.I)) <= 14:
+            return day
+    return ""
 
 
 def _slipped(text):
@@ -103,7 +121,8 @@ def mend_dates(changes, raw_dates, today=None):
 
 def file_date(name):
     """The date a file's name carries. Only a hint: names are often not updated."""
-    m = re.search(r"(?<!\d)(\d{1,2})[._](\d{1,2})[._](\d{4}|\d{2})(?!\d)", clean(name))
+    m = re.search(r"(?<!\d)(\d{1,2})[._](\d{1,2})[._](\d{4}|\d{2})(?!\d)", clean(name)) \
+        or re.search(r"(?<![\d-])(\d{1,2})-(\d{1,2})-(20[23]\d|[23]\d)(?![\d-])", clean(name))  # with dashes a sheet number looks alike: only a year of now
     return iso_date(".".join(m.groups())) if m else ""
 
 
@@ -338,6 +357,36 @@ def list_trade(title):
     return next((name for name, words in LIST_TRADES if re.search(words, clean(title).lower())), "")
 
 
+def _codes(f):
+    """The items of a list as (number, letters), however a code is written: 'נ-01B', '01B' and 'B01-נ' are one item."""
+    out = set()
+    for code in {i["code"] for i in f.get("items") or []}:
+        number = re.search(r"\d+", code)
+        if number:
+            out.add((int(number.group()), frozenset(re.findall(r"[a-zא-ת]", code.lower()))))
+    return out
+
+
+def same_items(a, b):
+    """Whether two lists are editions of one list, by the numbers of their items: an architect may keep two lists of one trade
+    for one building (new doors, and the old ones that are restored). None when the items do not tell."""
+    a, b = sorted((_codes(a), _codes(b)), key=len)
+    if len(a) < 3:
+        return None
+    share = sum(any(n == m and (x <= y or y <= x) for m, y in b) for n, x in a) / len(a)
+    return True if share >= 0.5 else False if share <= 0.2 else None
+
+
+def restored(f):
+    """Whether a list is of the old items that are made again as they were."""
+    return len(f["items"]) >= 3 and sum(bool(re.search(r"משוחזר|שחזור", i["description"])) for i in f["items"]) * 2 >= len(f["items"])
+
+
+def one_item(f, filename=""):
+    """Whether what looks like a list is the page of one item, issued by itself: a detail, and no edition of the list it is from."""
+    return f["kind"] == "רשימה" and bool(norm_sheet(f["sheet_no"])) and (len(f["items"]) == 1 or not f["items"] and bool(re.search(r"(?<![א-ת])פרט(?![א-ת])", clean(filename))))
+
+
 def one_plan(a, b):
     """Whether two readings that carry one sheet number are of one plan though its name is written another way ('the ceiling
     of the ground floor' and 'ceiling +3.81'). The numbers in the names count: sheets of two flats may share a number."""
@@ -389,6 +438,12 @@ def match_doc(f, docs):
         elif f["kind"] == "רשימה":
             if list_trade(f["title"]) and list_trade(d["title"]) and list_trade(f["title"]) != list_trade(d["title"]):
                 continue
+            items = same_items(f, d)
+            if items is False:
+                continue  # another list of the same trade
+            if items and list_trade(f["title"]) == list_trade(d["title"]):
+                same.append(d["id"])
+                continue
             a, b = set(f.get("floors") or ()), set(d.get("floors") or ())
             if a and a == b or (not a and not b and title == dt_):
                 same.append(d["id"])
@@ -406,7 +461,13 @@ def match_doc(f, docs):
 
 def edition_order(new, old):
     """1 = new is later than old, -1 = earlier, 0 = the same edition, None = cannot tell. The edition number decides;
-    without it on both, the date."""
+    without it on both, the date; and when neither tells them apart, the dates in the files' names."""
+    order = _written_order(new, old)
+    a, b = new.get("file_date") or "", old.get("file_date") or ""
+    return (a > b) - (a < b) if not order and a and b and a != b else order
+
+
+def _written_order(new, old):
     a, b = new.get("edition") or "", old.get("edition") or ""
     if a.isdigit() and b.isdigit():
         return (int(a) > int(b)) - (int(a) < int(b))

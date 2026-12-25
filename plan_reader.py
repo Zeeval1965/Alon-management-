@@ -96,6 +96,15 @@ do not find, or cannot read with confidence, stays "" (or an empty list): a pers
 - note: one short Hebrew sentence when part of the document could not be read, else ""."""
 
 
+LEGEND = "legend"  # asked of read() in place of a file's ending: only the key of an index is read
+LEGEND_SCHEMA = _obj(groups=_list(_obj(title=_TEXT, rows=_list(_obj(code=_TEXT, words=_TEXT)))))
+LEGEND_PROMPT = """This file is an Israeli planner's index of the drawings they issued (Hebrew, right to left). Somewhere in it, often after
+the table, there may be a key that explains the letters used in the drawings' numbers (for example BM - מרתף, S - ביוב).
+Copy that key as it is written: one group for each heading of the key (title without its number), and in it one row for
+each abbreviation: code is the letters, words is their meaning in Hebrew. Do not list the drawings themselves, and do
+not explain letters that the document does not explain. When there is no such key, return no groups."""
+
+
 class ReaderUnavailable(Exception):
     """The file could not be read now (no key, no connection, or the answer was unusable)."""
 
@@ -195,12 +204,12 @@ def _whole_pdf(data):
                                             "data": base64.standard_b64encode(data).decode("ascii")}}]
 
 
-def pdf_text(data):
+def pdf_text(data, pages=MAX_PAGES):
     import pypdfium2 as pdfium
     with _pdf_lock:
         doc = pdfium.PdfDocument(data)
         try:
-            return "\n".join(doc[i].get_textpage().get_text_range() for i in range(min(len(doc), MAX_PAGES)))
+            return "\n".join(doc[i].get_textpage().get_text_range() for i in range(min(len(doc), pages)))
         finally:
             doc.close()
 
@@ -290,7 +299,37 @@ def refusal(status, words):
     return ReaderUnavailable(text)
 
 
-def ask_claude(content):
+def _legend_path(sha):
+    return os.path.join(CACHE_DIR, f"{sha}-{LEGEND}.json") if CACHE_DIR and sha else ""
+
+
+def legend_before(sha):
+    """The key of an index as it was read, or None when it was not read yet."""
+    try:
+        with open(_legend_path(sha), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def keep_legend(sha, got):
+    if _legend_path(sha):
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(_legend_path(sha), "w", encoding="utf-8") as fh:
+            json.dump(got, fh, ensure_ascii=False)
+
+
+def _read_legend(data):
+    try:
+        content, _note = _pdf_content(data)
+    except Exception as exc:
+        raise NoSecondTry(f"unreadable file: {exc}") from exc
+    got = ask_claude(content + [{"type": "text", "text": LEGEND_PROMPT}], LEGEND_SCHEMA)
+    keep_legend(hashlib.sha256(data).hexdigest(), got)
+    return got
+
+
+def ask_claude(content, schema=SCHEMA):
     """The fields Claude finds in the document (content blocks). Raises ReaderUnavailable when there is no answer to use."""
     import anthropic  # only needed when a file is read
     try:
@@ -299,7 +338,7 @@ def ask_claude(content):
             max_tokens=64000,
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
             messages=[{"role": "user", "content": content}],
         ) as stream:
             message = stream.get_final_message()
@@ -330,6 +369,8 @@ def plain_fields(text):
 def read(data, ext, hint="", whole=False):
     """(fields as read, how): how = 'claude', 'text' (no key: only labelled text) or '' (this kind of file is not read).
     hint = what a supervisor confirmed for this office's sheets. whole = send a PDF as it is, without drawing it here."""
+    if ext == LEGEND:
+        return _read_legend(data), "claude"
     if ext not in READABLE:
         return {}, ""
     path = _cache_path(data)
@@ -382,7 +423,7 @@ def memory_left():
 def read_apart(data, ext, hint=""):
     """The same as read(), in a separate process with a ceiling on its memory and work, and behind the site in line for
     the processor: a heavy file ends its own reading and never the site. A PDF too heavy to draw is then sent as it is."""
-    if ext not in READABLE:
+    if ext not in (*READABLE, LEGEND):
         return {}, ""
     try:
         return _read_child(data, ext, hint, False)
