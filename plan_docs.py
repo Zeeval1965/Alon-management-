@@ -22,6 +22,7 @@ import plan_reader
 import plan_rules as R
 
 core = None  # the application module, set by register()
+check_docs = None  # the check documents, set by register()
 intake = None  # plan_intake, which counts how the intake goes, set by register()
 
 SCHEMA = """
@@ -94,8 +95,9 @@ GONE = {"old": "הקובץ הועבר לתיקיית OLD", "gone": "הקובץ �
 OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plan_note_approve", "plans_approve",
              "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop",
-             "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_beside", "plan_sheet_state", "plan_tile", "drive_connect", "drive_disconnect")
-MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view")
+             "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_beside", "plan_sheet_state", "plan_tile", "drive_connect", "drive_disconnect",
+             "checks_view", "check_view", "check_act", "check_pdf", "check_cut_image", "check_state", "check_frame")
+MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view", "checks_view", "check_view", "check_pdf", "check_cut_image", "check_state", "check_frame")
 READERS = 1            # files read at the same time; the site runs on the same small server
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
 STOP_KEY = "plan_intake_stopped"
@@ -2000,8 +2002,9 @@ def today_group(site_id, me, row, by_id):
     counts["gone"] = len(gone_plans(site_plans(site_id)))
     links = [{"name": name, "n": counts[k], "url": url_for("plans_view", site_id=site_id, show=show)}
              for k, name, show in (("pending", "תוכניות מחכות לאישור", "wait"), ("review", "קבצים לבדיקת פרטים", "check"), ("gone", "תוכניות בתוקף שהקובץ שלהן ירד מהתיקייה", "gone")) if counts.get(k)]
-    return {"key": "plans", "title": "תוכניות", "why": "דברים לברר בתוכניות, ומהדורות שמחכות להחלטה", "rows": rows, "links": links,
-            "n": len(rows) + sum(counts.values()), "more_url": url_for("plans_view", site_id=site_id), "more_label": "לכל התוכניות"}
+    checks = check_docs.today_links(site_id)
+    return {"key": "plans", "title": "תוכניות", "why": "דברים לברר בתוכניות, ומהדורות שמחכות להחלטה", "rows": rows, "links": links + checks,
+            "n": len(rows) + sum(counts.values()) + sum(x["n"] for x in checks), "more_url": url_for("plans_view", site_id=site_id), "more_label": "לכל התוכניות"}
 
 
 def recent_changes(site_ids, days=14):
@@ -2383,7 +2386,7 @@ def migrate(c, upload_dir):
 
 def register(app, module):
     """Adds the plan screens to the application."""
-    global core, intake, drive_keep
+    global core, intake, drive_keep, check_docs
     core = module
     import drive_keep
     drive_keep.add_routes(app)
@@ -2393,6 +2396,8 @@ def register(app, module):
     plan_screens.add_routes(app)
     import plan_list
     plan_list.add_routes(app)
+    import check_docs
+    check_docs.add_routes(app)
     app.before_request(_go_on_after_start)
 
 

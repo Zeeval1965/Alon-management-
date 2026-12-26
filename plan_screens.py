@@ -73,7 +73,7 @@ MACROS = """
 
 PLANS_TPL = CSS + MACROS + """<div class="pl">
 <div class="pl-top">{% if views|length > 1 %}<nav class="pl-seg" aria-label="בניין">{% for x in ([every] if show else []) + views %}<a href="{{ url_for('plans_view', site_id=s['id'], b=x['id'], show=show or None) }}"{% if x['id'] == b['id'] %} aria-current="page"{% endif %}>{{ x['name'] }}</a>{% endfor %}</nav>{% endif %}
-<span class="sp"><a class="btn" href="{{ url_for('plan_list', site_id=s['id'], b=b['id'] or None if views|length > 1 else None, d=trade or None) }}">רשימת תוכניות</a>{% if manage %} &nbsp; {% if intake %}<a href="{{ url_for('plan_intake_view', site_id=s['id']) }}">קצב הקליטה</a> &nbsp; {% endif %}<a href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a>{% endif %}</span></div>
+<span class="sp"><a class="btn" href="{{ url_for('plan_list', site_id=s['id'], b=b['id'] or None if views|length > 1 else None, d=trade or None) }}">רשימת תוכניות</a>{% if manage %} &nbsp; <a href="{{ url_for('checks_view', site_id=s['id']) }}">מסמכי בדיקה</a> &nbsp; {% if intake %}<a href="{{ url_for('plan_intake_view', site_id=s['id']) }}">קצב הקליטה</a> &nbsp; {% endif %}<a href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a>{% endif %}</span></div>
 {% if intake and intake.left %}<a class="pl-box in-mini" href="{{ url_for('plan_intake_view', site_id=s['id']) }}"><b>{{ intake.done }} מתוך {{ intake.total }} קבצים עברו קליטה</b>{% if intake.left_words %} <span>נשארו {{ intake.left_words }}</span>{% endif %}<span class="in-bar"><i style="width:{{ intake.pct }}%"></i></span></a>{% endif %}
 {% if reading and not (intake and intake.left > 5) %}<p class="pl-box" role="status" id="pl-read">{{ 'קובץ אחד בקריאה' if reading == 1 else reading ~ ' קבצים בקריאה' }}. הדף יתעדכן לבד.{% if intake and intake.paused %}<br><small>{{ 'הקריאה נעצרה כי נגמרה היתרה בחשבון Anthropic' if intake.paused_why == 'credit' else 'הקריאה נעצרה כי המפתח של שירות הקריאה לא מתקבל' if intake.paused_why == 'key' else 'הקריאה בהפסקה' }}. ננסה שוב אחרי {{ intake.paused.strftime('%H:%M') }}</small>{% endif %}{% for x in (intake.slow if intake else []) %}<br><small><bdi>{{ x.name }}</bdi>: {{ x.why }}</small>{% endfor %}</p>
 <script>(function(){function t(){fetch({{ url_for('plans_reading', site_id=s['id'])|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.n<{{ reading }}||d.slow>{{ intake.slow|length if intake else 0 }}&&{{ 'true' if manage else 'false' }})location.reload();else setTimeout(t,6000)}).catch(function(){setTimeout(t,20000)})}setTimeout(t,5000)})();</script>{% endif %}
@@ -126,6 +126,7 @@ DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view',
 {% if issues or remarks %}<section class="pl-box pl-ask" role="note"><h2>יש לבדוק לפני שימוש</h2><ul>{% for i in issues %}<li>{{ i['text'] }}{% if i['for_order'] %} <span class="pill check">לברר לפני הזמנה</span>{% endif %}{% if may_task %} · <a href="{{ url_for('task_view', task_id=i['task_id']) }}">למשימה</a>{% endif %}</li>{% endfor %}{% for x in remarks %}<li>{{ x }}</li>{% endfor %}</ul>{% if manage and x and asks(x) %}<form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form>{% endif %}</section>{% endif %}
 {% if fine %}<section class="pl-box"><p><b>אושר כתקין{{ ' על ידי ' ~ fine.by if fine.by }}:</b> {{ fine.texts|join('; ') }}</p>{% if manage %}<form method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button class="secondary" name="action" value="not_fine">החזרת הסימון</button></form>{% endif %}</section>{% endif %}
 {% for k in keys %}{{ key_of(k, True) }}{% endfor %}
+{% if manage and check %}<p><a class="btn" href="{{ url_for('check_view', site_id=check.site_id, check_id=check.id) }}">מסמך הבדיקה של {{ p['title'] }}</a></p>{% endif %}
 <section class="pl-box"><div>{% if p['cancelled_at'] %}<span class="pill check">בוטלה</span>{% endif %}{{ pills(x) if x }}</div>
 <h2>{{ p['title'] }}</h2><dl class="pl-facts">{% for k, val in facts if val %}<div><dt>{{ k }}</dt><dd><bdi>{{ val }}</bdi></dd></div>{% endfor %}</dl>
 {% if cur %}<div class="pl-acts"><a class="btn" href="{{ url_for('plan_open', edition_id=cur['id']) }}" target="_blank" rel="noopener">פתיחת המהדורה שבתוקף</a>{% for f in files.get(cur['id'], []) %}<a href="{{ url_for('plan_edition_file', edition_id=cur['id'], f=f['id']) }}">{{ f['ext'][1:]|upper }}</a>{% endfor %}</div>
@@ -328,6 +329,9 @@ header{position:fixed;inset:0 0 auto 0;z-index:3;background:#0F2B40;color:#fff;p
 <script>(function(){
 var base={{ url_for('plan_sheet', edition_id=e['id'])|tojson }},orig={{ url_for('plan_edition_file', edition_id=e['id'])|tojson }},T=1024,v=document.getElementById('v'),say=document.getElementById('say'),pg=document.getElementById('pages');
 var S=null,page=0,x=0,y=0,s=0,shown={},got={},fingers={},top0={{ 0 if bare else 52 }},wait=0,asks=0;(function(){var a=document.getElementById('ask');if(a){if(top0)a.style.top=(top0=document.querySelector('header').offsetHeight)+'px';top0=Math.round(a.getBoundingClientRect().bottom)}})();
+/* for a page that holds this one: which part of the sheet is inside a frame of the screen, and bringing a part into it */
+window.sheetWhere=function(f){if(!S||!s)return null;var w=best().w*s,h=best().h*s;return{p:page,l:(f[0]-x)/w,t:(f[1]-y)/h,r:(f[2]-x)/w,b:(f[3]-y)/h}};
+window.sheetShow=function(at,f){if(at.p!=page){page=at.p;S=null;s=0;for(var k in shown)shown[k].remove();shown={};got={};ask();return false}if(!S||!s)return false;var b=at.box;s=Math.min(2,(f[2]-f[0])/((b[2]-b[0])*best().w),(f[3]-f[1])/((b[3]-b[1])*best().h));x=(f[0]+f[2])/2-(b[0]+b[2])/2*best().w*s;y=(f[1]+f[3])/2-(b[1]+b[3])/2*best().h*s;draw();return true};
 function best(){return S.levels[S.levels.length-1]}
 function fit(){return Math.min(innerWidth/best().w,(innerHeight-top0)/best().h)}
 function home(){s=fit();x=(innerWidth-best().w*s)/2;y=top0+(innerHeight-top0-best().h*s)/2;draw()}
@@ -470,7 +474,7 @@ def plan_sheet(edition_id):
     e = _open_edition(edition_id)
     if e["ext"] != ".pdf" or not e["sha256"]:
         return redirect(url_for("plan_edition_file", edition_id=edition_id))
-    return render_template_string(SHEET_PAGE, e=e, bare=request.args.get("bare"), title=R.clean(e["title"] or e["original_name"]), back=_back_to(e), may_fine=bool(P.concerns(e)) and P.can_manage(P.core.current_contact(), e["site_id"]), concerns=[x for x in [P.newer_words(e)] if x] + P.concerns(e))
+    return render_template_string(SHEET_PAGE, e=e, bare=request.args.get("bare"), title=R.clean(e["title"] or e["original_name"]), back=_back_to(e), may_fine=bool(P.concerns(e)) and P.can_manage(P.core.current_contact(), e["site_id"]), concerns=[] if request.args.get("bare") == "2" else [x for x in [P.newer_words(e)] if x] + P.concerns(e))
 
 
 def _page_no():
@@ -570,7 +574,7 @@ def plan_doc_view(doc_id):
              ("מעל פני הים, לפי התוכנית", f"{height:.2f}" if height is not None else ""), ("מספר גיליון", p["sheet_no"]),
              ("מהדורה בתוקף", cur["edition"] if cur else ""), ("שלב", (cur or eds[0])["stage"]), ("מסלול", p["track"]), ("הוציא", f["office"]), ("פרויקט", f["project"]), ("מספר עבודה", f["job_no"]),
              ("מספר דוח", ", ".join(f["report_nos"]))]
-    return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, editions=eds, updates={e["id"] for e in eds if P.is_update(e, eds)}, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
+    return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, check=P.check_docs.of_plan(doc_id), editions=eds, updates={e["id"] for e in eds if P.is_update(e, eds)}, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
                        index=next((c for c in P.index_checks(p["site_id"]) if c["doc_id"] == doc_id), None) if p["kind"] == R.INDEX else None,
                        keys=[k for k in P.legends(p["site_id"]) if k["doc_id"] == doc_id] if p["kind"] == R.INDEX else [], fine=_fine(x["latest"]) if x else None, asks=_asks, by_itself=P.BY_ITSELF, first=P.FIRST, last=x["latest"]["id"] if x else None, drive_link=P.drive_link, remarks=[t for t in [P.newer_words(cur)] if t] + P.concerns(cur, []) if cur else P.concerns(eds[0], []), issues=x["issues"] if x else [], labels=P.STATE_LABEL, css=STATE_CSS, may_task=P.core.may_open(me, p["site_id"], "site_view"))
 

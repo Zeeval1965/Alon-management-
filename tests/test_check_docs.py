@@ -1,0 +1,265 @@
+"""Check documents: what a list and the plans say differently, for whoever has to answer."""
+import io
+import os
+import tempfile
+from unittest import mock
+
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
+
+import app as A
+import check_docs as K
+import plan_cuts as C
+import plan_docs as P
+import plan_reader
+import plan_rules as R
+from test_app import AppTestCase
+
+FONT = os.path.join(os.path.dirname(A.__file__), "static", "fonts", "LiberationSans-Regular.ttf")
+SIZE = (600, 800)
+
+
+def drawn(*pages, box=None, turn=0):
+    """A PDF with real text. A page is [(text, x, y from the top, size)]."""
+    pdfmetrics.registerFont(TTFont("CheckTest", FONT))
+    out = io.BytesIO()
+    c = canvas.Canvas(out, pagesize=SIZE)
+    dx, dy = (box[0], box[1]) if box else (0, 0)
+    for page in pages:
+        for text, x, y, size in page:
+            c.setFont("CheckTest", size)
+            c.drawCentredString(x + dx, SIZE[1] - y + dy, text)
+        c.showPage()
+    c.save()
+    data = out.getvalue()
+    if turn:
+        data = data.replace(b"/Rotate 0", b"/Rotate %d" % turn)
+    if box:
+        data = data.replace(b"/MediaBox [ 0 0 600 800 ]", b"/MediaBox [ %d %d %d %d ]" % (dx, dy, dx + 600, dy + 800))
+    return data
+
+
+def mark(code, x, y, letter="נ"):
+    return [(letter, x, y - 11, 9), (code, x, y, 9)]
+
+
+TABLE = [(c, 480, 200 + 20 * n, 10) for n, c in enumerate(("01B", "02B", "03B", "4.1B", "05B"))]
+LIST = drawn(TABLE, mark("01B", 100, 300) + mark("01B", 200, 300) + mark("05B", 300, 300), mark("01", 540, 60) + [("90/210", 300, 300, 12)], mark("05", 540, 60) + [("100/220", 300, 300, 12)])
+PLAN = drawn(mark("01B", 100, 300) + mark("01B", 200, 500) + mark("01B", 300, 300) + mark("05B", 400, 400) + mark("01B", 450, 650, "מ") + [("901", 300, 600, 9), ("15.01B", 90, 700, 9)])
+
+
+class Cutting(AppTestCase):
+    def test_codes_are_found_by_the_letter_of_the_trade(self):
+        page = C.find(PLAN)[0]
+        self.assertEqual(3, len(C.marks([page], "1B", "נ")))  # not the metalwork's 01B, and not 15.01B
+        self.assertEqual([(0, .667, .496)], [(p, round(x, 3), round(y, 3)) for p, x, y in C.marks([page], "5B", "נ")])
+
+    def test_a_page_with_another_origin_or_turned(self):
+        want = C.marks(C.find(PLAN), "5B", "נ")[0]
+        for more in ({"box": (150, 90)},):
+            got = C.marks(C.find(drawn(mark("05B", 400, 400), **more)), "5B", "נ")[0]
+            self.assertTrue(all(abs(a - b) < .01 for a, b in zip(want, got)), (want, got))
+        page = C.find(drawn(mark("05B", 400, 400), turn=90))[0]
+        self.assertEqual((800, 600), (page["w"], page["h"]))  # the text itself lies on its side there: no mark, and no wrong one
+
+    def test_row_and_sheet_of_the_list(self):
+        pages = C.find(LIST)
+        self.assertEqual("נ", C.letter_in(pages, {"1B", "5B"}))
+        self.assertEqual((0, 2, 3, None), (C.table_row(pages, "4.1B")[0], C.item_sheet(pages, "1B", "נ"), C.item_sheet(pages, "5B", "נ"), C.item_sheet(pages, "4.1B", "נ")))
+        self.assertIsNone(C.item_sheet(pages, "5J", "נ"))  # a sheet '05' is the 05B that most of the list is of
+        self.assertEqual(["4.1B", "4.1B", "5B", ""], [C.norm(x) for x in ("04.1B", "נ-4.1b", "נ/05B", "")])
+
+    def test_a_cutting_shows_its_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = C.find(PLAN)[0]
+            _, x, y = C.marks([page], "5B", "נ")[0]
+            got = C.cut(PLAN, [{"name": "a.jpg", "page": 0, "box": C.around(page, x, y), "rings": [[x, y]], "ring": .02}, {"name": "b.jpg", "page": 9, "box": [0, 0, 1, 1]}], tmp)
+            self.assertEqual(["a.jpg"], list(got))
+            from PIL import Image
+            im = Image.open(os.path.join(tmp, "a.jpg"))
+            self.assertLess(im.getpixel((im.width // 2 + 25, im.height // 2 - 5))[2], 150)  # the yellow of the ring
+
+    def test_a_broken_file_is_said(self):
+        with self.assertRaises(C.NotDone):
+            C.find(b"%PDF-1.4 nothing")
+
+
+class Documents(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        A.app.config["WTF_CSRF_ENABLED"] = False
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO plan_buildings(id, site_id, key, name) VALUES (1, 1, '46', 'התבור 46')")
+            self.items = [{"code": "01B", "description": "דלת פנים", "qty": "3", "marks": "2", "size_table": "90/210", "size_sheet": "90/210", "location": "דירות"},
+                          {"code": "05B", "description": "דלת אש", "qty": "1", "marks": "1", "size_table": "100/285", "size_sheet": "100/220", "location": ""}]
+            self.lst = self.put(1, "רשימה", "רשימת נגרות", LIST, items=self.items, edition="26", edition_date="2026-07-30")
+            self.plan = self.put(2, "תוכנית", "תוכנית קומת מרתף", PLAN, edition="27", levels=[{"name": "", "rel": "-3.00"}])
+            P.open_issues(self.lst, R.find_issues(P.edition_fields(d.execute("SELECT * FROM plan_editions WHERE id=?", (self.lst,)).fetchone())))
+            d.commit()
+        self.c = self.login("sup@test")
+
+    def put(self, doc, kind, title, data, state="current", **f):
+        import json
+        d, f = A.db(), R.normalize({"kind": kind, "title": title, "discipline": "אדריכל", "office": "משרד פרדו", **f})
+        f["building_id"] = 1
+        d.execute("INSERT OR IGNORE INTO plan_docs(id, site_id, kind, title, discipline, building_id, floors) VALUES (?,1,?,?,'אדריכל',1,'[]')", (doc, kind, title))
+        path = P._store(1, data, ".pdf")
+        import hashlib
+        return d.execute("""INSERT INTO plan_editions(site_id, doc_id, state, title, edition, edition_date, fields, ext, file_path, sha256, original_name, read_how, uploaded_at)
+                            VALUES (1,?,?,?,?,?,?,'.pdf',?,?,'a.pdf','claude','2026-12-26')""",
+                         (doc, state, title, f["edition"], f["edition_date"], json.dumps(f, ensure_ascii=False), path, hashlib.sha256(data).hexdigest())).lastrowid
+
+    def html(self, url, c=None):
+        r = (c or self.c).get(url)
+        self.assertEqual(200, r.status_code, url)
+        return r.get_data(as_text=True)
+
+    def act(self, **form):
+        return self.c.post("/sites/1/checks/1/act", data=form)
+
+    def ids(self):
+        with A.app.app_context():
+            return {r["code"]: r["id"] for r in A.db().execute("SELECT * FROM check_items")}
+
+    def test_questions_gather_in_one_document(self):
+        page = self.html("/sites/1/checks")
+        for x in ("רשימת נגרות, התבור 46", "מהדורה 26", "2 סעיפים", "משרד פרדו", "לאישור המפקח"):
+            self.assertIn(x, page)
+        self.assertIn("מסמכי בדיקה לטיפול", self.html("/sites/1/today"))
+        self.html("/sites/1/checks")
+        self.assertEqual((1, 2), (self.db_val("SELECT COUNT(*) FROM check_docs"), self.db_val("SELECT COUNT(*) FROM check_items")))
+
+    def test_items_are_cut_and_counted(self):
+        page = self.html("/sites/1/checks/1") if self.html("/sites/1/checks") else ""
+        self.assertIn("פריט 05B: דלת אש", page)
+        self.assertIn("בתוכניות יש אותו מספר סימונים כמו בטבלה", page)  # 3 in the table, 2 on the key plan, 3 on the floor plan
+        self.assertEqual({"done"}, {r for r, in self.rows("SELECT cut_state FROM check_items")})
+        self.assertEqual(["טבלת הסיכום, עמוד 1 ברשימה", "גיליון הפריט, עמוד 4 ברשימה", "תוכנית קומת מרתף\u200f: סימון אחד"],
+                         [r for r, in self.rows("SELECT caption FROM check_cuts x JOIN check_items i ON i.id=x.item_id WHERE i.code='05B' ORDER BY x.id")])
+        cut = self.db_val("SELECT id FROM check_cuts")
+        self.assertEqual("image/jpeg", self.c.get(f"/sites/1/checks/1/cuts/{cut}").mimetype)
+
+    def rows(self, sql):
+        with A.app.app_context():
+            return [tuple(r) for r in A.db().execute(sql)]
+
+    def test_from_sending_to_the_last_answer(self):
+        self.html("/sites/1/checks"), self.html("/sites/1/checks/1")
+        ids = self.ids()
+        self.act(action="leave", item=ids["01B"])
+        self.act(action="words", item=ids["05B"], title="דלת אש 05B", question="285 או 220?")
+        pdf = self.c.get("/sites/1/checks/1/file.pdf")
+        self.assertEqual((200, "application/pdf"), (pdf.status_code, pdf.mimetype))
+        self.assertEqual(400, self.act(action="answer", item=ids["05B"], answer="220").status_code)  # nothing was sent yet
+        self.act(action="sent", to_name="האדריכל", day="2026-12-26")
+        kept = self.c.get("/sites/1/checks/1/file.pdf").data
+        self.assertIn("נשלח, ממתין לתשובה", self.html("/sites/1/checks?show=sent"))
+        self.assertEqual(400, self.act(action="words", item=ids["05B"], title="x").status_code)
+        self.assertEqual(kept, self.c.get("/sites/1/checks/1/file.pdf").data)
+        self.act(action="answer", item=ids["05B"], answer="220 קובע")
+        self.assertIn("220 קובע", self.html("/sites/1/checks/1"))
+        self.assertIn("רשימת נגרות", self.html("/sites/1/checks?show=closed"))
+        self.assertEqual("פתוחה", self.db_val("SELECT status FROM tasks"))  # an answer is not a corrected plan
+        self.act(action="answer", item=ids["05B"], answer="")
+        self.assertIn("רשימת נגרות", self.html("/sites/1/checks?show=sent"))
+
+    def test_a_question_after_sending_opens_another_document(self):
+        self.html("/sites/1/checks")
+        self.act(action="sent", to_name="האדריכל", day="2026-12-26")
+        with A.app.app_context():
+            P.open_issues(self.lst, [{"key": "size:new", "text": "פריט 01B: בטבלה 90/210, בגיליון הפריט 80/210", "order": True}])
+            A.db().commit()
+        page = self.html("/sites/1/checks")
+        self.assertEqual([1, 1, 2], [r for r, in self.rows("SELECT check_id FROM check_items ORDER BY id")])
+        self.assertIn("סעיף אחד", page)
+
+    def test_a_corrected_edition_closes_and_a_question_that_returns_opens(self):
+        self.html("/sites/1/checks")
+        with A.app.app_context():
+            new = self.put(1, "רשימה", "רשימת נגרות", LIST + b"\n", items=[], edition="27", edition_date="2026-12-01")
+            A.db().execute("UPDATE plan_issues SET status='fixed', fixed_by=?", (new,))
+            A.db().commit()
+        self.assertIn("רשימת נגרות", self.html("/sites/1/checks?show=closed"))
+        self.assertIn("לא מופיע יותר במהדורה 27", self.html("/sites/1/checks/1"))
+        with A.app.app_context():
+            A.db().execute("UPDATE plan_issues SET status='open', fixed_by=NULL")
+            A.db().commit()
+        self.assertIn("רשימת נגרות", self.html("/sites/1/checks?show=open"))
+
+    def test_remarks_on_versions_and_closed_tasks_stay_out(self):
+        with A.app.app_context():
+            P.open_issues(self.lst, [{"key": "edition_row:1", "text": "מהדורה 26 לא רשומה בטבלת השינויים", "order": False}, {"key": "read:1", "text": "פריט 05B: כתוב עץ וגם פלדה", "order": True}])
+            A.db().execute("UPDATE tasks SET status='בוצע' WHERE id=1")
+            A.db().commit()
+        self.assertIn("אין מסמכים לטיפול", self.html("/sites/1/checks"))
+        self.assertEqual(0, self.db_val("SELECT COUNT(*) FROM check_items"))
+
+    def test_a_remark_and_own_words_are_added(self):
+        with A.app.app_context():
+            P.open_issues(self.lst, [{"key": "read:1", "text": "פריט 05B: כתוב עץ וגם פלדה", "order": True}])
+            A.db().commit()
+        self.html("/sites/1/checks")
+        self.assertIn("כתוב עץ וגם פלדה", self.html("/sites/1/checks/1"))
+        self.act(action="add_note", issue=self.db_val("SELECT id FROM plan_issues WHERE status='note'"))
+        self.act(action="add", title="ידיות", question="איזה דגם?")
+        self.assertEqual(4, self.db_val("SELECT COUNT(*) FROM check_items"))
+        self.assertIn("ידיות", self.html("/sites/1/checks/1"))
+        self.assertEqual(200, self.c.get("/sites/1/checks/1/file.pdf").status_code)
+
+    def test_a_frame_by_hand(self):
+        self.html("/sites/1/checks"), self.html("/sites/1/checks/1")
+        item = self.ids()["05B"]
+        cut = self.db_val(f"SELECT id FROM check_cuts WHERE item_id={item} AND edition_id={self.plan}")
+        url = f"/sites/1/checks/1/items/{item}/frame"
+        self.assertIn("תוכנית קומת מרתף", self.html(url + f"?cut={cut}"))
+        self.assertIn('id="sheet"', self.html(f"{url}?e={self.lst}"))
+        frame = {"e": self.plan, "cut": cut, "p": 0, "l": .2, "t": .2, "r": .6, "b": .5, "caption": "המסדרון"}
+        self.assertEqual(302, self.c.post(url, data=frame).status_code)
+        self.assertEqual([("המסדרון", 1)], self.rows(f"SELECT caption, by_hand FROM check_cuts WHERE item_id={item} AND edition_id={self.plan}"))
+        for bad in ({"l": "nan"}, {"p": ""}, {"e": 99}):
+            self.assertEqual(400, self.c.post(url, data={**frame, "cut": "", **bad}).status_code, bad)
+        self.c.post(url, data={**frame, "cut": "", "l": 1.2, "r": 1.6})  # the frame was beside the sheet
+        self.assertEqual(1, self.db_val(f"SELECT COUNT(*) FROM check_cuts WHERE item_id={item} AND edition_id={self.plan}"))
+
+    def test_no_page_of_the_pdf_is_empty(self):
+        import pypdfium2
+        import check_pdf
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = [{"name": f"{n}.jpg", "page": 0, "box": [0, 0, 1, .5]} for n in range(12)]
+            sizes = C.cut(PLAN, jobs, tmp)
+            cuts = [(os.path.join(tmp, k), *v, "קומה") for k, v in sizes.items()]
+            for many in (0, 1, 2, 5, 6, 7, 12):
+                items = [{"title": f"פריט {n}", "facts": [("טבלה", "1")] * (n + 1), "question": "מה נכון?", "cuts": cuts[:many]} for n in range(6)]
+                doc = pypdfium2.PdfDocument(check_pdf.build("רשימה", "אתר", "", "רשימה", [], items, "26.12.26"))
+                self.assertTrue(all(len(p.get_textpage().get_text_range()) > 60 for p in doc), many)
+
+    def test_a_missing_file_and_a_busy_server(self):
+        self.html("/sites/1/checks")
+        with A.app.app_context(), mock.patch.object(C, "find", side_effect=plan_reader.ServerBusy("no room")):
+            with self.assertRaises(plan_reader.ServerBusy):
+                K.cut_items(1)
+            K._again(1)
+        self.assertEqual([("new", 0)] * 2, self.rows("SELECT cut_state, cut_tries FROM check_items"))
+        with A.app.app_context():
+            os.remove(os.path.join(A.UPLOAD_DIR, *A.db().execute("SELECT file_path FROM plan_editions WHERE id=?", (self.plan,)).fetchone()[0].split("/")))
+        self.assertIn("לא נבדקו, כי הקובץ לא נפתח: תוכנית קומת מרתף", self.html("/sites/1/checks/1"))
+        with A.app.app_context():
+            os.remove(os.path.join(A.UPLOAD_DIR, *A.db().execute("SELECT file_path FROM plan_editions WHERE id=?", (self.lst,)).fetchone()[0].split("/")))
+            A.db().execute("DELETE FROM plan_codes")
+            A.db().commit()
+        self.act(action="again", item=self.ids()["05B"])
+        self.assertEqual(200, self.c.get("/sites/1/checks/1/file.pdf").status_code)
+
+    def test_who_may(self):
+        self.html("/sites/1/checks")
+        for who, want in (("owner@test", 403), ("cons@test", 403), ("admin@test", 200)):
+            c = self.login(who)
+            for url in ("/sites/1/checks", "/sites/1/checks/1", "/sites/1/checks/1/file.pdf"):
+                self.assertEqual(want, c.get(url).status_code, (who, url))
+        self.assertEqual(403, self.login("cons@test").post("/sites/1/checks/1/act", data={"action": "add", "title": "x"}).status_code)
+        with A.app.app_context():
+            A.db().execute("INSERT INTO sites(name) VALUES ('אחר')")
+            A.db().commit()
+        self.assertEqual(404, self.login("admin@test").get("/sites/2/checks/1").status_code)
