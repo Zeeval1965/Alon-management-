@@ -1529,9 +1529,12 @@ def links_of(site_id):
 
 
 def flag_dependents(e):
-    """A plan changed: the lists and annexes that lean on it, on the same building and floors, are marked to be checked."""
+    """A plan changed: the lists and annexes that lean on it, on the same building and floors, are marked to be checked. A new
+    edition of a list or an annex only replaces its own earlier one, as a plan's does, and asks nothing of the others."""
     d = db()
     doc = d.execute("SELECT * FROM plan_docs WHERE id=?", (e["doc_id"],)).fetchone()
+    if doc["kind"] not in R.DRAWINGS:
+        return
     floors = effective_floors(doc)
     for x in d.execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL AND id<>?", (e["site_id"], doc["id"])).fetchall():
         hit = any(src == doc["discipline"] and kind == x["kind"] and (not disc or disc == x["discipline"]) for src, kind, disc in links_of(e["site_id"]))
@@ -1539,6 +1542,15 @@ def flag_dependents(e):
         same_place = (not x["building_id"] or not doc["building_id"] or x["building_id"] == doc["building_id"]) and (not floors or not theirs or floors & theirs)
         if hit and same_place:
             d.execute("UPDATE plan_docs SET recheck=? WHERE id=?", (f"\"{doc['title']}\" התחלפה" + (f" למהדורה {e['edition']}" if e["edition"] else ""), x["id"]))
+
+
+def drop_marks_of_lists():
+    """Marks to check a document that were put on it because a list changed, before lists stopped doing so."""
+    d = db()
+    for x in d.execute("SELECT id, site_id, recheck FROM plan_docs WHERE recheck IS NOT NULL").fetchall():
+        kinds = {r[0] for r in d.execute("SELECT kind FROM plan_docs WHERE site_id=? AND ? LIKE '\"' || title || '\" התחלפה%'", (x["site_id"], x["recheck"]))}
+        if kinds and not kinds & set(R.DRAWINGS):
+            d.execute("UPDATE plan_docs SET recheck=NULL WHERE id=?", (x["id"],))
 
 
 def effective_floors(doc):
@@ -2180,7 +2192,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-02"  # changes when the rules of placing a file do
+RULES = "2027-01-03"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
@@ -2194,6 +2206,7 @@ def again_by_new_rules():
         missing_dates()
         dates_of_unnumbered()
         one_in_force()
+        drop_marks_of_lists()
         d.commit()
         for (site_id,) in d.execute("SELECT DISTINCT site_id FROM plan_editions WHERE state IN ('review','pending','current')").fetchall():
             reconsider(site_id)
