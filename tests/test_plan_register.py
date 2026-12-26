@@ -393,6 +393,30 @@ class Register(AppTestCase):
         self.assertFalse(R.one_plan(ident("תכנית ביסוס"), ident("תכנית תקרה")))
         self.assertFalse(R.one_plan(ident("תכנית תקרה", "1"), ident("תכנית תקרה", "2")))
 
+    def test_a_sheet_that_was_renamed_is_known_by_its_table_of_changes(self):
+        """TA46-101: editions 15 and 18 are 'the ceilings of the ground floor and floor 1', edition 23 is 'ceiling +3.81'."""
+        rows = [{"no": n, "date": day, "text": "לביצוע"} for n, day in (("2", "15/09/25"), ("15", "15/04/26"), ("18", "12/07/26"), ("21", "13/08/26"), ("23", "01/10/26"))]
+        of = lambda title, level, no, **kw: {**sheet(title, level or "+3.81", "TA46-101", no, edition_date=next(r["date"] for r in rows if r["no"] == no),
+                                                     changes=[r for r in rows if int(r["no"]) <= int(no)], **kw), **({} if level else {"levels": []})}
+        both, now = "התבור 46 - תכנית חיזוקים לתקרת קומת קרקע ותקרת קומה 1", "התבור 46 - תכנית חיזוקים לתקרה +3.81"
+        c = self.login("sup@test")
+        self.send(c, of(now, "+3.81", "23"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, of(both, "", "15"), "15.pdf")
+        self.send(c, of(both, "+3.81", "18"), "18.pdf")
+        self.send(c, of(both, "+3.96", "18", note="again"), "18b.pdf")
+        self.assertEqual(["current"] + ["replaced"] * 3, [s[2] for s in self.states()])
+        self.assertEqual([(1,)], self.rows("SELECT COUNT(*) FROM plan_docs"))
+        plan = lambda title, no="18", floors=(), changes=rows[:3]: {"title": title, "sheet_no": "TA46-101", "edition": no, "edition_date": "", "changes": changes, "floors": set(floors)}
+        last = lambda title, floors=(): plan(title, "23", floors, rows)
+        self.assertTrue(R.one_history(plan(both), last(now)))
+        self.assertTrue(R.one_history(last(now), plan(both)))
+        for a, b in ((plan("התבור 46 - תכנית ביסוס"), last("התבור 46 - תכנית תקרה +14.40")), (plan("תקרה +14.40"), last("תקרה +17.73")),
+                     (plan("חיזוקים דירה 1"), last("חיזוקים דירה 2")), (plan("חיזוקים דירה 1"), last("חיזוקים")),
+                     (plan(both, floors="1"), last(now, "2")), (plan(both, "17"), last(now)), (plan(both, "23"), last(now)),
+                     (plan(both, changes=[{"no": "18", "date": "2026-01-01", "text": ""}]), last(now))):
+            self.assertFalse(R.one_history(a, b), (a["title"], b["title"]))
+
     def test_the_number_of_an_edition_decides_and_a_date_against_it_is_marked(self):
         c = self.login("sup@test")
         with mock.patch.object(P, "FIRST_BY_ITSELF", False):

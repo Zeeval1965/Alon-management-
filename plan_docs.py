@@ -671,7 +671,8 @@ def office_known(site_id, name):
 
 def _identity(f, bid):
     return {"kind": f["kind"], "discipline": f["discipline"], "track": f["track"], "title": f["title"], "sheet_no": f["sheet_no"],
-            "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f)), "edition": f["edition"], "items": f["items"]}
+            "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f)), "edition": f["edition"], "items": f["items"],
+            "changes": f["changes"], "edition_date": f["edition_date"]}
 
 
 def _docs_for_match(site_id):
@@ -679,10 +680,12 @@ def _docs_for_match(site_id):
     for r in db().execute("""SELECT e.doc_id, e.fields FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE p.site_id=? AND p.kind='רשימה' AND p.cancelled_at IS NULL
                              AND e.state IN ('current','pending') ORDER BY e.edition_date, e.id""", (site_id,)):
         items[r["doc_id"]] = json.loads(r["fields"] or "{}").get("items")
-    return [{**dict(r), "floors": set(json.loads(r["floors"] or "[]")), "items": items.get(r["id"])} for r in
-            db().execute("""SELECT p.*, (SELECT e.edition FROM plan_editions e WHERE e.doc_id=p.id AND e.state IN ('current','pending')
-                            ORDER BY e.edition_date DESC, e.id DESC LIMIT 1) edition
-                            FROM plan_docs p WHERE p.site_id=? AND p.cancelled_at IS NULL""", (site_id,))]
+    last = {}
+    for r in db().execute("""SELECT e.doc_id, e.edition, e.edition_date, e.fields FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE p.site_id=?
+                             AND e.state IN ('current','pending') ORDER BY e.edition_date, e.id""", (site_id,)):
+        last[r["doc_id"]] = {"edition": r["edition"], "edition_date": r["edition_date"], "changes": json.loads(r["fields"] or "{}").get("changes") or []}
+    return [{**dict(r), "floors": set(json.loads(r["floors"] or "[]")), "items": items.get(r["id"]), **last.get(r["id"], {"edition": None})}
+            for r in db().execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL", (site_id,))]
 
 
 def place(eid, f, how="", trouble=""):
@@ -1006,11 +1009,12 @@ def _surely_older(f, new):
     wrongly (date_clash says so). What was issued for execution is not put aside for a later edition that was not."""
     same = lambda k, norm: norm(f[k]) == norm(new[k])
     a, b = _level_of(f), _level_of(new)
-    named = same("title", R.norm_title) and same("sheet_no", R.norm_sheet) or R.one_plan({**f, "level": a}, {**new, "level": b}) \
+    history = R.one_history({**f, "floors": doc_floors(f)}, {**new, "floors": doc_floors(new)})
+    named = history or same("title", R.norm_title) and same("sheet_no", R.norm_sheet) or R.one_plan({**f, "level": a}, {**new, "level": b}) \
         or R.renumbered({**f, "floors": doc_floors(f)}, {**new, "floors": doc_floors(new)}) \
         or f["kind"] == "רשימה" and R.list_trade(f["title"]) == R.list_trade(new["title"]) and bool(R.same_items(f, new))
     return bool(R.edition_order(f, new) == -1 and named and f["kind"] == new["kind"] and (new["stage"] == f["stage"] or R.for_work(new))
-                and (a is None or b is None or abs(a - b) < 0.02))
+                and (history or a is None or b is None or abs(a - b) < 0.02))
 
 
 def date_clash(e):
@@ -2145,7 +2149,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2026-12-31"  # changes when the rules of placing a file do
+RULES = "2027-01-01"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():

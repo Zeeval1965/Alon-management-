@@ -435,6 +435,29 @@ def one_plan(a, b):
     return difflib.SequenceMatcher(None, gist(a), gist(b)).ratio() >= 0.6
 
 
+def one_history(a, b):
+    """Whether two editions of one sheet number are of one plan though its name was changed ('the ceilings of the ground floor
+    and floor 1' became 'ceiling +3.81'): the table of changes of the later one lists the earlier one, with its date. A number
+    alone does not tell, some offices put one on two sheets, so what the names say must not differ."""
+    if not norm_sheet(a.get("sheet_no")) or norm_sheet(a["sheet_no"]) != norm_sheet(b.get("sheet_no")):
+        return False
+    m, n = a.get("edition") or "", b.get("edition") or ""
+    if not (m.isdigit() and n.isdigit()) or int(m) == int(n):
+        return False
+    old, new = (a, b) if int(m) < int(n) else (b, a)
+    row = next((c for c in new.get("changes") or [] if c["no"].isdigit() and int(c["no"]) == int(old["edition"])), None)
+    days = {c["date"] for c in old.get("changes") or [] if c["no"].isdigit() and int(c["no"]) == int(old["edition"]) and c["date"]} or {old.get("edition_date") or ""}
+    if not row or not row["date"] or row["date"] not in days:
+        return False
+    names = [norm_title(x["title"]).split("תכנית")[-1].split() for x in (a, b)]  # what stands before the word is the address
+    if not all(names) or names[0][0][:3] != names[1][0][:3] or ("דירה" in names[0]) != ("דירה" in names[1]):
+        return False
+    said = lambda pattern: [set(re.findall(pattern, x)) for x in (clean(a["title"]), clean(b["title"]))]
+    levels, digits = said(r"\d+\.\d+"), [{w for w in x if w.isdigit()} for x in names]
+    floors = [set(x.get("floors") or ()) for x in (a, b)]
+    return not any(x and y and not x & y for x, y in (levels, digits, floors))
+
+
 def renumbered(a, b):
     """Whether two sheets of one name are editions of one plan though their running numbers differ: an office that split the
     sheet of the lobbies in two calls the new one 1, and what was 1 is 2 from then on. The floors tell which is which."""
@@ -475,7 +498,7 @@ def match_doc(f, docs):
             if not sheet and {norm_sheet(f["sheet_no"]), norm_sheet(d["sheet_no"])} <= (f.get("listed") or set()):
                 continue
             level = (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.02)
-            if sheet and (level and ratio >= 0.6 or title and title == dt_ and (a is None or b is None) or one_plan(f, d)):  # one reading may have missed the level
+            if sheet and (level and ratio >= 0.6 or title and title == dt_ and (a is None or b is None) or one_plan(f, d) or one_history(f, d)):  # one reading may have missed the level
                 same.append(d["id"])
             elif sheet:
                 doubt.append(d["id"])
