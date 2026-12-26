@@ -120,7 +120,7 @@ class Documents(AppTestCase):
                          (doc, state, title, f["edition"], f["edition_date"], json.dumps(f, ensure_ascii=False), path, hashlib.sha256(data).hexdigest())).lastrowid
 
     def html(self, url, c=None):
-        r = (c or self.c).get(url)
+        r = (c or self.c).get(url, follow_redirects=True)
         self.assertEqual(200, r.status_code, url)
         return r.get_data(as_text=True)
 
@@ -135,7 +135,7 @@ class Documents(AppTestCase):
         page = self.html("/sites/1/checks")
         for x in ("רשימת נגרות, התבור 46", "מהדורה 26", "2 סעיפים", "משרד פרדו", "לאישור המפקח"):
             self.assertIn(x, page)
-        self.assertIn("מסמכי בדיקה לטיפול", self.html("/sites/1/today"))
+        self.assertIn("תוכניות עם שאלות לטיפול", self.html("/sites/1/today"))
         self.html("/sites/1/checks")
         self.assertEqual((1, 2), (self.db_val("SELECT COUNT(*) FROM check_docs"), self.db_val("SELECT COUNT(*) FROM check_items")))
 
@@ -160,7 +160,6 @@ class Documents(AppTestCase):
         self.act(action="words", item=ids["05B"], title="דלת אש 05B", question="285 או 220?")
         pdf = self.c.get("/sites/1/checks/1/file.pdf")
         self.assertEqual((200, "application/pdf"), (pdf.status_code, pdf.mimetype))
-        self.assertEqual(400, self.act(action="answer", item=ids["05B"], answer="220").status_code)  # nothing was sent yet
         self.act(action="sent", to_name="האדריכל", day="2026-12-26")
         kept = self.c.get("/sites/1/checks/1/file.pdf").data
         self.assertIn("נשלח, ממתין לתשובה", self.html("/sites/1/checks?show=sent"))
@@ -172,6 +171,53 @@ class Documents(AppTestCase):
         self.assertEqual("פתוחה", self.db_val("SELECT status FROM tasks"))  # an answer is not a corrected plan
         self.act(action="answer", item=ids["05B"], answer="")
         self.assertIn("רשימת נגרות", self.html("/sites/1/checks?show=sent"))
+
+    def test_the_plan_page_is_the_one_place(self):
+        """The questions, the answers and the editions are on the plan's page, and what else speaks of them leads there."""
+        page = self.html("/plan-docs/1")
+        for x in ("פריט 05B: דלת אש", "רישום תשובה", "הפקת PDF למשלוח", "0 מתוך 2", 'id="versions"', "מהדורות"):
+            self.assertIn(x, page)
+        for url in ("/sites/1/checks/1", "/sites/1/checks"):
+            self.assertEqual(302, self.c.get(url).status_code)
+        self.assertIn("2 שאלות לבירור", self.html("/sites/1/plans?b=1"))
+        self.assertIn("רשימת נגרות, התבור 46", self.html("/sites/1/plans?show=ask"))
+        words = '2 שאלות לבירור ב&#34;רשימת נגרות&#34; מהדורה 26'
+        for url in ("/tasks/1", "/sites/1?f=all"):
+            page = self.html(url)
+            self.assertIn(words, page)
+            self.assertIn("/plan-docs/1", page)
+        self.assertIn("בגיליון הפריט", self.db_val("SELECT text FROM tasks"))  # the task itself still says all of it
+        with A.app.app_context():
+            A.db().execute("UPDATE tasks SET text=text || ' דיברתי עם האדריכל'")
+            A.db().commit()
+        self.assertIn("דיברתי עם האדריכל", self.html("/tasks/1"))
+        self.assertNotIn(words, self.html("/tasks/1"))
+
+    def test_who_does_not_manage_the_plans_reads_the_task_itself(self):
+        self.html("/plan-docs/1")
+        cons = self.login("cons@test")
+        self.assertNotIn("רישום תשובה", self.html("/plan-docs/1", cons))
+        with A.app.test_request_context():
+            with mock.patch.object(K, "_manage", return_value=False):
+                self.assertEqual({}, K.tasks_in_words(1))
+
+    def test_when_all_is_answered_the_closing_of_the_task_waits_for_approval(self):
+        self.html("/plan-docs/1")
+        ids, waits = self.ids(), lambda: self.db_val("SELECT COUNT(*) FROM task_closure_pending")
+        self.act(action="answer", item=ids["01B"], answer="3")
+        self.assertEqual(0, waits())
+        self.assertIn("1 מתוך 2", self.html("/plan-docs/1"))
+        self.assertIn(", 1 נענו", self.html("/tasks/1"))
+        self.act(action="answer", item=ids["05B"], answer="220")
+        self.assertEqual((1, "פתוחה"), (waits(), self.db_val("SELECT status FROM tasks")))
+        self.act(action="answer", item=ids["05B"], answer="")
+        self.assertEqual(0, waits())
+
+    def test_a_change_while_a_guest_looks_is_the_systems(self):
+        with A.app.test_request_context(), mock.patch.object(A, "current_contact", return_value={"first_name": "אורח", "last_name": "", "email": "g", "is_guest": 1}):
+            A.log_task_status(1, "x")
+            A.db().commit()
+        self.assertEqual("מערכת", self.db_val("SELECT changed_by FROM task_status_log ORDER BY id DESC"))
 
     def test_a_question_after_sending_opens_another_document(self):
         self.html("/sites/1/checks")
@@ -201,7 +247,7 @@ class Documents(AppTestCase):
             P.open_issues(self.lst, [{"key": "edition_row:1", "text": "מהדורה 26 לא רשומה בטבלת השינויים", "order": False}, {"key": "read:1", "text": "פריט 05B: כתוב עץ וגם פלדה", "order": True}])
             A.db().execute("UPDATE tasks SET status='בוצע' WHERE id=1")
             A.db().commit()
-        self.assertIn("אין מסמכים לטיפול", self.html("/sites/1/checks"))
+        self.assertIn("אין שאלות לטיפול", self.html("/sites/1/checks"))
         self.assertEqual(0, self.db_val("SELECT COUNT(*) FROM check_items"))
 
     def test_every_remark_that_waits_is_gathered_on_request(self):
@@ -257,18 +303,51 @@ class Documents(AppTestCase):
         self.assertIn("הגיליון כולו", page)  # nothing of the other remark is written there, and the page is small
         self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items WHERE check_id=2")))
 
-    def test_items_cut_without_their_row_are_cut_once_more(self):
+    def test_items_cut_by_an_earlier_way_are_cut_once_more(self):
         self.html("/sites/1/checks"), self.html("/sites/1/checks/1")
         with A.app.app_context():
             A.db().execute("DELETE FROM check_cuts WHERE caption LIKE 'טבלת הסיכום%'")
-            A.db().execute("UPDATE plan_codes SET sha256=substr(sha256, 3)")
+            A.db().execute("UPDATE check_items SET found='{\"plans\": [], \"n\": 0, \"looked\": 0, \"unread\": []}'")
             A.db().commit()
         self.html("/sites/1/checks")
         self.assertEqual({("new",)}, set(self.rows("SELECT cut_state FROM check_items")))
         self.html("/sites/1/checks/1")
         self.assertEqual(2, self.db_val("SELECT COUNT(*) FROM check_cuts WHERE caption LIKE 'טבלת הסיכום%'"))
-        self.html("/sites/1/checks")
+        for _ in range(2):
+            self.html("/sites/1/checks")
         self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items")))
+        with A.app.app_context():  # what was given up is not begun again and again
+            A.db().execute("UPDATE check_items SET cut_state='new', cut_tries=5, found=NULL")
+            A.db().commit()
+            K.cut_items(1)
+        self.html("/sites/1/checks")
+        self.assertEqual({("failed",)}, set(self.rows("SELECT cut_state FROM check_items")))
+
+    def test_every_floor_is_counted_and_a_section_is_not(self):
+        with A.app.app_context():
+            for n in range(12):  # many sheets that are not floors stand before the floors in the list of plans
+                self.put(10 + n, "תוכנית", f"חתך {n}", PLAN)
+            A.db().execute("UPDATE plan_docs SET level=-9 WHERE id>=10")
+            for n, name in enumerate(("קומת קרקע", "קומה 1", "גג")):
+                self.put(40 + n, "תוכנית", name, PLAN)
+            heavy = self.put(50, "תוכנית", "קומה 7", PLAN + b"%heavy")
+            A.db().commit()
+        real = C.find
+        with mock.patch.object(C, "find", lambda data: (_ for _ in ()).throw(C.NotDone("x")) if data.endswith(b"%heavy") else real(data)):
+            self.html("/sites/1/checks")
+            page = self.html("/sites/1/checks/1")
+        self.assertIn("12 (", page)  # 3 marks on each of the 4 floors that were read
+        self.assertNotIn("חתך 0\u200f: 3)", page)
+        self.assertIn("לא נספרו: קומה 7", page)
+
+    def test_a_list_that_cannot_be_read_gives_no_wrong_marks(self):
+        with A.app.app_context():
+            e = self.put(3, "רשימה", "רשימת נגרות - שחזור", drawn([("scan", 300, 300, 12)], [("scan", 300, 300, 12)]), items=[{"code": "נ-א01", "description": "חלון"}, {"code": "נ-05", "description": "דלת"}])
+            P.open_issues(e, [{"key": "read:1", "text": "נ-05: רשום רוחב 65 וגם 92", "order": True}])
+            A.db().commit()
+        self.c.post("/sites/1/checks/gather")
+        self.html("/sites/1/checks/2")
+        self.assertEqual([("failed", 0)], self.rows("SELECT cut_state, (SELECT COUNT(*) FROM check_cuts x WHERE x.item_id=i.id) FROM check_items i WHERE check_id=2"))
 
     def test_all_documents_are_cut_with_none_opened(self):
         with A.app.app_context():
@@ -425,7 +504,7 @@ class Documents(AppTestCase):
         for who, want in (("owner@test", 403), ("cons@test", 403), ("admin@test", 200)):
             c = self.login(who)
             for url in ("/sites/1/checks", "/sites/1/checks/1", "/sites/1/checks/1/file.pdf"):
-                self.assertEqual(want, c.get(url).status_code, (who, url))
+                self.assertEqual(want, c.get(url, follow_redirects=want == 200).status_code, (who, url))
         self.assertEqual(403, self.login("cons@test").post("/sites/1/checks/1/act", data={"action": "add", "title": "x"}).status_code)
         with A.app.app_context():
             A.db().execute("INSERT INTO sites(name) VALUES ('אחר')")

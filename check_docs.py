@@ -11,7 +11,8 @@ import time
 import uuid
 from urllib.parse import quote
 
-from flask import Response, abort, flash, jsonify, redirect, request, send_from_directory, url_for
+from flask import Response, abort, flash, g, has_request_context, jsonify, redirect, render_template_string, request, send_from_directory, url_for
+from markupsafe import Markup
 
 import plan_cuts as C
 import plan_docs as P
@@ -41,7 +42,10 @@ CREATE TABLE IF NOT EXISTS plan_codes (  -- where each code stands in a file, fo
 """
 TABS = (("open", "לטיפול"), ("sent", "נשלחו"), ("closed", "נסגרו"))
 WAIT_DAYS = 7      # a document that was sent this long ago with no answer is shown on "היום" again
-MOST_PLANS = 12    # plans of the building that are looked at for one document
+MOST_FLOORS, MOST_PLANS = 40, 8  # plans of floors, and other sheets of the building, that are looked at for one document
+FLOOR_PLAN = re.compile(r"\s*(?:תו?כנית\s+)?(?:קומ|מרתף|גג|קרקע|עליית)")
+NOTHING = {"plans": [], "n": 0, "looked": 0, "unread": []}
+WAY = 2            # changes when items have to be looked for again
 MOST_CUTS = 8      # pictures made by themselves for one item
 MAX_TRIES = 2
 MOST_ITEMS = 6     # items that are cut at once, so that the first are ready soon
@@ -133,11 +137,9 @@ def _put_right(site_id):
         f = dict(json.loads(r["facts"] or "[]"))
         if f.get("טבלת הסיכום") and f.get("גיליון הפריט") and R._same_size(f["טבלת הסיכום"], f["גיליון הפריט"]):
             d.execute("UPDATE check_items SET included=0, answered_at='same' WHERE id=?", (r["id"],))
-    # an item of a list that was cut without its row of the table, before such rows were found, is cut once more
-    for r in d.execute("""SELECT c.id FROM check_items c JOIN check_docs k ON k.id=c.check_id JOIN plan_editions e ON e.id=k.edition_id WHERE k.site_id=? AND k.sent_at IS NULL AND c.code<>''
-                          AND c.cut_state IN ('done','failed') AND EXISTS (SELECT 1 FROM plan_codes WHERE sha256=e.sha256) AND NOT EXISTS (SELECT 1 FROM plan_codes WHERE sha256=? || e.sha256)
-                          AND NOT EXISTS (SELECT 1 FROM check_cuts x WHERE x.item_id=c.id AND x.caption LIKE 'טבלת הסיכום%')""", (site_id, FOUND_BY)).fetchall():
-        d.execute("UPDATE check_items SET cut_state='new', cut_tries=0 WHERE id=?", (r["id"],))
+    # an item that was cut by an earlier way of looking is cut once more
+    d.execute("""UPDATE check_items SET cut_state='new', cut_tries=0 WHERE code<>'' AND cut_state IN ('done','failed') AND COALESCE(found,'') NOT LIKE ?
+                 AND check_id IN (SELECT id FROM check_docs WHERE site_id=? AND sent_at IS NULL)""", (f'%"way": {WAY}%', site_id))
 
 
 def _outside(site_id):
@@ -227,14 +229,40 @@ def today_links(site_id):
         kick()
     docs, long_ago = docs_of(site_id), (dt.date.today() - dt.timedelta(days=WAIT_DAYS)).isoformat()
     n = {"open": sum(x["state"] == "open" for x in docs), "sent": sum(x["state"] == "sent" and x["sent_at"][:10] <= long_ago for x in docs)}
-    return [{"name": name, "n": n[tab], "url": url_for("checks_view", site_id=site_id, show=tab)}
-            for tab, name in (("open", "מסמכי בדיקה לטיפול"), ("sent", "מסמכי בדיקה שנשלחו לפני שבוע ויותר, בלי תשובה")) if n[tab]]
+    return [{"name": name, "n": n[tab], "url": url_for("plans_view", site_id=site_id, show="ask", docs=tab)}
+            for tab, name in (("open", "תוכניות עם שאלות לטיפול"), ("sent", "תוכניות ששאלות עליהן נשלחו לפני שבוע ויותר, בלי תשובה")) if n[tab]]
 
 
-def of_plan(doc_id):
-    """The last check document of a plan, for a link from the plan's own page."""
-    row = P.db().execute("SELECT * FROM check_docs WHERE doc_id=? ORDER BY id DESC LIMIT 1", (doc_id,)).fetchone()
-    return row and {"id": row["id"], "site_id": row["site_id"]}
+def tasks_in_words(site_id):
+    """{task id: {text, url}} of open tasks that hold only questions of one plan, for whoever manages the plans: the questions
+    are read and answered on the plan's page, so the task is one line that leads there. Its own text is not changed: it is
+    what everyone else reads. A task in which a person wrote is shown as it is."""
+    if not has_request_context() or not _manage(site_id):
+        return {}
+    kept = g.setdefault("plan_task_words", {})
+    if site_id in kept:
+        return kept[site_id]
+    d, out, asked = P.db(), {}, {}
+    for r in d.execute("""SELECT i.*, (SELECT COUNT(*) FROM check_items c WHERE c.doc_id=i.doc_id AND c.key=i.key) n, (SELECT COUNT(*) FROM check_items c WHERE c.doc_id=i.doc_id AND c.key=i.key AND c.answer IS NOT NULL) a
+                          FROM plan_issues i WHERE i.site_id=? AND i.task_id IS NOT NULL ORDER BY i.id""", (site_id,)):
+        asked.setdefault(r["task_id"], []).append(r)
+    for tid, rows in asked.items():
+        open_, t = [r for r in rows if r["status"] == "open"], d.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+        if t is None or t["merged_into"] or len(open_) < 2 or len({r["doc_id"] for r in rows}) != 1 or not all(r["n"] for r in open_) or not P.said_by_itself(t["text"], rows):
+            continue
+        done, name = sum(bool(r["a"]) for r in open_), re.match(r'לברר (ב".*?"(?: מהדורה [^:]{1,20})?): ', t["text"]).group(1)
+        out[tid] = {"text": f"{len(open_)} שאלות לבירור {name}" + (f", {done} נענו" if done else ""), "url": url_for("plan_doc_view", doc_id=open_[0]["doc_id"])}
+    kept[site_id] = out
+    return out
+
+
+def left_in_plans(docs):
+    """{plan: how many questions about it are not answered yet}"""
+    out = {}
+    for c in docs:
+        if c["state"] != "closed":
+            out[c["doc_id"]] = out.get(c["doc_id"], 0) + c["left"]
+    return out
 
 
 # ---------- cutting by itself ----------
@@ -266,16 +294,16 @@ def _patient(what, work):
 
 
 def _plans_beside(whole):
-    """[(edition, name)]: the valid plans of the same planner and building, on which the list's items may be marked."""
-    d, p, out = P.db(), whole["plan"], []
+    """[(edition, name, whether it is a floor's plan)]: the valid plans of the same planner and building, on which the list's
+    items may be marked. The floors come first and all of them: sections and elevations show the same doors again."""
+    d, p, floors, others = P.db(), whole["plan"], [], []
     for q in d.execute("""SELECT * FROM plan_docs WHERE site_id=? AND kind='תוכנית' AND cancelled_at IS NULL AND COALESCE(discipline,'')=COALESCE(?,'')
                           AND (building_id IS ? OR building_id IS NULL) ORDER BY level, sheet_no, id""", (whole["site_id"], p["discipline"], p["building_id"])).fetchall():
         e = _edition_now(q["id"])
         if e is not None and e["ext"] == ".pdf" and e["sha256"]:
-            keys = json.loads(q["floors"] or "[]")
-            out.append((e, P.floor_label(keys[0]) if len(keys) == 1 else q["title"], bool(keys) or q["level"] is not None))
-    out.sort(key=lambda x: not x[2])  # the floors first
-    return [x[:2] for x in out[:MOST_PLANS]]
+            keys, floor = json.loads(q["floors"] or "[]"), bool(FLOOR_PLAN.match(q["title"]))
+            (floors if floor else others).append((e, P.floor_label(keys[0]) if floor and len(keys) == 1 else q["title"], floor))
+    return floors[:MOST_FLOORS] + others[:MOST_PLANS]
 
 
 def _keep(site_id, item_id, e, jobs, data, rows):
@@ -302,22 +330,22 @@ def cut_items(check_id, only=None):
         return
     if not only:
         d.executemany("UPDATE check_items SET cut_tries=cut_tries+1 WHERE id=?", [(i["id"],) for i in items])
-        d.executemany("UPDATE check_items SET cut_state='failed' WHERE id=? AND cut_tries>?", [(i["id"], MAX_TRIES) for i in items])
+        d.executemany("UPDATE check_items SET cut_state='failed', found=? WHERE id=? AND cut_tries>?", [(json.dumps({**NOTHING, "way": WAY}), i["id"], MAX_TRIES) for i in items])
         d.commit()
         items = [i for i in items if i["cut_tries"] < MAX_TRIES]
-    lst, rows = whole["edition"], []
+    lst, rows, read = whole["edition"], [], True
     if lst["ext"] == ".pdf" and lst["sha256"]:
         coded = [i for i in items if i["code"]]
         pages = _try(codes_in, lst) if coded else None
         if pages:
-            _by_code(whole, coded, lst, pages, rows)
+            read = _by_code(whole, coded, lst, pages, rows)
         _by_words(whole, [i for i in items if not any(r[0] == i["id"] for r in rows)], lst, rows)
-    old = [x for i in items for x in i["cuts"] if not x["by_hand"] and any(r[0] == i["id"] for r in rows)]
+    old = [x for i in items for x in i["cuts"] if not x["by_hand"] and (any(r[0] == i["id"] for r in rows) or i["code"] and not read)]
     _write(rows)
     d.executemany("DELETE FROM check_cuts WHERE id=?", [(x["id"],) for x in old])  # the new pictures take the place of the old
     for i in items:
         d.execute("UPDATE check_items SET cut_state=?, found=? WHERE id=?",
-                  ("done" if d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone() else "failed", json.dumps(i["found"], ensure_ascii=False), i["id"]))
+                  ("done" if d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone() else "failed", json.dumps({**(i["found"] or NOTHING), "way": WAY}, ensure_ascii=False), i["id"]))
     d.commit()
     for x in old:
         _erase(whole["site_id"], x)
@@ -347,16 +375,22 @@ def _by_words(whole, items, e, rows):
 
 
 def _by_code(whole, items, lst, pages, rows):
-    """Items of a list: the row of the table, the item's sheet, and the marks on the plans."""
+    """Items of a list: the row of the table, the item's sheet, and the marks on the plans. False when the list's own file does
+    not show its codes (a scan, or text that cannot be read): its items are then not looked for on the plans by a guess."""
+    for i in items:
+        i["found"] = None
     wants = {i["id"]: C.full(pages, C.norm(i["code"])) for i in items}
     letter = next((x for x in (C.letter_of(i["code"]) for i in items) if x), "") or C.letter_in(pages, {C.norm(x["code"]) for x in P.edition_fields(lst)["items"]} | set(wants.values()))
-    plans, unread = [], []
-    for e, name in _plans_beside(whole) if letter else []:
+    if whole["plan"]["kind"] == "רשימה" and not any(C.table_row(pages, w) or letter and C.item_sheet(pages, w, letter) is not None for w in {C.norm(x["code"]) for x in P.edition_fields(lst)["items"]} | set(wants.values())):
+        return False
+    plans, unread, missed = [], [], []
+    for e, name, floor in _plans_beside(whole) if letter else []:
         found = _try(codes_in, e)
         if found is None:
             unread.append(name)
+            missed += [name] * floor
         elif any(k[1] == letter for p in found for k in p["codes"]):
-            plans.append((e, name, found))
+            plans.append((e, name, found, floor))
     jobs = {}  # edition id: (edition, {item id: jobs})
     for i in items:
         want, mine = wants[i["id"]], []
@@ -366,14 +400,17 @@ def _by_code(whole, items, lst, pages, rows):
         if sheet is not None:
             mine.append((sheet, [0, 0, 1, 1], f"גיליון הפריט, עמוד {sheet + 1} ברשימה", {"trim": True}))
         jobs.setdefault(lst["id"], (lst, {}))[1][i["id"]] = mine
-        count, wide = [], not i["key"].startswith("size:")
-        for e, name, found in plans:
+        count, shown, wide = [], 0, not i["key"].startswith("size:")
+        floors = any(x[3] for x in plans)
+        for e, name, found, floor in plans:
             spots = C.marks(found, want, letter)
             if not spots:
                 continue
             name += "\u200f"  # 'מרתף -1' ends in a number of its own, which must not join the count after it
-            count.append({"name": name, "n": len(spots)})
-            if len(mine) + len(count) > MOST_CUTS or not wide and len(count) > 1:
+            shown += 1
+            if floor or not floors:  # a section shows a door that its floor has already shown
+                count.append({"name": name, "n": len(spots)})
+            if len(mine) + shown > MOST_CUTS or not wide and shown > 1:
                 continue
             page = spots[0][0]
             if wide and len(spots) > 1:
@@ -383,7 +420,7 @@ def _by_code(whole, items, lst, pages, rows):
                 job = (page, C.around(found[page], *spots[0][1:]), f"{name}: " + (_marks(1) if len(spots) == 1 else f"סימון אחד מתוך {len(spots)}"),
                        {"rings": [spots[0][1:]], "ring": 15 / found[page]["w"]})
             jobs.setdefault(e["id"], (e, {}))[1].setdefault(i["id"], []).append(job)
-        i["found"] = {"plans": count, "n": sum(x["n"] for x in count), "looked": len(plans), "unread": unread} if letter and (plans or unread) else None
+        i["found"] = {"plans": count, "n": sum(x["n"] for x in count), "looked": sum(x[3] for x in plans) or len(plans), "unread": unread, "missed": missed} if letter and (plans or unread) else None
     for e, of_items in jobs.values():
         if not any(of_items.values()):
             continue
@@ -424,7 +461,7 @@ def _unread():
     d, out = P.db(), []
     for r in d.execute("SELECT DISTINCT c.* FROM check_docs c JOIN check_items i ON i.check_id=c.id WHERE c.sent_at IS NULL AND i.found LIKE '%\"unread\": [\"%' ORDER BY c.id").fetchall():
         whole = _whole(r)
-        plans = [e for e, _ in _plans_beside(whole) if _heavy.get(e["sha256"], 0) < TIGHT_TRIES] if whole else []
+        plans = [e for e, *_ in _plans_beside(whole) if _heavy.get(e["sha256"], 0) < TIGHT_TRIES] if whole else []
         plans = [e for e in plans if not d.execute("SELECT 1 FROM plan_codes WHERE sha256=?", (FOUND_BY + e["sha256"],)).fetchone()]
         if plans:
             out.append((r["id"], [i["id"] for i in whole["items"] if i["found"] and i["found"]["unread"]], plans))
@@ -508,6 +545,7 @@ CSS = """<style>
 .ck .pill.open{background:#FFF0DC;color:#6E3900}.ck .pill.sent{background:#E1EFF9;color:#0F4A75}.ck .pill.closed{background:#DDF3E4;color:#0D5A2C}
 .ck-acts{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-top:.8rem}.ck-acts form{margin:0}.ck-item.off{opacity:.65;background:#F4F6F8}
 .ck-facts{display:grid;grid-template-columns:minmax(6rem,36%) minmax(0,1fr);gap:.3rem 1rem;margin:.6rem 0}.ck-facts dt{color:#4A5260}.ck-facts dd{margin:0;font-weight:600}
+.ck-bar{height:.6rem;border-radius:99px;background:#E3E8EE;overflow:hidden;margin:.8rem 0 .3rem}.ck-bar i{display:block;height:100%;background:#2F8F4E}
 .ck-ask{background:#FFF6E5;border-radius:10px;padding:.6rem .8rem;margin:.6rem 0}.ck-ok{background:#E9F6EE;color:#0D4A26;border-radius:10px;padding:.6rem .8rem;margin:.6rem 0}
 .ck-cuts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,16rem),1fr));gap:.8rem;margin-top:.8rem}.ck-cuts figure{margin:0;border:1px solid var(--line);border-radius:10px;padding:.5rem;display:flex;flex-direction:column;gap:.4rem}
 .ck-cuts img{width:100%;height:auto;max-height:15rem;object-fit:contain;background:#fff}.ck-cuts figcaption{font-size:.875rem;color:#33485A;flex:1}.ck-cuts .ck-acts{margin:0;font-size:.875rem}
@@ -515,24 +553,25 @@ CSS = """<style>
 .ck textarea,.ck input:not([type=checkbox]),.ck select{width:100%;box-sizing:border-box;min-height:44px}.ck details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}.ck details form{display:grid;gap:.7rem}.ck .ck-acts>details>summary{padding:0 1.1rem;border-radius:999px;background:var(--brand-light);color:var(--graphite);width:fit-content}.ck .ck-acts>details[open]{flex-basis:100%}
 </style>"""
 
-LIST_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a></p>
-<p class="note">מה שלא תואם בין רשימות לתוכניות, מרוכז לפי רשימה או תוכנית, לשליחה לאחראי. האפליקציה לא שולחת דבר לבד.</p>
-<nav class="ck-seg" aria-label="מצב הטיפול">{% for key, name in tabs %}<a href="{{ url_for('checks_view', site_id=s['id'], show=key) }}"{% if key == show %} aria-current="page"{% endif %}>{{ name }} <small>{{ counts[key] }}</small></a>{% endfor %}</nav>
+LIST_TPL = CSS + """<div class="ck"><h2>שאלות לבירור בתוכניות וברשימות</h2><p class="note">מה שלא תואם, מרוכז לפי תוכנית או רשימה, לשליחה לאחראי. האפליקציה לא שולחת דבר לבד.</p>
+<nav class="ck-seg" aria-label="מצב הטיפול">{% for key, name in tabs %}<a href="{{ url_for('plans_view', site_id=s['id'], show='ask', docs=key, b=b or None, d=trade or None) }}"{% if key == show %} aria-current="page"{% endif %}>{{ name }} <small>{{ counts[key] }}</small></a>{% endfor %}</nav>
 {% if manage and more and show == 'open' %}<form class="ck-box" method="post" action="{{ url_for('checks_gather', site_id=s['id']) }}"><b>{{ 'הערה אחת נוספת עוד לא במסמך' if more == 1 else more ~ ' הערות נוספות עוד לא במסמכים' }}{% if more_docs > 1 %}, ב-{{ more_docs }} תוכניות ורשימות{% endif %}</b>
 <p class="note">הערות על תוכן השרטוט ועל מהדורות ותאריכים. אפשר להכניס את כולן, ואז להוציא מכל מסמך מה שלא צריך לשלוח. ההערות עצמן נשארות על התוכניות.</p><button class="primary">להכניס את כולן למסמכים</button></form>{% endif %}
 {% for c in docs if c.state == show %}<section class="ck-box"><span class="pill {{ c.state }}">{{ said[c.state] }}</span><h2>{{ c.title }}</h2>
 <p class="note">{{ [c.about, 'סעיף אחד' if c.going|length == 1 else c.going|length ~ ' סעיפים', 'אחראי: ' ~ c.to_name if c.to_name else 'אחראי לא ידוע', 'נשלח ' ~ c.sent_at[:10]|ddmmyy if c.sent_at]|select|join(' · ') }}{% if c.state == 'sent' and c.left < c.going|length %} · נותרו {{ c.left }} בלי תשובה{% endif %}</p>
-<div class="ck-acts"><a class="btn primary" href="{{ url_for('check_view', site_id=s['id'], check_id=c.id) }}">{{ 'רישום תשובה' if c.state == 'sent' and manage else 'פתיחה' }}</a>{% if c.going %}<a class="btn" href="{{ url_for('check_pdf', site_id=s['id'], check_id=c.id) }}" target="_blank" rel="noopener">{{ 'ה-PDF שנשלח' if c.sent_file else 'הפקת PDF' }}</a>{% endif %}</div></section>
-{% else %}<p class="ck-box">{{ {'open': 'אין מסמכים לטיפול.', 'sent': 'אין מסמכים שמחכים לתשובה.', 'closed': 'עוד לא נסגר מסמך.'}[show] }}</p>{% endfor %}</div>"""
+<div class="ck-acts"><a class="btn primary" href="{{ url_for('plan_doc_view', doc_id=c.doc_id, check=c.id) }}">{{ 'רישום תשובה' if c.state == 'sent' and manage else 'פתיחה' }}</a>{% if c.going %}<a class="btn" href="{{ url_for('check_pdf', site_id=s['id'], check_id=c.id) }}" target="_blank" rel="noopener">{{ 'ה-PDF שנשלח' if c.sent_file else 'הפקת PDF' }}</a>{% endif %}</div></section>
+{% else %}<p class="ck-box">{{ {'open': 'אין שאלות לטיפול.', 'sent': 'אין שאלות שמחכות לתשובה.', 'closed': 'עוד אין תוכנית שכל השאלות שלה נסגרו.'}[show] }}</p>{% endfor %}</div>"""
 
-DOC_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('checks_view', site_id=s['id'], show=c.state) }}">→ לכל מסמכי הבדיקה</a></p>
+DOC_TPL = CSS + """<div class="ck">
 <section class="ck-box"><span class="pill {{ c.state }}">{{ said[c.state] }}</span>
+{% if c.going %}{% set done = c.going|length - c.left %}<div class="ck-bar" role="img" aria-label="{{ done }} מתוך {{ c.going|length }} נסגרו"><i style="width:{{ (100 * done / c.going|length)|round|int }}%"></i></div><p><b>{{ done }} מתוך {{ c.going|length }}</b> {{ 'השאלות' if c.going|length > 1 else 'שאלה' }} נסגרו</p>{% endif %}
 <p class="note">{{ [c.about, 'נמען: ' ~ c.to_name if c.to_name, 'סומן כנשלח ב-' ~ c.sent_at[:10]|ddmmyy ~ (' על ידי ' ~ c.sent_by if c.sent_by else '') if c.sent_at]|select|join(' · ') }} · <a href="{{ url_for('plan_open', edition_id=c.edition['id']) }}" target="_blank" rel="noopener">פתיחת הקובץ המלא</a></p>
 {% if working %}<p class="ck-ask" role="status">מחפשים את הפריטים בקבצים וגוזרים. הדף יתעדכן לבד.</p>
 <script>(function(){function t(){fetch({{ url_for('check_state', site_id=s['id'], check_id=c.id)|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){if(!j.left&&!document.querySelector('details[open]'))location.reload();else setTimeout(t,4000)}).catch(function(){setTimeout(t,15000)})}setTimeout(t,3000)})()</script>{% endif %}
 <div class="ck-acts">{% if c.going %}<a class="btn primary" href="{{ url_for('check_pdf', site_id=s['id'], check_id=c.id) }}" target="_blank" rel="noopener">{{ 'ה-PDF שנשלח' if c.sent_file else 'הפקת PDF למשלוח' }}</a>{% endif %}
 {% if edit and c.going %}<details><summary>סימון כנשלח</summary><form method="post" action="{{ act }}"><p class="note">האפליקציה לא שולחת את המסמך. כאן רק נרשם שהוא נשלח, וה-PDF נשמר כמו שהוא.</p><label>נמען<input name="to_name" maxlength="120" required value="{{ c.to_name }}"></label><label>תאריך השליחה<input type="date" name="day" required value="{{ today }}" max="{{ today }}"></label><button class="primary" name="action" value="sent">נשלח</button></form></details>
-{% elif manage and c.sent_at and c.state == 'sent' %}<form method="post" action="{{ act }}"><button class="secondary" name="action" value="unsent">ביטול הסימון "נשלח"</button></form>{% endif %}</div></section>
+{% elif manage and c.sent_at and c.state == 'sent' %}<form method="post" action="{{ act }}"><button class="secondary" name="action" value="unsent">ביטול הסימון "נשלח"</button></form>{% endif %}</div>
+{% if others %}<p class="note">{{ 'עוד קבוצת שאלות על התוכנית הזאת' if others|length == 1 else 'עוד קבוצות שאלות על התוכנית הזאת' }}: {% for o in others %}<a href="{{ url_for('plan_doc_view', doc_id=c.doc_id, check=o.id) }}">{{ [said[o.state], 'נשלחה ' ~ o.sent_at[:10]|ddmmyy if o.sent_at]|select|join(', ') }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}</section>
 {% for i in c['items'] if manage or i.included %}<section class="ck-box ck-item{{ ' off' if not i.included }}" id="i{{ i.id }}">
 {% if edit %}<form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><input type="hidden" name="action" value="{{ 'leave' if i.included else 'take' }}"><label class="pick"><input type="checkbox"{{ ' checked' if i.included }} onchange="this.form.submit()" aria-label="נכלל במסמך">{{ i.title }}</label><noscript><button>{{ 'להוציא מהמסמך' if i.included else 'להכניס למסמך' }}</button></noscript></form>
 {% else %}<h2>{{ i.title }}</h2>{% if not i.included %}<p class="note">לא נכלל במסמך</p>{% endif %}{% endif %}
@@ -544,14 +583,14 @@ DOC_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('checks_view', site_id
 {% if i.cuts %}<div class="ck-cuts">{% for x in i.cuts %}<figure><a href="{{ url_for('check_cut_image', site_id=s['id'], check_id=c.id, cut_id=x.id) }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ url_for('check_cut_image', site_id=s['id'], check_id=c.id, cut_id=x.id) }}" alt="{{ x.caption }}"></a><figcaption>{{ x.caption }}</figcaption>
 {% if edit %}<div class="ck-acts"><a href="{{ url_for('check_frame', site_id=s['id'], check_id=c.id, item_id=i.id, cut=x.id) }}">שינוי הגזירה</a><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><input type="hidden" name="cut" value="{{ x.id }}"><button class="secondary" name="action" value="drop_cut">הסרה</button></form></div>{% endif %}</figure>{% endfor %}</div>
 {% elif i.cut_state == 'failed' %}<p class="note">המקום לא נמצא לבד בקובץ. אפשר לסמן אותו ביד.</p>{% endif %}
+{% if manage and i.included and (c.sent_at or not i.settled or i.answer) %}<details{{ ' open' if c.sent_at and not i.settled }}><summary>{{ 'תיקון התשובה' if i.answer else 'רישום תשובה' }}</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>מה נענה<textarea name="answer" rows="2" maxlength="1000">{{ i.answer or '' }}</textarea></label><button class="primary" name="action" value="answer">שמירת התשובה</button></form></details>{% endif %}
 {% if edit %}<div class="ck-acts"><a class="btn" href="{{ url_for('check_frame', site_id=s['id'], check_id=c.id, item_id=i.id) }}">הוספת גזירה</a>{% if i.key[:5] != 'hand:' and (i.cut_state == 'failed' or i.found and i.found.unread) %}<form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><button class="secondary" name="action" value="again">לחפש שוב</button></form>{% endif %}</div>
-<details><summary>עריכת הנוסח</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>כותרת הסעיף<input name="title" maxlength="300" required value="{{ i.title }}"></label><label>מה לברר<textarea name="question" rows="3" maxlength="1000">{{ i.question }}</textarea></label><button class="primary" name="action" value="words">שמירה</button></form></details>
-{% elif manage and c.sent_at and i.included %}<details{{ ' open' if not i.settled }}><summary>{{ 'תיקון התשובה' if i.answer else 'רישום תשובה' }}</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>מה נענה<textarea name="answer" rows="2" maxlength="1000">{{ i.answer or '' }}</textarea></label><button class="primary" name="action" value="answer">שמירת התשובה</button></form></details>{% endif %}</section>{% endfor %}
+<details><summary>עריכת הנוסח</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>כותרת הסעיף<input name="title" maxlength="300" required value="{{ i.title }}"></label><label>מה לברר<textarea name="question" rows="3" maxlength="1000">{{ i.question }}</textarea></label><button class="primary" name="action" value="words">שמירה</button></form></details>{% endif %}</section>{% endfor %}
 {% if edit %}<section class="ck-box"><h2>הוספת סעיף</h2>
 {% if notes %}<p class="note">הערות שנמצאו בתוכן הקובץ ולא נכנסו למסמך:</p>{% for n in notes %}<form class="ck-acts" method="post" action="{{ act }}"><input type="hidden" name="issue" value="{{ n['id'] }}"><span style="flex:1 1 14rem">{{ n['text'] }}</span><button name="action" value="add_note">להוסיף</button></form>{% endfor %}{% endif %}
 <details><summary>סעיף במילים שלי</summary><form method="post" action="{{ act }}"><label>כותרת הסעיף<input name="title" maxlength="300" required></label><label>מה לברר<textarea name="question" rows="3" maxlength="1000"></textarea></label><button class="primary" name="action" value="add">הוספה</button></form></details></section>{% endif %}</div>"""
 
-WAIT_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('check_view', site_id=s['id'], check_id=c.id) }}">→ למסמך</a></p>
+WAIT_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('plan_doc_view', doc_id=c.doc_id, check=c.id) }}">→ לדף התוכנית</a></p>
 <section class="ck-box"><p class="ck-ask" role="status">מכינים את התגזירים מהתוכניות (<span id="n">{{ left }}</span> סעיפים). ה-PDF ייפתח כאן לבד כשיהיו מוכנים.</p>
 <div class="ck-acts"><a class="btn" href="{{ url_for('check_pdf', site_id=s['id'], check_id=c.id, now=1) }}">להפיק עכשיו, בלי התגזירים שחסרים</a></div></section>
 <script>(function(){function t(){fetch({{ url_for('check_state', site_id=s['id'], check_id=c.id)|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){document.getElementById('n').textContent=j.left;if(!j.left)location.reload();else setTimeout(t,4000)}).catch(function(){setTimeout(t,15000)})}setTimeout(t,3000)})()</script></div>"""
@@ -577,6 +616,10 @@ def counted(i):
     f = i["found"]
     if not f or not f["looked"]:
         return ""
+    return _counted(f) + (". לא נספרו: " + ", ".join(f["missed"]) if f.get("missed") else "")  # a count of some floors only is said to be one
+
+
+def _counted(f):
     if not f["n"]:
         return "אין סימון"
     return f"{f['n']} ({', '.join(x['name'] + ': ' + str(x['n']) for x in f['plans'])})" if len(f["plans"]) > 1 else f"{_marks(f['n'])}, {f['plans'][0]['name']}"
@@ -584,7 +627,7 @@ def counted(i):
 
 def equal(i):
     """The plans hold as many marks as the table says, though the list's own key plan does not."""
-    return bool(i["key"].startswith("qty:") and i["found"] and i["facts"] and i["facts"][0][1] == _units(i["found"]["n"]))
+    return bool(i["key"].startswith("qty:") and i["found"] and i["found"]["looked"] and i["facts"] and i["facts"][0][1] == _units(i["found"]["n"]))
 
 
 def _doc(site_id, check_id):
@@ -598,15 +641,24 @@ def _manage(site_id):
 
 
 def checks_view(site_id):
-    s = P._site(site_id)
+    """The documents had a page of their own; they are a part of the plans page now."""
+    P._site(site_id)
+    return redirect(url_for("plans_view", site_id=site_id, show="ask", docs=request.args.get("show") if request.args.get("show") in dict(TABS) else None))
+
+
+def ready(site_id):
+    """The site's documents, with what was found since they were last looked at."""
     sync(site_id)
-    if _manage(site_id):
-        kick()
-    docs = docs_of(site_id)
-    show = request.args.get("show") if request.args.get("show") in dict(TABS) else "open"
-    more = _outside(site_id)
-    return P.core.page("מסמכי בדיקה - " + s["name"], LIST_TPL, s=s, more=len(more), more_docs=len({r["doc_id"] for r, _ in more}), docs=docs, show=show, tabs=TABS, said=SAID, manage=_manage(site_id),
-                       counts={k: sum(c["state"] == k for c in docs) for k, _ in TABS})
+    kick()
+    return docs_of(site_id)
+
+
+def listing(s, docs, b=0, trade=""):
+    """The documents of the plans page, by what is to be done with them."""
+    show = request.args.get("docs") if request.args.get("docs") in dict(TABS) else "open"
+    more = _outside(s["id"])
+    return Markup(render_template_string(LIST_TPL, s=s, more=len(more), more_docs=len({r["doc_id"] for r, _ in more}), docs=docs, show=show, tabs=TABS, said=SAID, manage=_manage(s["id"]), b=b, trade=trade,
+                                         counts={k: sum(c["state"] == k for c in docs) for k, _ in TABS}))
 
 
 def checks_gather(site_id):
@@ -620,20 +672,33 @@ def checks_gather(site_id):
         P.db().commit()
         kick()
     flash("אין הערות נוספות" if not n else "הערה אחת נכנסה למסמך" if n == 1 else f"{n} הערות נכנסו למסמכים")
-    return redirect(url_for("checks_view", site_id=site_id))
+    return redirect(url_for("plans_view", site_id=site_id, show="ask"))
 
 
 def check_view(site_id, check_id):
+    return redirect(url_for("plan_doc_view", doc_id=_doc(site_id, check_id)[1]["doc_id"], check=check_id))
+
+
+def of_plan(p):
+    """{html, left}: what is asked about a plan, for its own page: the document asked for, else the last one. None when there is none."""
+    site_id, manage = p["site_id"], _manage(p["site_id"])
+    if not manage:
+        return None
     sync(site_id)
+    every = [x for x in map(_whole, P.db().execute("SELECT * FROM check_docs WHERE site_id=? AND doc_id=? ORDER BY id DESC", (site_id, p["id"])).fetchall()) if x and x["items"]]
+    c = next((x for x in every if x["id"] == request.args.get("check", type=int)), next((x for x in every if x["state"] != "closed"), every[0] if every else None))
+    if c is None:
+        return None
+    check_id = c["id"]
     s, c = _doc(site_id, check_id)
-    manage = _manage(site_id)
     if any(i["cut_state"] == "new" for i in c["items"]) and manage:
         kick(check_id)
         s, c = _doc(site_id, check_id)
     notes = [n for n in P.db().execute("""SELECT * FROM plan_issues i WHERE doc_id=? AND status='note' AND NOT EXISTS (SELECT 1 FROM check_items x WHERE x.doc_id=i.doc_id AND x.key=i.key)
                                           ORDER BY id""", (c["doc_id"],)) if not R.about_version(n["key"], n["text"])] if manage else []
-    return P.core.page("מסמך בדיקה: " + c["title"], DOC_TPL, s=s, c=c, manage=manage, edit=manage and not c["sent_at"], said=SAID, notes=notes, counted=counted, equal=equal,
-                       working=any(i["cut_state"] == "new" for i in c["items"]), act=url_for("check_act", site_id=site_id, check_id=check_id), today=dt.date.today().isoformat())
+    html = render_template_string(DOC_TPL, s=s, c=c, manage=manage, edit=manage and not c["sent_at"], said=SAID, notes=notes, counted=counted, equal=equal, others=[x for x in every if x["id"] != check_id],
+                                  working=any(i["cut_state"] == "new" for i in c["items"]), act=url_for("check_act", site_id=site_id, check_id=check_id), today=dt.date.today().isoformat())
+    return {"html": Markup(html), "left": sum(x["left"] for x in every if x["state"] != "closed")}
 
 
 def check_state(site_id, check_id):
@@ -699,21 +764,35 @@ def check_act(site_id, check_id):
         d.execute("UPDATE check_docs SET sent_at=NULL, sent_by=NULL, sent_file=NULL WHERE id=?", (check_id,))
         P.core.audit(site_id, "בוטל סימון שליחה של מסמך בדיקה", c["title"])
     elif action == "answer":
-        if not c["sent_at"]:
-            abort(400)
         text = words("answer", 1000)
         d.execute("UPDATE check_items SET answer=?, answered_at=?, answered_by=? WHERE id=?", (text or None, P._now() if text else None, P._who(P.core.current_contact()) if text else None, i["id"]))
         issue = d.execute("SELECT task_id FROM plan_issues WHERE doc_id=? AND key=? AND task_id IS NOT NULL ORDER BY id DESC LIMIT 1", (c["doc_id"], i["key"])).fetchone()
         t = P._task_of(issue[0]) if issue and text else None
-        if t is not None:  # the task stays open: an answer is not yet a corrected plan
-            P.core.log_task_status(t["id"], "נרשמה תשובה במסמך בדיקה", f"{i['title']}: {text}")
+        if t is not None:
+            P.core.log_task_status(t["id"], "נרשמה תשובה בדף התוכנית", f"{i['title']}: {text}")
+        _all_answered(c["doc_id"])
         P.core.audit(site_id, "תשובה במסמך בדיקה", f"{c['title']}, {i['title']}: {text or 'נמחקה'}")
     else:
         abort(400)
     d.commit()
     if i is not None:
         at = f"#i{i['id']}"
-    return redirect(url_for("check_view", site_id=site_id, check_id=check_id) + at)
+    return redirect(url_for("plan_doc_view", doc_id=c["doc_id"], check=check_id) + at)
+
+
+def _all_answered(doc_id):
+    """The task of a plan whose questions were all answered waits for a person to approve its closing; it is not closed by itself."""
+    d, open_ = P.db(), {}
+    for r in d.execute("""SELECT i.task_id, EXISTS (SELECT 1 FROM check_items c WHERE c.doc_id=i.doc_id AND c.key=i.key AND c.answer IS NOT NULL) a FROM plan_issues i
+                          WHERE i.task_id IN (SELECT task_id FROM plan_issues WHERE doc_id=?) AND i.status='open'""", (doc_id,)):
+        t = P._task_of(r["task_id"])
+        if t is not None and t["status"] not in P.core.CLOSED_STATUSES:
+            open_[t["id"]] = open_.get(t["id"], True) and bool(r["a"])
+    for tid, done in open_.items():
+        if done:
+            d.execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,NULL,?)", (tid, P._now()))
+        else:
+            d.execute("DELETE FROM task_closure_pending WHERE task_id=? AND meeting_id IS NULL", (tid,))
 
 
 def check_cut_image(site_id, check_id, cut_id):
@@ -727,10 +806,11 @@ def check_cut_image(site_id, check_id, cut_id):
 
 def _pdf(s, c, day=""):
     import check_pdf as printed
+    asked = c["going"] if c["sent_at"] else [i for i in c["going"] if not i["settled"]] or c["going"]  # what was answered before it is sent is not asked
     against = P.db().execute(f"""SELECT DISTINCT e.id, p.title, e.edition, e.edition_date FROM check_cuts x JOIN plan_editions e ON e.id=x.edition_id JOIN plan_docs p ON p.id=e.doc_id
-                                 WHERE e.doc_id<>? AND x.item_id IN ({','.join('?' * len(c['going']))}) ORDER BY p.level, e.id""", (c["doc_id"], *[i["id"] for i in c["going"]])).fetchall()
+                                 WHERE e.doc_id<>? AND x.item_id IN ({','.join('?' * len(asked))}) ORDER BY p.level, e.id""", (c["doc_id"], *[i["id"] for i in asked])).fetchall()
     items = [{"title": i["title"], "facts": [x for x in i["facts"] if x[1]] + ([("סימונים בתוכניות", counted(i))] if counted(i) else []), "question": i["question"],
-              "cuts": [(os.path.join(_folder(s["id"]), x["file"]), x["w"], x["h"], x["caption"]) for x in i["cuts"]]} for i in c["going"]]
+              "cuts": [(os.path.join(_folder(s["id"]), x["file"]), x["w"], x["h"], x["caption"]) for x in i["cuts"]]} for i in asked]
     return printed.build(c["title"], s["name"], c["to_name"], c["title"] + (f", {c['about']}" if c["about"] else ""),
                          [t["title"] + "".join(f", {x}" for x in (f"מהדורה {t['edition']}" if t["edition"] else "", R._heb(t["edition_date"] or "")) if x) for t in against],
                          items, R._heb(day or dt.date.today().isoformat()), draft=not day)
@@ -781,9 +861,9 @@ def check_frame(site_id, check_id, item_id):
         files += [(old, f"{old['title']}, מהדורה קודמת")] if old else []
     if not files:
         flash("אין כאן קובץ PDF שאפשר לגזור ממנו")
-        return redirect(url_for("check_view", site_id=site_id, check_id=check_id))
+        return redirect(url_for("plan_doc_view", doc_id=c["doc_id"], check=check_id))
     e, name = next((x for x in files if x[0]["id"] == want), files[0])
-    back = url_for("check_view", site_id=site_id, check_id=check_id) + f"#i{item_id}"
+    back = url_for("plan_doc_view", doc_id=c["doc_id"], check=check_id) + f"#i{item_id}"
     if request.method == "POST":
         page, box = src.get("p", type=int), [src.get(k, type=float) for k in "ltrb"]
         if want != e["id"] or page is None or not 0 <= page < 500 or any(x is None or x != x for x in box):
