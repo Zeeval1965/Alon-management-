@@ -100,7 +100,10 @@ class Sets(T.AppTestCase):
             index = P.index_checks(1)[0]
         self.assertEqual(["5521-13"], [r["no"] for r in index["rows"] if r["state"] == "missing"])
         self.assertEqual([], index["extra"])
-        self.assertIn(("12", "14"), [(f.get("sheet_written"), f["sheet_no"]) for f in (json.loads(x) for (x,) in self.rows("SELECT fields FROM plan_editions"))])
+        self.assertIn(("12", "14"), [(f["sheet_no"], f.get("sheet_by_index")) for f in (json.loads(x) for (x,) in self.rows("SELECT fields FROM plan_editions"))])
+        titles = dict(self.rows("SELECT e.original_name, p.title FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id"))
+        self.assertEqual("קומת מרתף 3- הנובר", titles["9 בית העמודים.pdf"])  # the planner's index names the plans
+        self.assertEqual("תכנית חשמל כח ומאור", titles["תוכנית מס' 12 , 14 - התבור 44.pdf"])  # not by the row of another floor
         self.assertTrue(any("גיליון 12" in t for (t,) in self.rows("SELECT text FROM plan_issues")))
 
     def test_electricity_with_the_index_first(self):
@@ -108,6 +111,37 @@ class Sets(T.AppTestCase):
 
     def test_electricity_with_the_index_last(self):
         self.check_electric(self.take_in({**{("חשמל ", k): v for k, v in self.ELECTRIC.items()}, ("חשמל ", "רשימת תוכניות.pdf08.09.26.pdf"): POWER_LIST}))
+
+    def test_the_index_gives_name_and_building_and_the_sheet_the_rest(self):
+        index = {**POWER_LIST, "sheets": [*POWER_LIST["sheets"], {"no": "5521-31", "title": "תוואי תשתיות תעלות חשמל", "edition": "7", "date": "01.01.26"}]}
+        ducts = power("31", "בית העמודים", title="תוואי תשתית תעלות", changes=[], edition_date="07.12.25")
+        for name, files in (("first", [("list.pdf", index), ("31.pdf", ducts), ("13.pdf", power("13", "התבור 46", "קומה 1"))]),
+                            ("last", [("31.pdf", ducts), ("13.pdf", power("13", "התבור 46", "קומה 1")), ("list.pdf", index)])):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                got = self.take_in({("חשמל", k): v for k, v in files})
+                self.assertEqual(("all", "חשמל", "", "2025-12-07", "current"), got["31.pdf"])
+                self.assertEqual("44", got["13.pdf"][0])
+                f = {n: json.loads(x) for n, x in self.rows("SELECT original_name, fields FROM plan_editions")}["31.pdf"]
+                self.assertEqual(("תוואי תשתיות תעלות חשמל", "תוואי תשתית תעלות", "31"), (f["title"], f["title_written"], f["sheet_no"]))
+
+    def test_a_next_edition_finds_its_plan_though_the_index_named_it(self):
+        got = self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "a.pdf"): power("9", "תבור 44", "קומת מרתף 3-"), ("חשמל", "b.pdf"): power("9", "תבור 44", "קומת מרתף 3-", changes=dates("02.07.26", "14.04.25"))})
+        self.assertEqual(["replaced", "current"], [got[k][4] for k in ("a.pdf", "b.pdf")])
+        self.assertEqual(self.doc["a.pdf"], self.doc["b.pdf"])
+
+    def test_a_number_the_index_had_changed_is_the_sheets_own_again(self):
+        self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "a.pdf"): power("12", "תבור 44", "קומה ב'")})
+        with A.app.app_context():
+            d = A.db()
+            e = d.execute("SELECT * FROM plan_editions WHERE original_name='a.pdf'").fetchone()
+            d.execute("UPDATE plan_editions SET fields=? WHERE id=?", (json.dumps({**json.loads(e["fields"]), "sheet_no": "14", "sheet_written": "12"}, ensure_ascii=False), e["id"]))
+            d.execute("UPDATE plan_docs SET sheet_no='14' WHERE id=?", (e["doc_id"],))
+            P.numbers_as_written()
+            d.commit()
+            f = json.loads(d.execute("SELECT fields FROM plan_editions WHERE id=?", (e["id"],)).fetchone()[0])
+            self.assertEqual(("12", "14", "12"), (f["sheet_no"], f["sheet_by_index"], d.execute("SELECT sheet_no FROM plan_docs WHERE id=?", (e["doc_id"],)).fetchone()[0]))
 
     def test_one_confirmation_of_a_new_office_releases_its_set(self):
         got = self.take_in({**{("חשמל ", k): v for k, v in self.ELECTRIC.items()}, ("חשמל ", "רשימת תוכניות.pdf08.09.26.pdf"): POWER_LIST}, known=())

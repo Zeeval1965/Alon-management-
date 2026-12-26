@@ -135,6 +135,12 @@ def file_date(name):
     return iso_date(".".join(m.groups())) if m else ""
 
 
+def name_of_file(name):
+    """The name a file's own name suggests for a plan, without its ending and the number before it: a person decides on it."""
+    t = clean(re.sub(r"\.\w{2,4}$", "", clean(name)))
+    return re.sub(r"^(?:תו?כנית|גיליון)\s*(?:מס(?:פר|['׳.])*)?\s*[\d ,]+\s*[-–:]\s*", "", t) or t
+
+
 def discipline_of(text, known=()):
     """The register's name of a trade for what a sheet says ('יועץ תנועה' -> 'תנועה'); '' when nothing fits."""
     t = re.sub(r"(קומ[הת]|קומות|תקרת|רצפת|מפלס)\s+ה?קרקע", " ", clean(text)).strip()  # the ground floor is no soil consultant

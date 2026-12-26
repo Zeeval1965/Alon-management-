@@ -152,27 +152,41 @@ SHEET_PICTURES = 7
 def sheet_pictures(page):
     """A big sheet as pictures: the whole of it, then its right edge in three parts, its left edge in two and the middle
     of its bottom edge. Gives (what it shows, picture), drawn one at a time."""
+    whole, drawn = _whole_sheet(page)
+    yield "the whole sheet", whole
+    del whole
+    for name, *box in _sheet_parts(*page.get_size(), drawn):
+        yield name, _draw_part(page, *box)
+
+
+def _whole_sheet(page):
+    """(the whole sheet as a picture, the edges of what is drawn on it)"""
     w, h = page.get_size()
     zoom = 1800 / max(w, h)
     whole = page.render(scale=zoom).to_pil()
-    drawn = whole.convert("L").point(lambda v: 255 if v < 200 else 0).getbbox() or (0, 0, w * zoom, h * zoom)
-    yield "the whole sheet", whole
-    del whole
+    drawn = whole.convert("L").point(lambda v: 255 if v < 200 else 0).getbbox()
+    return whole, [v / zoom for v in drawn] if drawn else [0, 0, w, h]
+
+
+def _sheet_parts(w, h, drawn):
+    """[(name, x, y, width, height)] of the parts where a title block, a table of changes or notes may stand."""
     # the edges of what is drawn, not of the page: a title block may stand far from the page's edge, with an empty strip beside it
-    x0, y0 = max(drawn[0] / zoom - 10, 0), max(drawn[1] / zoom - 10, 0)
-    x1, y1 = min(drawn[2] / zoom + 10, w), min(drawn[3] / zoom + 10, h)
+    x0, y0 = max(drawn[0] - 10, 0), max(drawn[1] - 10, 0)
+    x1, y1 = min(drawn[2] + 10, w), min(drawn[3] + 10, h)
     dw, dh = x1 - x0, y1 - y0
     side = min(dw * 0.3, 800)
     third, half, low = dh / 3, dh / 2, min(dh, 500)
     over = 40  # parts overlap a little, so a line of text is never cut in two
-    boxes = [("right edge, top", x1 - side, y0, side, third + over), ("right edge, middle", x1 - side, y0 + third - over, side, third + 2 * over),
-             ("right edge, bottom", x1 - side, y0 + 2 * third - over, side, third + over),
-             ("left edge, top", x0, y0, side, half), ("left edge, bottom", x0, y0 + half, side, half),
-             ("bottom edge, middle", x0 + side, y1 - low, dw - 2 * side, low)]
-    for name, x, y, bw, bh in boxes:
-        scale = min(2.4, 1900 / max(bw, bh))
-        crop = (max(x, 0), max(h - y - bh, 0), max(w - x - bw, 0), max(y, 0))  # what to cut: left, bottom, right, top
-        yield name, page.render(scale=scale, crop=crop).to_pil()
+    return [("right edge, top", x1 - side, y0, side, third + over), ("right edge, middle", x1 - side, y0 + third - over, side, third + 2 * over),
+            ("right edge, bottom", x1 - side, y0 + 2 * third - over, side, third + over),
+            ("left edge, top", x0, y0, side, half), ("left edge, bottom", x0, y0 + half, side, half),
+            ("bottom edge, middle", x0 + side, y1 - low, dw - 2 * side, low)]
+
+
+def _draw_part(page, x, y, bw, bh):
+    w, h = page.get_size()
+    crop = (max(x, 0), max(h - y - bh, 0), max(w - x - bw, 0), max(y, 0))  # what to cut: left, bottom, right, top
+    return page.render(scale=min(2.4, 1900 / max(bw, bh)), crop=crop).to_pil()
 
 
 def _pdf_content(data):
@@ -199,7 +213,8 @@ def _pdf_content(data):
 
 
 def _whole_pdf(data):
-    """The file as it is, for a sheet too heavy to draw here: the reading service draws it, and gets its written text too."""
+    """The file as it is, for a sheet whose parts could not all be drawn here: the reading service draws it, and gets its
+    written text too. It draws a long sheet small, so a title block may not be readable in it."""
     return [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                             "data": base64.standard_b64encode(data).decode("ascii")}}]
 
@@ -366,9 +381,10 @@ def plain_fields(text):
             "edition": after(r"מהדורה|רוויזיה|revision", r"\d{1,3}|[A-Z]\b"), "zero_abs": zero.group(1) if zero else ""}
 
 
-def read(data, ext, hint="", whole=False):
+def read(data, ext, hint="", parts=None):
     """(fields as read, how): how = 'claude', 'text' (no key: only labelled text) or '' (this kind of file is not read).
-    hint = what a supervisor confirmed for this office's sheets. whole = send a PDF as it is, without drawing it here."""
+    hint = what a supervisor confirmed for this office's sheets. parts = the pictures of a PDF that is too heavy to draw at
+    once, as drawn_apart() gives them; with no parts at all the PDF is sent as it is."""
     if ext == LEGEND:
         return _read_legend(data), "claude"
     if ext not in READABLE:
@@ -384,14 +400,19 @@ def read(data, ext, hint="", whole=False):
             raise ReaderUnavailable(f"unreadable file: {exc}") from exc
     note = ""
     try:
-        if ext == ".pdf" and whole:
-            content = _whole_pdf(data)
+        if parts is not None:
+            content = parts["blocks"] + ([] if parts["all"] else _whole_pdf(data))
         elif ext == ".pdf":
             content, note = _pdf_content(data)
         else:
             content = [{"type": "text", "text": "<document>\n" + file_text(data, ext) + "\n</document>"}]
     except Exception as exc:
         raise ReaderUnavailable(f"unreadable file: {exc}") from exc
+    out = _ask_and_keep(content, hint, note, path)
+    return out, "claude"
+
+
+def _ask_and_keep(content, hint, note, path):
     out = ask_claude(content + [{"type": "text", "text": PROMPT + (f"\n\nSheets of this office were read before. {hint}" if hint else "")}])
     if note:
         out["note"] = " ".join(x for x in (note, out.get("note")) if x)
@@ -399,7 +420,7 @@ def read(data, ext, hint="", whole=False):
         os.makedirs(CACHE_DIR, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(out, fh, ensure_ascii=False)
-    return out, "claude"
+    return out
 
 
 # ---------- reading in a process of its own ----------
@@ -422,28 +443,78 @@ def memory_left():
 
 def read_apart(data, ext, hint=""):
     """The same as read(), in a separate process with a ceiling on its memory and work, and behind the site in line for
-    the processor: a heavy file ends its own reading and never the site. A PDF too heavy to draw is then sent as it is."""
+    the processor: a heavy file ends its own reading and never the site. A PDF too heavy to draw at once is drawn part by
+    part, and what cannot be drawn that way either is sent as it is."""
     if ext not in (*READABLE, LEGEND):
         return {}, ""
     try:
-        return _read_child(data, ext, hint, False)
+        return _read_child(data, ext, hint, None)
     except TooHeavy:
-        if ext != ".pdf" or not available() or len(data) > WHOLE_PDF:
+        if ext != ".pdf" or not available():
             raise
-    return _read_child(data, ext, hint, True)
+    parts = drawn_apart(data)
+    if not parts["all"] and len(data) > WHOLE_PDF:
+        if not any("edge" in b.get("text", "") for b in parts["blocks"]):
+            raise TooHeavy("no part of it could be drawn")
+        parts["all"] = True  # what was drawn is all there will be
+    return _read_child(data, ext, hint, parts)
 
 
-def _read_child(data, ext, hint, whole):
+def drawn_apart(data):
+    """{blocks: the pictures of a heavy PDF's first page, all: whether nothing is missing}. Each part is drawn in a process
+    of its own: what one part needs (the pictures inside a detail, say) does not add up with what the others need."""
+    blocks, drawn, missing = [], None, False
+    for n in range(SHEET_PICTURES):
+        try:
+            got = _in_child(data, ".pdf", "", {"draw": n, "drawn": drawn})
+        except TooHeavy:
+            missing = True
+            continue
+        except ReaderUnavailable:
+            return {"blocks": blocks, "all": False}
+        drawn = got.get("drawn") or drawn
+        blocks += got["blocks"]
+        missing = missing or got["pages"] > 1
+    return {"blocks": blocks, "all": not missing}
+
+
+def _draw_one(data, n, drawn):
+    """One picture of the first page of a PDF, for drawn_apart()."""
+    import pypdfium2 as pdfium
+    try:
+        doc = pdfium.PdfDocument(data)
+        page = doc[0]
+        if n == 0:
+            (im, drawn), name = _whole_sheet(page), "the whole sheet"
+        else:
+            name, *box = _sheet_parts(*page.get_size(), drawn or [0, 0, *page.get_size()])[n - 1]
+            im = _draw_part(page, *box)
+        return {"blocks": [{"type": "text", "text": f"Page 1, {name}:"}, _picture(im)], "drawn": drawn, "pages": len(doc)}
+    except (MemoryError, ImportError):
+        raise
+    except Exception as exc:
+        raise ReaderUnavailable(f"unreadable file: {exc}") from exc
+
+
+def _read_child(data, ext, hint, parts):
+    got = _in_child(data, ext, hint, {"parts": parts})
+    return got["fields"], got["how"]
+
+
+def _in_child(data, ext, hint, job):
+    """Runs one job in a process of its own: {"parts": ...} reads the file, {"draw": n, "drawn": ...} draws a part of it."""
     left = memory_left()
     if left is not None and left < LEAST_MB + SPARE_MB:
         raise ServerBusy(f"only {left}MB free")
     most = CHILD_MB if left is None else min(CHILD_MB, left - SPARE_MB)
     with tempfile.TemporaryDirectory() as folder:
-        source, answer = os.path.join(folder, "file"), os.path.join(folder, "answer")
+        source, answer, order = (os.path.join(folder, x) for x in ("file", "answer", "job"))
         with open(source, "wb") as fh:
             fh.write(data)
+        with open(order, "w", encoding="utf-8") as fh:
+            json.dump(job, fh)
         try:
-            done = subprocess.run([sys.executable, os.path.abspath(__file__), source, ext, answer, CACHE_DIR or "", str(most), "1" if whole else ""],
+            done = subprocess.run([sys.executable, os.path.abspath(__file__), source, ext, answer, CACHE_DIR or "", str(most), order],
                                   input=hint.encode("utf-8"), timeout=CHILD_SECONDS, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except subprocess.TimeoutExpired as exc:
             raise NoSecondTry("the reading took too long") from exc
@@ -457,7 +528,7 @@ def _read_child(data, ext, hint, whole):
         raise ServiceClosed(got["closed"], got["trouble"])
     if "trouble" in got:
         raise (NoSecondTry if got.get("last") else ReaderUnavailable)(got["trouble"])
-    return got["fields"], got["how"]
+    return got
 
 
 def limit_process(most, cpu):
@@ -473,17 +544,22 @@ def limit_process(most, cpu):
     resource.setrlimit(resource.RLIMIT_CPU, (cpu,) * 2)
 
 
-def _child(source, ext, answer, cache, most, whole=""):
+def _child(source, ext, answer, cache, most, order):
     global CACHE_DIR
     limit_process(int(most), CHILD_CPU)
     CACHE_DIR = cache or None
     hint = sys.stdin.buffer.read().decode("utf-8")
     with open(source, "rb") as fh:
         data = fh.read()
+    with open(order, encoding="utf-8") as fh:
+        job = json.load(fh)
     try:
-        fields, how = read(data, ext, hint, bool(whole))
-        out = {"fields": fields, "how": how}
-    except MemoryError:
+        if "draw" in job:
+            out = _draw_one(data, job["draw"], job["drawn"])
+        else:
+            fields, how = read(data, ext, hint, job["parts"])
+            out = {"fields": fields, "how": how}
+    except (MemoryError, ImportError):
         out = {"heavy": True}
     except ReaderUnavailable as exc:
         # a module that cannot be loaded is the ceiling on memory too: outside this process it loads
