@@ -198,8 +198,24 @@ class Documents(AppTestCase):
         cons = self.login("cons@test")
         self.assertNotIn("רישום תשובה", self.html("/plan-docs/1", cons))
         with A.app.test_request_context():
-            with mock.patch.object(K, "_manage", return_value=False):
+            with mock.patch.object(K, "sees", return_value=False):
                 self.assertEqual({}, K.tasks_in_words(1))
+
+    def test_a_guest_of_an_hour_reads_the_questions_and_changes_nothing(self):
+        self.html("/plan-docs/1")
+        token = self.login("admin@test").post("/sites/1/guest-link").get_data(as_text=True).split("/guest/", 1)[1].split('"', 1)[0]
+        guest = A.app.test_client()
+        guest.get(f"/guest/{token}")
+        page = self.html("/plan-docs/1", guest)
+        self.assertIn("פריט 05B: דלת אש", page)
+        self.assertNotIn("רישום תשובה", page)
+        self.assertIn("2 שאלות לבירור", self.html("/sites/1/plans?b=1", guest))
+        self.assertIn("רשימת נגרות, התבור 46", self.html("/sites/1/plans?show=ask", guest))
+        self.assertIn("2 שאלות לבירור", self.html("/tasks/1", guest))
+        self.assertIn(guest.post("/sites/1/checks/1/act", data={"action": "answer", "item": self.ids()["05B"], "answer": "x"}).status_code, (302, 403))
+        self.assertEqual(0, self.db_val("SELECT COUNT(*) FROM check_items WHERE answer IS NOT NULL"))
+        cons = self.login("cons@test")
+        self.assertNotIn("שאלות לבירור", self.html("/sites/1/plans?b=1", cons).replace("תוכניות עם שאלות לבירור", ""))
 
     def test_when_all_is_answered_the_closing_of_the_task_waits_for_approval(self):
         self.html("/plan-docs/1")

@@ -234,10 +234,10 @@ def today_links(site_id):
 
 
 def tasks_in_words(site_id):
-    """{task id: {text, url}} of open tasks that hold only questions of one plan, for whoever manages the plans: the questions
+    """{task id: {text, url}} of open tasks that hold only questions of one plan, for whoever may read the questions there: the questions
     are read and answered on the plan's page, so the task is one line that leads there. Its own text is not changed: it is
     what everyone else reads. A task in which a person wrote is shown as it is."""
-    if not has_request_context() or not _manage(site_id):
+    if not has_request_context() or not sees(site_id):
         return {}
     kept = g.setdefault("plan_task_words", {})
     if site_id in kept:
@@ -640,6 +640,11 @@ def _manage(site_id):
     return P.can_manage(P.core.current_contact(), site_id)
 
 
+def sees(site_id):
+    """Whether the person may read the questions: who manages the plans, and a one-hour guest, who changes nothing."""
+    return P.core.may_open(P.core.current_contact(), site_id, "check_view")
+
+
 def checks_view(site_id):
     """The documents had a page of their own; they are a part of the plans page now."""
     P._site(site_id)
@@ -649,7 +654,8 @@ def checks_view(site_id):
 def ready(site_id):
     """The site's documents, with what was found since they were last looked at."""
     sync(site_id)
-    kick()
+    if _manage(site_id):
+        kick()
     return docs_of(site_id)
 
 
@@ -682,7 +688,7 @@ def check_view(site_id, check_id):
 def of_plan(p):
     """{html, left}: what is asked about a plan, for its own page: the document asked for, else the last one. None when there is none."""
     site_id, manage = p["site_id"], _manage(p["site_id"])
-    if not manage:
+    if not sees(site_id):
         return None
     sync(site_id)
     every = [x for x in map(_whole, P.db().execute("SELECT * FROM check_docs WHERE site_id=? AND doc_id=? ORDER BY id DESC", (site_id, p["id"])).fetchall()) if x and x["items"]]
