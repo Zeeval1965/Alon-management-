@@ -325,6 +325,29 @@ class Register(AppTestCase):
             self.assertIn('class="newsbox"', c.get(urls[p]).get_data(as_text=True), p)
         self.assertEqual(1, len(bar()))  # only the invoice was not looked at yet
 
+    def test_a_task_that_is_done_leaves_the_list_of_what_is_new(self):
+        c = self.login("sup@test")
+        with A.app.app_context():
+            url = next(r.rule for r in A.app.url_map.iter_rules() if r.endpoint == "site_search").replace("<int:site_id>", "1")
+        old = self.task("ישנה")
+        c.get(url)
+        ids = [self.task(w) for w in ("חדשה שבוצעה", "חדשה שבוטלה", "חדשה פתוחה")]
+        with A.app.app_context():
+            d = A.db()
+            for i, status in ((ids[0], "בוצע"), (ids[1], "בוטלה"), (old, "בוצע")):
+                d.execute("UPDATE tasks SET status=? WHERE id=?", (status, i))
+                A.log_task_status(i, status, "מישהו אחר")
+            d.commit()
+        news = c.get(url).get_data(as_text=True).split('class="newsbox"')[1].split("</section>")[0]
+        self.assertEqual(["חדשה פתוחה"], re.findall(r"<b>([^<]+)</b>", news))
+        self.assertIn('news">1<', news)
+
+    def task(self, text):
+        with A.app.app_context():
+            i = A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at) VALUES (1,?,'נושא',?,'פתוחה','2026-01-01')", (text, text)).lastrowid
+            A.db().commit()
+            return i
+
     def test_the_last_edition_is_marked_and_the_link_leads_to_its_file(self):
         content = {"a": b"%PDF-1.4 a", "b": b"%PDF-1.4 b"}
         for no, k in (("1", "a"), ("2", "b")):
@@ -491,7 +514,7 @@ class Register(AppTestCase):
         bad = sheet("תכנית ביסוס", "", "08", "2", changes=[{"no": "1", "date": "10.1.24", "text": "לביצוע"}], stages=["למכרז", "לביצוע"])
         self.send(c, bad, "a.pdf")
         self.assertEqual([("פתוחה", "תוכניות")], self.rows("SELECT status, topic FROM tasks"))
-        self.assertEqual([(2,)], self.rows("SELECT COUNT(*) FROM task_subitems"))
+        self.assertEqual([(1,)], self.rows("SELECT COUNT(*) FROM task_subitems"))  # two stages marked is not about the version
         self.assertEqual([], self.rows("SELECT * FROM task_assignments"))  # the engineer is not among the contacts: nobody is guessed
         self.assertEqual([(OFFICE,)], self.rows("SELECT assignee_text FROM tasks"))
         self.confirm(c, 1)
@@ -1402,9 +1425,10 @@ class Register(AppTestCase):
         plan, floors = c.get("/plan-docs/1").get_data(as_text=True), c.get("/sites/1/plans").get_data(as_text=True)
         self.assertIn("במהדורה 3 כתובים שני תאריכים", plan)
         self.assertIn("סוגיה אחת לבדיקה", floors)
-        for words in ("לא קריא", "ליד הציר", "רוחב הדלת"):
+        for words in ("לא קריא", "ליד הציר"):
             self.assertNotIn(words, plan)
-        self.assertEqual([(2,)], self.rows("SELECT COUNT(*) FROM plan_issues"))  # the door stays a task: it is ordered by
+        self.assertIn("רוחב הדלת", plan)  # a note for the supervisor, and no task
+        self.assertEqual([("note",), ("open",)], self.rows("SELECT status FROM plan_issues ORDER BY status"))
         self.assertIn('href="/plan-editions/1/open"', floors)  # a press on a plan opens the drawing itself
         self.assertIn('href="/plan-docs/1"', floors)
         self.assertIn('href="/plan-editions/1/open"', c.get("/sites/1/plans/list").get_data(as_text=True))

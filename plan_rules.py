@@ -279,7 +279,14 @@ def about_version(key, text=""):
     kind = key.split(":")[0]
     if kind == "read":  # the reader's own words
         return bool(re.search(r"מהדור|גרס|תארי|טבלת ה?(שינוי|עדכו|מהדור)", text)) and not re.search(r"לא (ברור|קרי|ניתן לקרוא)|מטושטש|חתוך", text)
-    return kind in ("edition_row", "file_date")
+    return kind in ("edition_row", "file_date", "index_no")
+
+
+def opens_task(key, text="", order=False):
+    """Whether a remark is worth a task: what is about the version, one sheet number on two plans, and what was found by
+    comparing numbers before an order (a size, a quantity, a height). What the reader noticed in the drawing itself
+    is a note on the plan, which the supervisor approves."""
+    return about_version(key, text) or key.startswith("sheet:") or bool(order) and not key.startswith("read:")
 
 
 def find_issues(f, filename=""):
@@ -553,6 +560,15 @@ def edition_order(new, old):
     order = _written_order(new, old)
     a, b = new.get("file_date") or "", old.get("file_date") or ""
     return (a > b) - (a < b) if not order and a and b and a != b else order
+
+
+def is_earlier(new, old):
+    """Whether an edition is earlier than another one: it never takes its place, however it came in (a rule of the user). Under
+    one edition number the date tells: the same number issued again on an earlier day is earlier too."""
+    a, b = new.get("edition_date") or "", old.get("edition_date") or ""
+    if _written_order(new, old) == 0 and a and b and a != b:
+        return a < b
+    return edition_order(new, old) == -1
 
 
 def _written_order(new, old):

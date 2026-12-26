@@ -52,7 +52,7 @@ CSS = """<style>
 .pl-form input,.pl-form select{width:100%;box-sizing:border-box;min-height:44px}.pl-form .miss input,.pl-form .miss select{border-color:#D9730D;background:#FFF8EE}
 .pl-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.7rem 1.2rem;margin:0}.pl-facts dt{color:#4A5260;font-size:.8125rem}.pl-facts dd{margin:0;font-weight:600;overflow-wrap:anywhere}
 .pl ul{margin:.3rem 0;padding-inline-start:1.2rem}.pl li{margin-bottom:.3rem}.pl details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
-.pl del{color:#912018}.pl ins{color:#0A564C;text-decoration:none;font-weight:600}
+.pl-row .pl-say{flex:1 1 18rem}.pl-say input{flex:1 1 9rem;min-width:0;min-height:44px;box-sizing:border-box}.pl del{color:#912018}.pl ins{color:#0A564C;text-decoration:none;font-weight:600}
 @media(max-width:700px){.pl-row .g{flex-basis:60%}.in-row{grid-template-columns:1fr auto;gap:.2rem .8rem}.in-row .in-bar{grid-column:1/-1;grid-row:2}.in-tiles{grid-template-columns:1fr 1fr}.pl-fl{grid-template-columns:minmax(0,1fr)}.pl-fl .nm{border:0;padding-bottom:0;display:flex;flex-wrap:wrap;gap:0 .8rem;align-items:baseline}.pl-fl .nm b{flex-basis:100%}.pl-fl.roof{margin-inline:0}.pl-air,.pl-soil{padding-inline:0}.pl-fl .nm{padding-bottom:.4rem;background:#F5F8FB}}
 </style>"""
 
@@ -61,8 +61,10 @@ FINE_JS = """<script>document.addEventListener('submit',function(ev){var f=ev.ta
 fetch(f.getAttribute('action'),{method:'POST',body:d,credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw 0;var m=f.closest('.mark');if(m)m.remove();else location.reload()}).catch(function(){b.disabled=false;f.dataset.go=1;b.click()})})</script>"""
 
 MACROS = """
+{% macro notes_of(rows) %}{% for i in rows %}<div class="pl-row"><span class="g">{{ i['text'] }}{% if i['for_order'] and i['status'] == 'note' %} <span class="pill wait">לברר לפני הזמנה</span>{% endif %}<br><small class="note">{{ 'מהדורה ' ~ i['edition'] if i['edition'] }}{% if i['decided_at'] %}{{ ' · ' if i['edition'] }}<b>אושר{{ ' על ידי ' ~ i['decided_by'] if i['decided_by'] }}, {{ i['decided_at'][:10]|ddmmyy }}</b>{% if i['decision'] %} · {{ i['decision'] }}{% endif %}{% elif i['status'] == 'fixed' %}{{ ' · ' if i['edition'] }}לא מופיע יותר{{ ' במהדורה ' ~ i['fixed_in'] if i['fixed_in'] }}{% else %}{{ ' · ' if i['edition'] }}מחכה לאישור מפקח{% endif %}</small></span>
+{% if manage and i['status'] == 'note' %}<form class="pl-say" method="post" action="{{ url_for('plan_note_approve', edition_id=i['edition_id'], issue_id=i['id']) }}"><input type="hidden" name="back" value="{{ 'list' if show is defined else '' }}"><input name="decision" maxlength="300" aria-label="מה הוחלט" placeholder="מה הוחלט (לא חובה)"><button class="primary">אישור</button></form>{% endif %}</div>{% endfor %}{% endmacro %}
 {% macro mark(p) %}{% set list = asks(p) %}{% if list %}<details class="mark"><summary><span class="pill check">{{ 'סוגיה אחת לבדיקה' if list|length == 1 else list|length ~ ' סוגיות לבדיקה' }}</span></summary><ul>{% for x in list %}<li>{{ x }}</li>{% endfor %}</ul><form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=p.latest['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form></details>{% endif %}{% endmacro %}
-{% macro pills(p, marks=True) %}{% if p.id in (new_docs or ()) %}<span class="pill just">חדש</span> {% endif %}{% if not marks %}{% elif p.issues %}<span class="pill check">{{ 'סוגיה אחת לבדיקה' if p.issues|length == 1 else p.issues|length ~ ' סוגיות לבדיקה' }}</span> {% elif asks(p) %}<span class="pill check">יש מה לבדוק</span> {% endif %}{% if p.review and manage %}<span class="pill check">לבדיקה</span> {% endif %}{% if p.wait %}<span class="pill wait">{{ 'מהדורה ' ~ p.wait[-1]['edition'] ~ ' ' if p.wait[-1]['edition'] and p.current }}מחכה לאישור</span> {% endif %}{% if p.recheck %}<span class="pill check">לבדוק התאמה</span> {% endif %}{% if p.fresh %}<span class="pill new">התחלפה השבוע</span>{% endif %}{% endmacro %}
+{% macro pills(p, marks=True) %}{% if p.id in (new_docs or ()) %}<span class="pill just">חדש</span> {% endif %}{% if p.to_approve %}<span class="pill wait">{{ 'הערה לאישור מפקח' if p.to_approve|length == 1 else p.to_approve|length ~ ' הערות לאישור מפקח' }}</span> {% endif %}{% if not marks %}{% elif p.issues %}<span class="pill check">{{ 'סוגיה אחת לבדיקה' if p.issues|length == 1 else p.issues|length ~ ' סוגיות לבדיקה' }}</span> {% elif asks(p) %}<span class="pill check">יש מה לבדוק</span> {% endif %}{% if p.review and manage %}<span class="pill check">לבדיקה</span> {% endif %}{% if p.wait %}<span class="pill wait">{{ 'מהדורה ' ~ p.wait[-1]['edition'] ~ ' ' if p.wait[-1]['edition'] and p.current }}מחכה לאישור</span> {% endif %}{% if p.recheck %}<span class="pill check">לבדוק התאמה</span> {% endif %}{% if p.fresh %}<span class="pill new">התחלפה השבוע</span>{% endif %}{% endmacro %}
 {% macro chip(p) %}<div id="p-{{ p.id }}" class="pl-p t{{ first_trades.index(p.discipline) if p.discipline in first_trades else 'x' }}{{ ' just' if p.id in (new_docs or ()) }}"><span class="tr">{{ p.discipline }}</span><div class="mid"><a class="op" href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener" title="פתיחת השרטוט"><b>{{ p.title }}</b><small>{% for x in p.about %}{{ ' · ' if not loop.first }}<bdi>{{ x }}</bdi>{% endfor %}</small> {{ pills(p, not manage) }}</a>{% if manage %}{{ mark(p) }}{% endif %}</div><a class="more" href="{{ url_for('plan_doc_view', doc_id=p.id) }}" aria-label="פרטים וגרסאות של {{ p.title }}" title="פרטים וגרסאות">⋯</a></div>{% endmacro %}
 {% macro key_of(x, open=False) %}<section class="pl-box"><details{{ ' open' if open }}><summary>מקרא למספרי התוכניות, {{ x.discipline }}</summary><div class="key">{% for g in x.groups %}<div><h3>{{ g.title }}</h3><dl>{% for r in g.rows %}<dt><bdi dir="ltr">{{ r.code }}</bdi></dt><dd>{{ r.words }}</dd>{% endfor %}</dl></div>{% endfor %}</div><p class="note">מתוך <a href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}">אינדקס התוכניות של היועץ</a></p></details></section>{% endmacro %}
 {% macro floor(r) %}<div class="pl-fl{{ ' roof' if r.key == 'roof' }}" id="fl-{{ r.key or loop_no }}"><span class="nm"><b>{% if r.name %}{{ r.name }}{% else %}מפלס <bdi dir="ltr">{{ r.level }}</bdi>{% endif %}</b>{% if r.level %}{% if r.name %}<span>מפלס <bdi dir="ltr">{{ r.level }}</bdi></span>{% endif %}{% if r.abs %}<span title="{{ r.abs_from }}"><bdi dir="ltr">{{ r.abs }}</bdi> מעל פני הים</span>{% else %}<small>גובה מעל פני הים לא כתוב בתוכנית</small>{% endif %}{% endif %}</span>
@@ -79,7 +81,7 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 {% if trades %}<p class="note">{{ total }} תוכניות, רשימות וקבצים {{ 'בכל האתר' if not b['id'] else 'ב' ~ b['name'] if views|length > 1 else 'באתר' }}{% if shared and b['id'] %}. {{ 'אחד מהם לא שייך לבניין אחד, ולכן נספר' if shared == 1 else shared ~ ' מהם לא שייכים לבניין אחד, ולכן נספרים' }} בכל הבניינים{% endif %}.</p>{% endif %}
 {% if manage and scan.kind != 'none' %}<form class="note" style="margin:0 0 1rem" method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}">הדרייב נסרק לאחרונה: {{ scan.at or 'עוד לא נסרק' }}{% if scan.kind == 'running' %} · מתבצעת סריקה עכשיו{% elif scan.words %} · {{ scan.words }}{% endif %} &nbsp; <button class="secondary">סריקה עכשיו</button></form>{% endif %}
 {% if counts.values()|sum %}<div class="pl-do">
-{% for k, name in (('check', 'קבצים לבדיקת פרטים'), ('ask', 'תוכניות עם שאלות לבירור'), ('wait', 'מחכות לאישור'), ('gone', 'הקובץ ירד מהתיקייה'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=trade or None, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
+{% for k, name in (('check', 'קבצים לבדיקת פרטים'), ('ask', 'תוכניות עם שאלות לבירור'), ('wait', 'מחכות לאישור'), ('note', 'תוכניות עם הערות לאישור מפקח'), ('gone', 'הקובץ ירד מהתיקייה'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=trade or None, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
 {% macro waits(rows, on) %}<form method="post" action="{{ url_for('plans_approve', site_id=s['id']) }}">
 {% for e in rows %}<div class="pl-row">{% if manage %}<input type="checkbox" name="edition" value="{{ e.id }}"{{ ' checked' if on }} aria-label="{{ e.title }}">{% endif %}<span class="g"><a href="{{ e.url }}"><b>{{ e.title }}</b></a>{% if e.id in new_ids %} <span class="pill just">חדש</span>{% endif %}<br><small class="note">{{ e.sub }}</small>{% if manage and e.doubts %}<br><small><b>{{ e.doubts|join(' · ') }}</b></small>{% endif %}{% for x in e.asks %}<br><small><span class="pill check">סוגיה לבדיקה</span> {{ x }}</small>{% endfor %}</span><a href="{{ e.file }}" target="_blank" rel="noopener">פתיחת התוכנית</a>{% if manage and not on %}<a class="btn" href="{{ url_for('plan_review', edition_id=e.id) }}">תיקון פרטים</a>{% endif %}</div>{% endfor %}
 {% if manage %}<div class="pl-acts"><button class="{{ 'primary' if on }}">אישור המסומנות</button></div>{% endif %}</form>{% endmacro %}
@@ -92,6 +94,8 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 {% for e in review %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b>{% if e.id in new_ids %} <span class="pill just">חדש</span>{% endif %}<br><small class="note">{{ e.sub }}</small>{% if e.why %}<br><small>{{ e.why }}</small>{% endif %}</span><a href="{{ e.file }}" target="_blank" rel="noopener">פתיחת התוכנית</a>{% if manage %}<a class="btn" href="{{ url_for('plan_review', edition_id=e.id) }}">בדיקת הפרטים</a>{% endif %}</div>{% endfor %}</section>{% endif %}
 {% if show == 'ask' %}<section class="pl-box"><h2>תוכניות עם שאלות לבירור</h2><p class="note">המסמכים האלה כבר כאן. בתוך כל אחד נמצא דבר שצריך לברר מול מי שהוציא אותו.</p>
 {% for p in plans if p.issues or p.recheck %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.kind, place(p.building_id), p.sub]|select|join(' · ') }}</small>{% for i in p.issues %}<br><small>{{ i['text'] }}</small>{% endfor %}{% if p.recheck %}<br><small>לבדוק התאמה: {{ p.recheck }}</small>{% endif %}</span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}
+{% if show == 'note' %}<section class="pl-box"><h2>הערות לאישור מפקח</h2><p class="note">דברים שנמצאו בתוך התוכניות. התוכניות עצמן כבר כאן ולא מחכות לזה. האישור נרשם על התוכנית עם שם ותאריך, והערה לא נמחקת.</p>
+{% for p in plans if p.to_approve %}<h3><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener">{{ p.title }}</a></h3><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small>{{ notes_of(p.to_approve) }}{% else %}<p>אין הערות שמחכות לאישור.</p>{% endfor %}</section>{% endif %}
 {% if manage and not show and not_kept %}<p class="in-warn">{{ 'קובץ אחד שהועלה באתר עוד לא נמצא' if not_kept == 1 else not_kept ~ ' קבצים שהועלו באתר עוד לא נמצאים' }} בדרייב.{% if keep_said %} {{ keep_said }}.{% endif %} <a href="{{ url_for('plan_settings', site_id=s['id']) }}#drive">חיבור לדרייב</a></p>{% endif %}
 {% if show == 'new' %}<section class="pl-box"><h2>התחלפו השבוע</h2>{% for p in plans if p.fresh %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small></span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}
 {% for x in keys %}{{ key_of(x, trade == x.discipline) }}{% endfor %}
@@ -127,6 +131,7 @@ DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view',
 {% if cur %}<div class="pl-acts"><a class="btn" href="{{ url_for('plan_open', edition_id=cur['id']) }}" target="_blank" rel="noopener">פתיחת המהדורה שבתוקף</a>{% for f in files.get(cur['id'], []) %}<a href="{{ url_for('plan_edition_file', edition_id=cur['id'], f=f['id']) }}">{{ f['ext'][1:]|upper }}</a>{% endfor %}</div>
 {% else %}<p class="note">אין עדיין מהדורה בתוקף.</p>{% endif %}
 {% if p['recheck'] %}<p><b>לבדוק התאמה:</b> {{ p['recheck'] }}</p>{% if manage %}<form method="post" action="{{ url_for('plan_doc_action', doc_id=p['id']) }}"><button name="action" value="checked">נבדק, מתאים</button></form>{% endif %}{% endif %}</section>
+{% if x and x.notes %}<section class="pl-box" id="notes"><h2>הערות בתוכנית</h2>{{ notes_of(x.notes) }}</section>{% endif %}
 <section class="pl-box"><h2>מהדורות</h2>
 {% if last and cur and last != cur['id'] %}<p><a class="btn" href="{{ url_for('plan_beside', edition_id=last, other_id=cur['id']) }}">הגרסה האחרונה והגרסה שבתוקף, יחד</a></p>{% endif %}
 {% for e in editions %}<div class="pl-row"><span class="pill {{ css[e['state']] }}">{{ labels[e['state']] }}</span>{% if e['id'] == last %}<span class="pill new">הגרסה האחרונה</span>{% endif %}<span class="g"><b>{{ 'מהדורה ' ~ e['edition'] if e['edition'] else 'ללא מספר מהדורה' }}</b>{% if e['edition_date'] %} · {{ e['edition_date']|ddmmyy }}{% endif %} · {{ e['stage'] or '' }}<br><small class="note">{% if e['id'] in updates %}הגרסה עלתה {{ (e['uploaded_at'] or '')[:10]|ddmmyy }}{% if e['uploaded_by'] %}, {{ e['uploaded_by'] }}{% endif %}{% endif %}{% if e['decided_by'] == first %}{{ ' · ' if e['id'] in updates }}נכנסה לתוקף לבד, כגרסה הראשונה{% elif e['decided_by'] == by_itself %}{{ ' · ' if e['id'] in updates }}נשמרה בהיסטוריה לבד, כי היא ישנה מזו שבתוקף{% elif e['decided_by'] %}{{ ' · ' if e['id'] in updates }}{{ 'נדחתה' if e['state'] == 'rejected' else 'אושרה' }} על ידי {{ e['decided_by'] }}{% endif %}{% if e['decide_note'] %} · {{ e['decide_note'] }}{% endif %}</small></span>
@@ -360,7 +365,7 @@ def plans_view(site_id):
     blds = P.buildings(site_id)
     news = bar_news.fresh("plans_view", site_id, me)
     new_ids = {x["id"] for x in news}
-    show = request.args.get("show") if request.args.get("show") in ("check", "ask", "wait", "new", "gone") else ""
+    show = request.args.get("show") if request.args.get("show") in ("check", "ask", "wait", "note", "new", "gone") else ""
     every = {"id": 0, "name": "כל הבניינים"}  # a list of what is to be done is of the whole site until one building is asked for
     b = next((x for x in blds if x["id"] == request.args.get("b", type=int)), every if show and len(blds) > 1 else None)
     if b is None:  # nobody chose a building: the one that all the new plans are of, so that what was just added is on the page
@@ -394,7 +399,7 @@ def plans_view(site_id):
     review = [{"id": e["id"], "file": url_for("plan_open", edition_id=e["id"]), "title": e["title"] or e["original_name"], "why": " · ".join(r[1] for r in json.loads(e["reasons"] or "[]")),
                "sub": " · ".join(x for x in (f.get("kind"), f.get("discipline") or no_trade, place(bid, known)) if x)}
               for e, f, bid, known in sorted(check, key=lambda x: R.trade_order(x[1].get("discipline"))) if here(bid, f.get("discipline") or no_trade)]
-    counts = {"check": len(review), "ask": sum(1 for p in plans if p["issues"] or p["recheck"]), "wait": len(waiting), "new": sum(p["fresh"] for p in plans)}
+    counts = {"check": len(review), "ask": sum(1 for p in plans if p["issues"] or p["recheck"]), "wait": len(waiting), "new": sum(p["fresh"] for p in plans), "note": sum(1 for p in plans if p["to_approve"])}
     gone = P.gone_plans(plans) if manage else []
     counts["gone"] = len(gone)
     discs = P.upload_disciplines(me, site_id)
@@ -688,6 +693,17 @@ def plan_decide(edition_id):
     return redirect(_back_to(e))
 
 
+def plan_note_approve(edition_id, issue_id):
+    i = P.db().execute("SELECT * FROM plan_issues WHERE id=? AND edition_id=?", (issue_id, edition_id)).fetchone() or abort(404)
+    _guard(i["site_id"])
+    P.approve_note(i, R.clean(request.form.get("decision"))[:300])
+    P.db().commit()
+    flash("ההערה אושרה ונרשמה על התוכנית")
+    if request.form.get("back"):
+        return redirect(url_for("plans_view", site_id=i["site_id"], show="note"))
+    return redirect(url_for("plan_doc_view", doc_id=i["doc_id"]) + "#notes")
+
+
 def plans_approve(site_id):
     _guard(site_id)
     n, ids = 0, [int(x) for x in request.form.getlist("edition") if x.isdigit()]
@@ -846,5 +862,6 @@ def add_routes(app):
             ("/plan-editions/<int:edition_id>/open", plan_open, ["GET"]), ("/plan-editions/<int:edition_id>/sheet", plan_sheet, ["GET"]),
             ("/plan-editions/<int:edition_id>/sheet/state", plan_sheet_state, ["GET"]),
             ("/plan-editions/<int:edition_id>/sheet/<int:level>/<int:col>/<int:row>", plan_tile, ["GET"]),
-            ("/plan-editions/<int:edition_id>/review", plan_review, ["GET", "POST"]), ("/plan-editions/<int:edition_id>/decide", plan_decide, ["POST"])):
+            ("/plan-editions/<int:edition_id>/review", plan_review, ["GET", "POST"]), ("/plan-editions/<int:edition_id>/decide", plan_decide, ["POST"]),
+            ("/plan-editions/<int:edition_id>/notes/<int:issue_id>", plan_note_approve, ["POST"])):
         app.add_url_rule(rule, view.__name__, view, methods=methods)
