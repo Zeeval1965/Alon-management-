@@ -266,11 +266,12 @@ class Register(AppTestCase):
         self.assertIn("הקובץ הועבר לתיקיית OLD", html)
         self.assertIn("הקובץ כבר לא בתיקייה בדרייב", html)
         self.assertEqual(1, told())  # said once, not at every scan
-        self.assertIn("show=gone", c.get("/sites/1/today").get_data(as_text=True))
+        treat = lambda: (re.findall(r'plans">תוכניות <span class="navcnt[^>]*>(\d+)<', c.get("/sites/1/today").get_data(as_text=True)) or ["0"])[0]
+        self.assertEqual("2", treat())  # the number beside the page's name in the bar
         c.post("/plan-editions/1/decide", data={"action": "kept"})
         c.post("/plan-docs/2/action", data={"action": "cancel"})
         c.post("/sites/1/plans/scan")
-        self.assertNotIn("show=gone", c.get("/sites/1/today").get_data(as_text=True))
+        self.assertEqual("0", treat())
         tree[:] = whole
         c.post("/sites/1/plans/scan")
         self.assertEqual([(None,)] * 3, self.rows("SELECT gone FROM plan_editions"))
@@ -520,8 +521,9 @@ class Register(AppTestCase):
         self.confirm(c, 1)
         self.assertEqual([], self.rows("SELECT * FROM task_closure_pending"))
         today = c.get("/sites/1/today").get_data(as_text=True)
-        self.assertIn("g-plans", today)
-        self.assertIn("מהדורה 2 לא רשומה", today)
+        self.assertNotIn("g-plans", today)  # whoever manages the plans has it on the plans page only
+        self.assertNotIn("מהדורה 2 לא רשומה", today)
+        self.assertIn("מהדורה 2 לא רשומה", c.get("/sites/1/plans?show=ask").get_data(as_text=True))
         c.post("/plan-editions/1/decide", data={"action": "undo"})
         c.post("/plan-editions/1/decide", data={"action": "reread"})
         self.assertEqual([(1,)], self.rows("SELECT COUNT(*) FROM tasks"))  # read again: not asked again

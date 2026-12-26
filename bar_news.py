@@ -66,7 +66,7 @@ def _task_rows(site_id, me, mark, indexed):
                            (SELECT 1 FROM task_comments c WHERE c.task_id=t.id AND c.id>? AND c.contact_id IS NOT ?)""",
                        (*args, *names, mark["task_comments"], me["id"])):
         out.setdefault(t["id"], (t, "הערה חדשה"))
-    return [_task_row(t, what) for _i, (t, what) in sorted(out.items(), reverse=True)]
+    return [_task_row(t, what) for _i, (t, what) in sorted(out.items(), reverse=True) if _i not in P.check_docs.only_in_plans(site_id)]
 
 
 def _task_row(t, what):
@@ -82,7 +82,7 @@ def _today_rows(site_id, me, mark):
                               AND COALESCE(t.status,'') NOT IN ({','.join('?' * len(closed))})
                               AND ((t.target_date>=? AND t.target_date<?) OR (t.follow_up_date>? AND t.follow_up_date<=?)) ORDER BY t.id DESC""",
                           (since, today, *args, *closed, since, today, since, today))
-    return [_task_row(t, "עבר היעד" if t["late"] else "הגיע מועד התזכורת") for t in rows]
+    return [_task_row(t, "עבר היעד" if t["late"] else "הגיע מועד התזכורת") for t in core.outside_plans(site_id, rows)]
 
 
 def _protocol_rows(site_id, me, mark):

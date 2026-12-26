@@ -256,6 +256,36 @@ def tasks_in_words(site_id):
     return out
 
 
+def only_in_plans(site_id):
+    """Ids of the open tasks that hold only questions about plans. Whoever may read the questions finds them on the plans page,
+    so no other page repeats them (the user's rule of 2026-12-26). Everyone else goes on seeing the task: it is all they have.
+    A task in which a person wrote, one whose questions are not on the page and one that waits for its closing stay where they were."""
+    if not has_request_context() or not sees(site_id):
+        return frozenset()
+    kept = g.setdefault("only_in_plans", {})
+    if site_id not in kept:
+        asked = {}
+        for r in P.db().execute("""SELECT i.*, t.text AS said, p.id AS plan,
+                                     EXISTS(SELECT 1 FROM check_items c WHERE c.doc_id=i.doc_id AND c.key=i.key) AS there
+                                   FROM plan_issues i JOIN tasks t ON t.id=i.task_id LEFT JOIN plan_docs p ON p.id=i.doc_id AND p.cancelled_at IS NULL
+                                   WHERE i.site_id=? AND t.merged_into IS NULL AND NOT EXISTS (SELECT 1 FROM task_closure_pending w WHERE w.task_id=t.id)
+                                   ORDER BY i.id""", (site_id,)):
+            asked.setdefault(r["task_id"], []).append(r)
+        kept[site_id] = frozenset(t for t, rows in asked.items() if any(r["status"] == "open" for r in rows) and P.said_by_itself(rows[0]["said"], rows)
+                                  and all(r["plan"] and (r["there"] or R.about_version(r["key"], r["text"])) for r in rows if r["status"] == "open"))
+    return kept[site_id]
+
+
+def unanswered(site_id):
+    """The plans with a question that waits for whoever manages them: not answered, and not sent in the last days."""
+    long_ago = (dt.date.today() - dt.timedelta(days=WAIT_DAYS)).isoformat()
+    closed = P.core.CLOSED_STATUSES
+    return {r[0] for r in P.db().execute(f"""SELECT DISTINCT i.doc_id FROM check_items i JOIN check_docs c ON c.id=i.check_id JOIN plan_docs p ON p.id=i.doc_id
+        WHERE c.site_id=? AND p.cancelled_at IS NULL AND i.included=1 AND COALESCE(i.answer,'')='' AND (c.sent_at IS NULL OR substr(c.sent_at,1,10)<=?)
+          AND (i.key LIKE 'hand:%' OR EXISTS (SELECT 1 FROM plan_issues q LEFT JOIN tasks t ON t.id=q.task_id WHERE q.doc_id=i.doc_id AND q.key=i.key
+               AND q.status IN ('open','note') AND COALESCE(t.status,'') NOT IN ({','.join('?' * len(closed))})))""", (site_id, long_ago, *closed))}
+
+
 def left_in_plans(docs):
     """{plan: how many questions about it are not answered yet}"""
     out = {}

@@ -135,7 +135,8 @@ class Documents(AppTestCase):
         page = self.html("/sites/1/checks")
         for x in ("רשימת נגרות, התבור 46", "מהדורה 26", "2 סעיפים", "משרד פרדו", "לאישור המפקח"):
             self.assertIn(x, page)
-        self.assertIn("תוכניות עם שאלות לטיפול", self.html("/sites/1/today"))
+        self.assertNotIn("שאלות לטיפול", self.html("/sites/1/today"))  # only on the plans page, with a number in the bar
+        self.assertRegex(self.html("/sites/1/today"), r'תוכניות <span class="navcnt[^>]*>1<')
         self.html("/sites/1/checks")
         self.assertEqual((1, 2), (self.db_val("SELECT COUNT(*) FROM check_docs"), self.db_val("SELECT COUNT(*) FROM check_items")))
 
@@ -182,16 +183,35 @@ class Documents(AppTestCase):
         self.assertIn("2 שאלות לבירור", self.html("/sites/1/plans?b=1"))
         self.assertIn("רשימת נגרות, התבור 46", self.html("/sites/1/plans?show=ask"))
         words = '2 שאלות לבירור ב&#34;רשימת נגרות&#34; מהדורה 26'
-        for url in ("/tasks/1", "/sites/1?f=all"):
-            page = self.html(url)
-            self.assertIn(words, page)
-            self.assertIn("/plan-docs/1", page)
+        page = self.html("/tasks/1")
+        self.assertIn(words, page)
+        self.assertIn("/plan-docs/1", page)
         self.assertIn("בגיליון הפריט", self.db_val("SELECT text FROM tasks"))  # the task itself still says all of it
         with A.app.app_context():
             A.db().execute("UPDATE tasks SET text=text || ' דיברתי עם האדריכל'")
             A.db().commit()
         self.assertIn("דיברתי עם האדריכל", self.html("/tasks/1"))
         self.assertNotIn(words, self.html("/tasks/1"))
+
+    def test_the_questions_of_plans_are_on_no_other_page(self):
+        """The user's rule of 2026-12-26: whatever is about plans shows only in the plans."""
+        self.html("/plan-docs/1")
+        with A.app.app_context():
+            A.db().execute("UPDATE tasks SET target_date='2026-01-05'")  # late, as a task of the ordinary kind would be
+            A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, target_date) VALUES (1,'z9','ריצוף','לתקן אריח שבור','פתוחה','2026-01-01','2026-01-05')")
+            A.db().commit()
+        urls = ("/sites/1/today", "/sites/1?f=all", "/sites/1/search", "/sites/1/supervisor-board", "/sites/1/next-meeting", "/my-items")
+        for url in urls:
+            page = self.html(url)
+            self.assertNotIn("רשימת נגרות", page, url)
+        for url in urls[:3]:
+            self.assertIn("לתקן אריח שבור", self.html(url), url)
+        self.assertIn("רשימת נגרות", self.html("/sites/1/search?q=05B"))  # looked for by its words, it is found
+        self.assertIn("רשימת נגרות", self.html("/sites/1/plans?show=ask"))
+        with A.app.app_context():  # a person wrote in it: it is a task like any other
+            A.db().execute("UPDATE tasks SET text=text || ' דיברתי עם האדריכל' WHERE public_no<>'z9'")
+            A.db().commit()
+        self.assertIn("דיברתי עם האדריכל", self.html("/sites/1?f=all"))
 
     def test_who_does_not_manage_the_plans_reads_the_task_itself(self):
         self.html("/plan-docs/1")
