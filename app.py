@@ -8895,6 +8895,21 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 header.top.gen{background:linear-gradient(135deg,#0F6B60,#0A4A43);--teal:#A5F0E6}
 header.top.gen .side a.on{color:#0A4A43}
 header.top.gen .side,header.top.gen::after{border-color:#3C8A80!important}
+/* light, low top bar for a site; the site's position stands below it as its own card (26.12.2026) */
+header.top:not(.gen){background:#fff;border-bottom:1px solid var(--line);box-shadow:0 2px 10px rgba(15,46,70,.06);border-radius:0 0 18px 18px}
+header.top:not(.gen) .site-name,header.top:not(.gen) form.switch select,header.top:not(.gen) .who{color:var(--graphite)}
+header.top:not(.gen) form.switch label,header.top:not(.gen) .who small{color:#0E7C72}
+header.top:not(.gen) .out{color:var(--gray)}header.top:not(.gen) .out:hover{color:var(--graphite)}
+header.top:not(.gen) .mark{background:var(--graphite);color:#fff}
+header.top:not(.gen) .fsz button{color:var(--graphite);border-color:var(--gray-line)}header.top:not(.gen) .fsz button:hover{background:var(--gray-light)}
+header.top:not(.gen) .side a{color:#33475B}header.top:not(.gen) .side a:hover{background:var(--gray-light);color:var(--graphite)}
+header.top:not(.gen) .side a.on{background:var(--graphite);color:#fff}
+header.top:not(.gen) .side,header.top:not(.gen)::after{border-color:var(--line)!important}
+.sbar{display:flex;flex-wrap:wrap;gap:10px;padding:0;border:0;margin:0 0 14px}.sbar .sb{flex:1 1 9rem}.sbar .sb:first-child{flex:2 1 18rem}
+.sbar .sb{flex-direction:column;align-items:flex-start;gap:2px;background:#fff;border-radius:14px;padding:10px 14px;box-shadow:var(--shadow);color:var(--ink)}
+.sbar b{font-size:1.25rem;color:var(--ink)}.sbar span{font-size:.8125rem;color:var(--gray)}
+.sbar .ok{background:#E3F3E7}.sbar .ok b,.sbar .ok span{color:#1D6B33}.sbar .bad{background:#FDE8E7}.sbar .bad b,.sbar .bad span{color:#B42318}
+@media (max-width:640px){.sbar .sb{flex-basis:40%}.sbar .sb:first-child{flex-basis:100%}}
 </style></head><body>
 <header class="top{{ ' gen' if app_admin_url }}"><div class="bar">
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
@@ -8907,9 +8922,10 @@ header.top.gen .side,header.top.gen::after{border-color:#3C8A80!important}
 <script>function fsStep(d){var h=document.documentElement,c=parseInt(h.getAttribute("data-fs")||(matchMedia("(max-width:640px)").matches?"2":"3"),10),n=Math.max(1,Math.min(5,c+d));h.setAttribute("data-fs",n);try{localStorage.setItem("fs",n)}catch(e){}}</script>
 <div class="meout">{% if me_name %}<div class="who" title="מחובר כעת: {{ me_name }}{% if me_role %} · {{ me_role }}{% endif %}"><b>{{ me_name }}</b>{% if me_role %}<small>{{ me_role }}</small>{% endif %}</div>{% endif %}
 {% if signed_in %}<a class="out" href="{{ url_for('logout') }}">יציאה</a>{% endif %}</div>
-</div>{% if strip_bar %}<div class="sbar{{ ' one' if strip_bar|length == 1 }}" role="group" aria-label="מצב האתר">{% for x in strip_bar %}<{{ 'a' if x.url else 'div' }} class="sb {{ x.tone }}"{% if x.url %} href="{{ x.url }}"{% endif %}><b>{{ x.big }}</b><span>{{ x.small }}</span></{{ 'a' if x.url else 'div' }}>{% endfor %}</div>{% endif %}</header>
+</div></header>
 <div class="shell">
 <main id="main">
+{% if strip_bar %}<div class="sbar{{ ' one' if strip_bar|length == 1 }}" role="group" aria-label="מצב האתר">{% for x in strip_bar %}<{{ 'a' if x.url else 'div' }} class="sb {{ x.tone }}"{% if x.url %} href="{{ x.url }}"{% endif %}><b>{{ x.big }}</b><span>{{ x.small }}</span></{{ 'a' if x.url else 'div' }}>{% endfor %}</div>{% endif %}
 {% if crumbs and crumbs|length > 1 %}<nav class="crumbs" aria-label="מיקום">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% elif loop.last %}<span aria-current="page">{{ c[0] }}</span>{% endif %}{% endfor %}</nav>{% endif %}
 <h1>{{ heading or title }}</h1>
 {% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
@@ -17121,9 +17137,11 @@ def site_bar(me, site_id):
     pos = schedule_position(site_id)
     if pos:
         n = len(pos["behind"])
+        pvp = url_for("plan_vs_paid_page", site_id=site_id) if is_task_manager(me, site_id) else ""
         out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
-                    "small": (f"{'פרק אחד' if n == 1 else f'{n} פרקים'} בפיגור · " if n else "") + f"לפי חשבון {pos['month']}",
-                    "url": url_for("plan_vs_paid_page", site_id=site_id) if is_task_manager(me, site_id) else ""})
+                    "small": f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
+        if n:
+            out.append({"big": n, "small": "פרק בפיגור" if n == 1 else "פרקים בפיגור", "tone": "bad", "url": pvp})
     if full:
         home = url_for("site_today", site_id=site_id)
         late = len(late_open(site_id))
@@ -17170,11 +17188,13 @@ def home_scene(site_id):
         uniq = list({i["id"]: i for i in reversed(near)}.values())[::-1]  # a task of two near floors is listed once
         uniq.sort(key=lambda i: {"yes": 0, "suggest": 1, "": 2}[i["block"]])
         now = ", ".join(FLOOR_LABEL(k) for k in x["now"])
+        now_pct = ", ".join(f"{FLOOR_LABEL(r['k'])} ({r['p'][-1]}%)" for k in x["now"] for r in rows if r["k"] == k)
         nxt = FLOOR_LABEL(x["next"]) if x["next"] else ""
+        done_n = sum(1 for r in rows if r["state"] == "done")
         out.append({"name": b, "label": x["label"], "up": [r for r in rows if not r["low"]], "low": [r for r in rows if r["low"]],
                     "dir": "" if x["up"] is None else "נבנה כלפי מעלה" if x["up"] else "נבנה כלפי מטה", "near": uniq,
                     "sub": " · ".join(y for y in (f"בביצוע: {now}" if now else "", f"הבאה: {nxt}" if nxt else "") if y),
-                    "nexts": x["nexts"]})
+                    "nexts": x["nexts"], "done_n": done_n, "total": len(rows), "now_words": now_pct, "next_words": nxt})
     months = [f"{m[5:]}/{m[:4]}" for m in next(iter(floors.values()))["months"]]
     return {"buildings": out, "data": data, "months": months}
 
@@ -17363,7 +17383,9 @@ SCENE_TPL = """
 .sc .d{width:11px;height:11px;border-radius:50%;background:#7A45D1;border:2px solid #fff;flex:none}.sc .d.i{background:#1E6FD9}.sc .r{width:12px;height:12px;background:#A61B12;border:1.5px solid #fff;transform:rotate(45deg) scale(.85);flex:none}.sc .r.q{background:#fff;border:2px solid #A61B12}
 .sc.past .f .d,.sc.past .f .r{display:none}
 .sc .ctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:12px 16px}.sc .ctl input{direction:rtl;flex:1 1 13rem;height:44px;margin:0;accent-color:#B4560A;padding:0;border:0}
-.sc .lg{display:flex;flex-wrap:wrap;gap:6px 18px;padding:0 16px 14px;font-size:.875rem;color:#33485A}.sc .lg span{display:flex;align-items:center;gap:6px}.sc .lg i.b{width:15px;height:15px;box-sizing:border-box}
+.sc .shd{display:flex;flex-direction:column;gap:6px;padding:14px 16px 12px;background:#fff;border-bottom:1px solid var(--line)}.sc .shd h2{margin:0;font-size:1.25rem;color:var(--ink)}.sc .shd .src{font-size:.875rem;color:var(--gray)}
+.sc .ssum{list-style:none;margin:2px 0 4px;padding:0;display:flex;flex-direction:column;gap:4px;font-size:.9375rem;color:#33485A}.sc .ssum .cnt{color:#17584F;font-weight:700}.sc .ssum .nw{color:#9A4A00}
+.sc .lg{display:flex;flex-wrap:wrap;gap:6px 18px;padding:0;font-size:.875rem;color:#33485A}.sc .lg span{display:flex;align-items:center;gap:6px}.sc .lg i.b{width:15px;height:15px;box-sizing:border-box}
 .scp{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:16px;align-items:start}
 .scp section{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}.scp h2{margin:0;font-size:1.125rem}.scp .s{display:block;color:var(--gray);font-size:.9375rem;margin-bottom:6px}
 .scp a.it{display:flex;flex-direction:column;gap:4px;padding:10px 0;color:var(--ink);text-decoration:none;border-top:1px solid #EEF0F3}.scp a.it:hover{background:#F7FAFC}
@@ -17374,13 +17396,16 @@ SCENE_TPL = """
 </style>
 {% macro flr(f) %}<button type="button" class="f {{ f.state }}{{ ' low' if f.low }}" id="fl-{{ f.id }}" data-id="{{ f.id }}" aria-pressed="false" style="--p:{{ f.p[-1] }}%"><span class="fill"></span><span class="t"><span class="nm">{{ f.label }}</span>{% if f.pin %}<i class="d" title="יש החלטה"></i>{% elif f.info %}<i class="d i" title="יש סעיף לידיעה"></i>{% endif %}{% if f.risk %}<i class="r" title="משימה שעלולה לעכב"></i>{% elif f.ask %}<i class="r q" title="אולי מעכבת"></i>{% endif %}</span><span class="win" aria-hidden="true"></span><span class="t st">{{ '✓' if f.state == 'done' else f.p[-1] ~ '%' if f.state == 'now' else 'הבאה' if f.state == 'next' else '' }}</span></button>{% endmacro %}
 {% macro item(i) %}<a class="it" href="{{ i.url }}"><span class="hd"><span class="k {{ {'החלטה': 'd', 'משימה': 'm'}.get(i.kind, '') }}">{{ i.kind }}</span>{% if i.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif i.block %}<span class="pill blk-q">אולי מעכבת</span>{% endif %}<span>{{ i.floor }}{% if i.unsure %} · בניין לא צוין{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</span></span><span class="tx">{{ i.text }}</span></a>{% endmacro %}
-<section class="sc{{ ' one' if sc.buildings|length == 1 }}" id="scene" aria-label="הבניינים לפי החשבונות">
+<section class="sc{{ ' one' if sc.buildings|length == 1 }}" id="scene" aria-label="התקדמות השלד לפי החשבונות">
+<div class="shd"><h2>התקדמות השלד</h2><span class="src">לפי החשבונות ששולמו לקבלן, עד חשבון {{ sc.months[-1] }}. כל ריבוע הוא קומה.</span>
+<ul class="ssum">{% for b in sc.buildings %}<li><b>{{ b.label }}</b> <span class="cnt">{{ b.done_n }} מתוך {{ b.total }} קומות הושלמו</span>{% if b.dir %} · {{ b.dir }}{% endif %}{% if b.now_words %} · בביצוע: <b class="nw">{{ b.now_words }}</b>{% endif %}{% if b.next_words %} · הבאה: {{ b.next_words }}{% endif %}</li>{% endfor %}</ul>
+<div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span><span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div></div>
 {% set lows = sc.buildings|map(attribute='low')|map('length')|sum %}<div class="bs">{% for b in sc.buildings %}<div class="bd"><div class="sky"><i class="cr m" aria-hidden="true"></i><i class="cr a" aria-hidden="true"></i><i class="cr w" aria-hidden="true"></i><i class="cr h" aria-hidden="true"></i>
 <div class="up"><h2>{{ b.label }}</h2><span class="dir">{{ b.dir }}</span>{% for f in b.up %}{{ flr(f) }}{% endfor %}</div></div>
 {% if lows %}<div class="grass" aria-hidden="true"></div><div class="soil">{% for f in b.low %}{{ flr(f) }}{% endfor %}</div>{% endif %}</div>{% endfor %}</div>
 <div class="ctl">{% if sc.months|length > 1 %}<button type="button" id="sc-play">הצג איך זה נבנה</button>{% endif %}<b>לפי חשבון <span id="sc-m">{{ sc.months[-1] }}</span></b>
 {% if sc.months|length > 1 %}<input type="range" id="sc-r" min="0" max="{{ sc.months|length - 1 }}" step="1" value="{{ sc.months|length - 1 }}" aria-label="חודש החשבון" aria-valuetext="{{ sc.months[-1] }}">{% endif %}</div>
-<div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span><span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div>
+
 </section>
 <!--near-->
 <div class="scp" id="near-h">{% for b in sc.buildings %}<section class="near"><h2>{{ b.label }}: לשלב הקרוב</h2><span class="s">{{ b.sub or 'השלד הושלם' }}</span>

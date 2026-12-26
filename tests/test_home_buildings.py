@@ -34,7 +34,7 @@ class HomeBuildings(AppTestCase):
 
     @staticmethod
     def _bar(html):
-        m = re.search(r'<div class="sbar.*?</header>', html, re.S)
+        m = re.search(r'<div class="sbar.*?</div>\s*</?(?:nav|h1|p|div class="(?!sb))', html, re.S)  # its own card under the top bar
         return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(0))) if m else ""
 
     def test_buildings_and_what_waits_for_the_next_floor(self):
