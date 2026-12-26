@@ -1,4 +1,5 @@
 """Whole sets of three planners, as they lie in a Drive: which building, floor and edition each file gets."""
+import io
 import json
 import re
 from unittest import mock
@@ -176,6 +177,33 @@ class Sets(T.AppTestCase):
         self.assertTrue(text.endswith(": " + version))
         self.assertEqual([("note",), ("note",), ("open",)], self.rows("SELECT status FROM plan_issues ORDER BY status"))  # nothing is lost
         self.assertEqual([(version,)], self.rows("SELECT s.text FROM task_subitems s JOIN tasks t ON t.id=s.task_id WHERE t.status='פתוחה'"))
+
+    def test_an_earlier_edition_never_takes_the_place_of_a_later_one(self):
+        """However it comes in: from the Drive or sent in the app, by itself or approved by a person."""
+        plan = lambda edition, date, **more: pipes("GF-PL", "התבור 44", "קומת קרקע", WATER, edition, date, **more)
+        glass = lambda edition, date: {**plan(edition, date), "kind": "רשימה", "title": "רשימת זכוכית", "sheet_no": "", "items": [{"code": "Z1", "qty": "1"}]}
+        for name, valid, late in (("number", plan("3", "01.08.26"), plan("2", "01.07.26")), ("number against the date", plan("3", "01.08.26"), plan("2", "01.09.26")),
+                                  ("one number, an earlier day", plan("3", "01.08.26"), plan("3", "01.07.26")), ("no number", plan("", "01.08.26"), plan("", "01.07.26")),
+                                  ("for review", plan("3", "01.08.26"), plan("2", "01.07.26", stages=["לעיון"])), ("a list", glass("3", "01.08.26"), glass("2", "01.07.26"))):
+            for way in ("drive", "upload"):
+                with self.subTest(name, way=way):
+                    self.doCleanups()
+                    self.tearDown()
+                    self.setUp()
+                    self.take_in({("אינסטלציה", "a.pdf"): valid})
+                    c = self.login("sup@test")
+                    if way == "upload":
+                        self.sheets[b"%PDF late"] = late
+                        c.post("/sites/1/plans/upload", data={"file": (io.BytesIO(b"%PDF late"), "b.pdf"), "discipline": ""}, content_type="multipart/form-data")
+                    else:
+                        self.sheets[b"%PDF late"] = late
+                        self.drive([{"id": "f9", "name": "b.pdf", "size": "9", "md5Checksum": "m9", "folders": ["אינסטלציה"]}], {"f9": b"%PDF late"})
+                        c.post("/sites/1/plans/scan")
+                    self.assertEqual(["current", "replaced"], [v[4] for v in self.taken().values()])
+                    with A.app.test_request_context():  # and also when a person approves it
+                        A.db().execute("UPDATE plan_editions SET state='pending', replaced_by=NULL WHERE id=2")
+                        self.assertEqual("replaced", P.approve(A.db().execute("SELECT * FROM plan_editions WHERE id=2").fetchone(), "מפקח"))
+                        A.db().rollback()
 
     def test_a_number_the_index_had_changed_is_the_sheets_own_again(self):
         self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "a.pdf"): power("12", "תבור 44", "קומה ב'")})
