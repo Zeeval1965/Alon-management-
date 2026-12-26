@@ -22,6 +22,10 @@ class NotDone(Exception):
     """The file could not be worked on. Trying again would end the same."""
 
 
+class Tight(plan_reader.ServerBusy):
+    """The work ended in less memory than it may take when the server is free, so it may still succeed."""
+
+
 def norm(code):
     """One name for a code however it is written: 'נ-04.1B' and '4.1b' -> '4.1B'."""
     m = CODE.search(str(code or "").upper())
@@ -37,6 +41,7 @@ def _run(job, data, folder):
     left = plan_reader.memory_left()
     if left is not None and left < LEAST_MB + SPARE_MB:
         raise plan_reader.ServerBusy(f"only {left}MB free")
+    most = CHILD_MB if left is None else min(CHILD_MB, left - SPARE_MB)
     with tempfile.TemporaryDirectory() as tmp:
         source, order, answer = (os.path.join(tmp, x) for x in ("file", "order", "answer"))
         with open(source, "wb") as fh:
@@ -44,12 +49,12 @@ def _run(job, data, folder):
         with open(order, "w", encoding="utf-8") as fh:
             json.dump({**job, "folder": folder}, fh)
         try:
-            done = subprocess.run([sys.executable, os.path.abspath(__file__), source, order, answer, str(CHILD_MB if left is None else min(CHILD_MB, left - SPARE_MB))],
+            done = subprocess.run([sys.executable, os.path.abspath(__file__), source, order, answer, str(most)],
                                   timeout=CHILD_SECONDS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except subprocess.TimeoutExpired:
             raise NotDone("too long") from None
         if done.returncode or not os.path.exists(answer):
-            raise NotDone(done.stderr[-300:].decode("utf-8", "replace"))
+            raise (Tight if most < CHILD_MB else NotDone)(done.stderr[-300:].decode("utf-8", "replace"))
         with open(answer, encoding="utf-8") as fh:
             return json.load(fh)
 
@@ -57,6 +62,11 @@ def _run(job, data, folder):
 def find(data):
     """[{"w", "h", "codes": [[code, letter over it or '', left, top, right, bottom]]}], one for each page."""
     return _run({"do": "find"}, data, "")
+
+
+def words(data, terms):
+    """{term: [how many, [[page, left, top, right, bottom], the first few]]}: where words and numbers are written in a file."""
+    return _run({"do": "words", "terms": terms}, data, "") if terms else {}
 
 
 def cut(data, jobs, folder):
@@ -67,6 +77,39 @@ def cut(data, jobs, folder):
 
 
 # ---------- what to cut for an item ----------
+
+COMMON = set("""גיליון גליון הגיליון הגליון תוכנית תכנית בתוכנית בתכנית ובתכנית תוכניות תכניות התוכניות התכניות רשום רשומה כתוב כתובה מופיע מופיעה מופיעים
+    נקראת נקרא כלומר ואילו אינם אינו אינה תואם תואמים הערה הערות ההערות שורה בשורת שיש אותה אותו שלה שלו אבל היא הוא הן הם שטרם מוגדר מוגדרת בטבלה ובטבלה
+    בחזית ובחזית בחתך ובחתך בחתכים ובחתכים פריט פריטים הפריט הכמות המידה המידות הגובה הרוחב מספר עבור אותם מצוין מצוינת שונה שונים לעדכן שרטוט השרטוט""".split())
+
+
+def terms_of(text):
+    """(sure, maybe): what a remark names that may be found in the drawing itself. Sure: words in quotes, names such as ST12 and
+    numbers. Maybe: its rarer words."""
+    text = text.replace("\u05f4", '"')
+    sure = [x.strip() for x in re.findall(r'(?<![א-ת])"([^"]{4,60})"', text)]
+    rest = re.sub(r'(?<![א-ת])"[^"]*"', " ", text)
+    sure += re.findall(r"(?:חתך|פריסה|פרט)\s+[א-ת]-[א-ת](?![א-ת])", rest) + re.findall(r"(?<![\w])[A-Z]{1,4}-?\d{1,4}(?![A-Za-z\d])", rest)
+    sure += re.findall(r"(?<![\w\-])[א-ת]-?\d{1,3}(?![\w.])", rest) + re.findall(r"(?<![\d./:])\d{2,4}\s?[/xX*×]\s?\d{2,4}|(?<![\d./:])\d{3,4}(?![\d./:])", rest)
+    maybe = [w for w in re.findall(r"[א-ת]{4,}", rest) if w not in COMMON]
+    maybe += [w[1:] for w in maybe if w[0] in "להבושמכ" and len(w) > 4 and w[1:] not in COMMON]
+    return list(dict.fromkeys(sure)), list(dict.fromkeys(maybe))
+
+
+def places(found, sure, maybe, most=3):
+    """[(term, how many, [page, l, t, r, b])] of the places that tell the most: what is written in few places is what was meant."""
+    out = []
+    for terms, many in ((sure, 12), (maybe, 4)):
+        for t in sorted((t for t in terms if found.get(t) and 0 < found[t][0] <= many), key=lambda t: (found[t][0], -len(t))):
+            if len(out) == most:
+                break
+            spot = found[t][1][0]
+            if any(t in u or u in t for u, _, _ in out) or any(p[0] == spot[0] and abs(p[1] - spot[1]) < .03 and abs(p[2] - spot[2]) < .03 for _, _, p in out):
+                continue
+            out.append((t, found[t][0], spot))
+        if len(out) > 1:
+            break  # what is sure is enough
+    return out
 
 def _is(code, want):
     return norm(code) == want
@@ -222,6 +265,50 @@ def _find(doc):
     return out
 
 
+def _variants(term):
+    """A term as a file may hold it: in the order of reading or, as many drawing programs write Hebrew, as it is seen."""
+    t = re.sub(r"\s", "", term)
+    if not re.search("[א-ת]", t):
+        return {t} | ({t.replace("X", "x"), t.replace("x", "X")} if re.search(r"\d[xX]\d", t) else set())
+    return {t, re.sub(r"[\dA-Z.]+", lambda m: m.group(0)[::-1], t[::-1])}
+
+
+def _words(doc, terms):
+    import ctypes
+    import pypdfium2.raw as raw
+    out = {t: [0, []] for t in terms}
+    l, r, b, t_ = (ctypes.c_double() for _ in range(4))
+    for n in range(min(len(doc), MOST_PAGES)):
+        page = doc[n]
+        w, h = page.get_size()
+        text, seen = page.get_textpage(), _seen_from(page)
+        chars = [(c, i) for i in range(min(text.count_chars(), MOST_CHARS)) for c in [chr(raw.FPDFText_GetUnicode(text, i))] if c > " " and c != "\ufffe"]
+        line = "".join(c for c, _ in chars)
+        for term in terms:
+            for v in _variants(term):
+                at = line.find(v)
+                while at >= 0:
+                    mine, to = chars[at:at + len(v)], at + len(v)
+                    whole = lambda a, z: not (a[0].isascii() and a[0].isalnum() and z[0].isascii() and z[0].isalnum() and z[1] - a[1] == 1)
+                    if (at == 0 or whole(chars[at - 1], mine[0])) and (to >= len(chars) or whole(mine[-1], chars[to])):
+                        boxes = []
+                        for _, i in mine:
+                            if raw.FPDFText_GetCharBox(text, i, ctypes.byref(l), ctypes.byref(r), ctypes.byref(b), ctypes.byref(t_)):
+                                (xa, ya), (xb, yb) = seen(l.value, b.value), seen(r.value, t_.value)
+                                boxes.append((min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
+                        if boxes:
+                            box = [min(x[0] for x in boxes), min(x[1] for x in boxes), max(x[2] for x in boxes), max(x[3] for x in boxes)]
+                            size = max(max(x[2] - x[0], x[3] - x[1]) for x in boxes)
+                            if max(box[2] - box[0], box[3] - box[1]) <= size * 1.6 * (len(v) + 2) and 0 <= box[0] < box[2] <= w and 0 <= box[1] < box[3] <= h:
+                                out[term][0] += 1
+                                if len(out[term][1]) < 5:
+                                    out[term][1].append([n, *(round(x, 5) for x in (box[0] / w, box[1] / h, box[2] / w, box[3] / h))])
+                    at = line.find(v, at + 1)
+        text.close()
+        page.close()
+    return out
+
+
 def _cut(doc, jobs, folder):
     from PIL import Image, ImageChops, ImageDraw
     out = {}
@@ -273,7 +360,7 @@ def _child(source, order, answer, most):
         job = json.load(fh)
     plan_reader.limit_process(int(most), CHILD_CPU)
     doc = pdfium.PdfDocument(source)
-    out = _find(doc) if job["do"] == "find" else _cut(doc, job["jobs"], job["folder"])
+    out = _find(doc) if job["do"] == "find" else _words(doc, job["terms"]) if job["do"] == "words" else _cut(doc, job["jobs"], job["folder"])
     with open(answer, "w", encoding="utf-8") as fh:
         json.dump(out, fh, ensure_ascii=False)
 

@@ -227,6 +227,70 @@ class Documents(AppTestCase):
                            ("190/190", "190/190/110", True), ("100/285", "100/220", False), ("2*50", "50", False)):
             self.assertEqual(same, R._same_size(a, b), (a, b))
 
+    def test_a_remark_with_no_code_is_cut_by_its_words(self):
+        """The letters of Hebrew may stand in the file in the order they are seen."""
+        sheet = drawn([("ST13", 300, 200, 12), ("ST12", 100, 300, 12), ("ST12", 100, 500, 12), ("10פ", 400, 600, 12), ("הדלפה הקעמ", 200, 700, 12), ("1550", 500, 700, 12)])
+        found = C.words(sheet, ["ST13", "ST12", "פ10", "מעקה הפלדה", "155", "T13"])
+        self.assertEqual([1, 2, 1, 1, 0, 0], [found[t][0] for t in ("ST13", "ST12", "פ10", "מעקה הפלדה", "155", "T13")])
+        page, l, t, r, b = found["ST13"][1][0]
+        self.assertTrue(page == 0 and l < .5 < r and t < .25 < b + .01, (l, t, r, b))
+        sure, maybe = C.terms_of('בחתך ב-ב רשום 0310 נירלט ליד ST12_מרתף, וכתוב "עבור תכניות למכרז" בפריסה פ10')
+        self.assertEqual({"עבור תכניות למכרז", "חתך ב-ב", "ST12", "פ10", "0310"}, set(sure))
+        self.assertTrue({"נירלט"} <= set(maybe) and "רשום" not in maybe)
+        self.assertEqual(["ST13", "ST12"], [x[0] for x in C.places(found, ["ST12", "ST13", "155"], ["מעקה"])])
+        with A.app.app_context():
+            e = self.put(3, "תוכנית", "גיליון מדרגות", sheet)
+            P.open_issues(e, [{"key": "read:1", "text": "המדרגות נקראות ST12, אך החתך הוא ST13", "order": True}, {"key": "read:2", "text": "אין מידה לפודסט", "order": True}])
+            A.db().commit()
+        self.c.post("/sites/1/checks/gather")
+        page = self.html("/sites/1/checks/2")
+        self.assertIn("בגיליון כתוב: ST13", page)
+        self.assertIn("מקום אחד מתוך 2", page)
+        self.assertIn("הגיליון כולו", page)  # nothing of the other remark is written there, and the page is small
+        self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items WHERE check_id=2")))
+
+    def test_all_documents_are_cut_with_none_opened(self):
+        with A.app.app_context():
+            P.open_issues(self.plan, [{"key": "read:1", "text": "דלת 901 בלי כיוון", "order": True}])
+            A.db().commit()
+        self.c.post("/sites/1/checks/gather")
+        naps, real = [], K.cut_items
+
+        def busy_once(n, seen=[]):
+            if not seen:
+                seen.append(n)
+                raise plan_reader.ServerBusy("no memory")
+            return real(n)
+        with mock.patch.object(K, "cut_items", busy_once):
+            K.cut_waiting(1, naps.append)
+        self.assertEqual([K.PAUSE, 1, 1], naps)
+        self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items")))
+        with A.app.app_context(), mock.patch.object(K, "cut_items", side_effect=plan_reader.ServerBusy("no memory")):
+            A.db().execute("UPDATE check_items SET cut_state='new', cut_tries=0")
+            A.db().commit()
+            K.cut_waiting(1, naps.append)  # it ends though the server stays busy
+        self.assertEqual(0, self.db_val("SELECT MAX(cut_tries) FROM check_items"))
+
+    def test_a_heavy_file_is_given_up_only_after_some_tries(self):
+        def tight():
+            raise C.Tight("out of memory")
+        self.addCleanup(K._heavy.clear)
+        for _ in range(K.TIGHT_TRIES - 1):
+            self.assertRaises(C.Tight, K._patient, "f", tight)
+        self.assertRaises(C.NotDone, K._patient, "f", tight)
+        self.assertRaises(C.NotDone, K._patient, "f", lambda: 1)
+        self.assertEqual(1, K._patient("another", lambda: 1))
+        with mock.patch.object(plan_reader, "memory_left", return_value=250), mock.patch.object(C.subprocess, "run", return_value=mock.Mock(returncode=-6, stderr=b"")):
+            self.assertRaises(C.Tight, C.find, PLAN)
+
+    def test_the_pdf_waits_for_the_cuttings(self):
+        self.html("/sites/1/checks")
+        with mock.patch.object(K, "kick"):
+            self.assertIn("מכינים את התגזירים", self.html("/sites/1/checks/1/file.pdf"))
+            self.assertEqual("application/pdf", self.c.get("/sites/1/checks/1/file.pdf?now=1").mimetype)
+        self.assertEqual("application/pdf", self.c.get("/sites/1/checks/1/file.pdf").mimetype)
+        self.assertLess(0, self.db_val("SELECT COUNT(*) FROM check_cuts"))
+
     def test_what_entered_before_is_put_right(self):
         self.html("/sites/1/checks")
         with A.app.app_context():
