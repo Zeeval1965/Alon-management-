@@ -256,6 +256,35 @@ def split_numbered(text):
     return {"head": head, "items": items}
 
 
+_SHOWN_NUMBER = re.compile(r"(?<![\d.])(?:(\d{1,2})\s*\.|\.\s*(\d{1,2}))(?=\s)")
+_AFTER_BREAK = re.compile(r"(?:^|[.:;,\n])\s*$")
+
+
+def _trimmed(text):
+    """One piece of a task's text without the punctuation left around it (": ...", "... . ."), a single full stop kept."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    t = re.sub(r"^(?:[:.;,]\s*)+", "", t)
+    return re.sub(r"(?:\s+[.:;,]+)+$|\s*[:;,]+$", "", t).strip()
+
+
+def shown_parts(text):
+    """A task's text laid out for reading: {"head", "items"}. Only numbers with a dot that count 1, 2, 3... make
+    items, the first of them at the start or after punctuation, so a date, a floor or "4.1" never splits a
+    sentence; otherwise items is empty and head is the whole text. For display only: the stored text is not changed."""
+    text = text or ""
+    found = []
+    for m in _SHOWN_NUMBER.finditer(text):
+        if int(m.group(1) or m.group(2)) == len(found) + 1 and (found or _AFTER_BREAK.search(text[:m.start()])):
+            found.append(m)
+    if len(found) < 2:
+        return {"head": _trimmed(text), "items": []}
+    ends = [m.start() for m in found[1:]] + [len(text)]
+    items = [_trimmed(text[m.end():end]) for m, end in zip(found, ends)]
+    if not all(items):
+        return {"head": _trimmed(text), "items": []}
+    return {"head": _trimmed(text[:found[0].start()]), "items": items}
+
+
 def merge_record(group_tasks):
     """Build one merged record from a group. Keeps the first date and sets the last update date."""
     ordered = sorted(group_tasks, key=lambda t: t.get("first_date") or "")
