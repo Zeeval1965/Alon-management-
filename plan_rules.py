@@ -562,6 +562,15 @@ def edition_order(new, old):
     return (a > b) - (a < b) if not order and a and b and a != b else order
 
 
+def is_earlier(new, old):
+    """Whether an edition is earlier than another one: it never takes its place, however it came in (a rule of the user). Under
+    one edition number the date tells: the same number issued again on an earlier day is earlier too."""
+    a, b = new.get("edition_date") or "", old.get("edition_date") or ""
+    if _written_order(new, old) == 0 and a and b and a != b:
+        return a < b
+    return edition_order(new, old) == -1
+
+
 def _written_order(new, old):
     a, b = new.get("edition") or "", old.get("edition") or ""
     if a.isdigit() and b.isdigit():

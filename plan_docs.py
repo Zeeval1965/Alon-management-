@@ -1009,10 +1009,10 @@ def _order_reasons(doc_id, eid, f):
     """An edition that is older than, or numbered the same as, one that is already here."""
     out = []
     for c in db().execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state IN ('current','pending')", (doc_id, eid)):
-        order = R.edition_order(f, edition_fields(c))
-        if order == -1 and c["state"] == "current":
+        order, earlier = R.edition_order(f, edition_fields(c)), R.is_earlier(f, edition_fields(c))
+        if earlier and c["state"] == "current":
             out.append(["older", f"המהדורה ישנה מזו שבתוקף ({c['edition'] or R._heb(c['edition_date'] or '')}). אישור ישמור אותה בהיסטוריה"])
-        elif order == 0:
+        elif order == 0 and not earlier:
             out.append(["same_no", f"כבר יש מהדורה {c['edition'] or R._heb(c['edition_date'] or '')} של התוכנית הזאת, עם תוכן אחר"])
     return out[:1]
 
@@ -1108,7 +1108,7 @@ def _surely_older(f, new):
     named = history or same("title", R.norm_title) and same("sheet_no", R.norm_sheet) or R.one_plan({**f, "level": a}, {**new, "level": b}) \
         or R.renumbered({**f, "floors": doc_floors(f)}, {**new, "floors": doc_floors(new)}) \
         or f["kind"] == "רשימה" and R.list_trade(f["title"]) == R.list_trade(new["title"]) and bool(R.same_items(f, new))
-    return bool(R.edition_order(f, new) == -1 and named and f["kind"] == new["kind"] and (new["stage"] == f["stage"] or R.for_work(new))
+    return bool(R.is_earlier(f, new) and named and f["kind"] == new["kind"] and (new["stage"] == f["stage"] or R.for_work(new))
                 and (history or a is None or b is None or abs(a - b) < 0.02))
 
 
@@ -1506,9 +1506,10 @@ def approve(e, by=""):
     current one goes straight to the history. Returns 'current' or 'replaced'."""
     d, f = db(), edition_fields(e)
     now, who = _now(), by or _who(core.current_contact())
-    peers = [c for c in d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"])).fetchall()
+    valid = d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"])).fetchall()
+    peers = [c for c in valid
              if (c["stage"] or "לא מוגדר") in (e["stage"] or "לא מוגדר", "לא מוגדר") or R.for_work(f) and R.for_work(edition_fields(c))]
-    newer = next((c for c in peers if R.edition_order(f, edition_fields(c)) == -1), None)
+    newer = next((c for c in valid if (c in peers or R.for_work(edition_fields(c))) and R.is_earlier(f, edition_fields(c))), None)
     if newer is not None:
         d.execute("UPDATE plan_editions SET state='replaced', replaced_by=?, decided_at=?, decided_by=? WHERE id=?", (newer["id"], now, who, e["id"]))
         core.audit(e["site_id"], "מהדורה ישנה נשמרה בהיסטוריה", f"{e['title']} מהדורה {e['edition'] or ''}")
