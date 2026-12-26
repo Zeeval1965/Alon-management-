@@ -214,6 +214,10 @@ class Sets(T.AppTestCase):
             first, last = [r[0] for r in d.execute("SELECT id FROM tasks WHERE topic='תוכניות' ORDER BY id")]
             d.execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (last, first))
             d.execute("INSERT INTO plan_issues(site_id, edition_id, task_id, key, text, status) VALUES (1,2,?,'read:n','הערה שיצאה מהמשימה','note')", (last,))
+            twice = d.execute("SELECT text FROM plan_issues WHERE text LIKE '%100/220%' LIMIT 1").fetchone()[0]  # both tasks asked it, and both noted a remark
+            d.execute("INSERT INTO plan_issues(site_id, edition_id, task_id, key, text, for_order) SELECT 1,2,?,key,text,for_order FROM plan_issues WHERE text LIKE '%100/220%' LIMIT 1", (last,))
+            for task, edition, said in ((first, 1, "מהדורה 12 לעיון, אך למכרז"), (last, 1, "מהדורה 12 לעיון אך למכרז")):
+                d.execute("INSERT INTO plan_issues(site_id, edition_id, task_id, key, text) VALUES (1,?,?,?,?)", (edition, task, "read:" + said, said))
             d.execute("UPDATE plan_issues SET doc_id=NULL")  # asked while the files waited for their details
             other = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, merged_into) VALUES (1,'x','תוכניות','לברר ברשימה אחרת','בוטלה','2026-01-01',?)", (last,)).lastrowid
             alien = d.execute("INSERT INTO plan_editions(site_id, state, title, fields) VALUES (1,'current','רשימה אחרת','{}')").lastrowid
@@ -227,6 +231,8 @@ class Sets(T.AppTestCase):
             self.assertIn("מהדורה 26", text)
             self.assertIn("כמות 42 בטבלה", text)
             self.assertNotIn("כמות 46", text)
+            self.assertEqual((1, 1), (text.count(twice), text.count("מהדורה 12")))
+            self.assertEqual(3, self.rows("SELECT COUNT(*) FROM plan_issues WHERE status='open' AND key<>'size:z'")[0][0])
             self.assertNotIn("רשימה אחרת", text)
             self.assertEqual([(other,)], self.rows("SELECT task_id FROM plan_issues WHERE key='size:z'"))
             self.assertEqual([], self.rows("SELECT id FROM plan_issues WHERE doc_id IS NULL AND key<>'size:z'"))
