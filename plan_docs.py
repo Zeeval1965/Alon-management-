@@ -1293,10 +1293,8 @@ def open_issues(eid, issues):
     n = 1
     while d.execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (e["site_id"], f"{today}#ת{n}")).fetchone():
         n += 1
-    title = f["title"] or e["title"]
-    head = f"לברר ב\"{title}\"" + (f" מהדורה {f['edition']}" if f["edition"] else "") + ": "
     lines, said = _task_lines([(i["text"], i["order"]) for i in fresh])
-    text = head + said
+    text = _task_head(e, f) + said
     building, floor = _place_of(e["site_id"], f)
     who, name = _answers_for(e["site_id"], f)
     tid = d.execute(
@@ -1310,6 +1308,10 @@ def open_issues(eid, issues):
         d.execute("INSERT INTO plan_issues(site_id, edition_id, doc_id, task_id, key, text, for_order) VALUES (?,?,?,?,?,?,?)",
                   (e["site_id"], eid, e["doc_id"], tid, i["key"], i["text"], int(i["order"])))
     return tid
+
+
+def _task_head(e, f):
+    return f"לברר ב\"{f['title'] or e['title']}\"" + (f" מהדורה {f['edition']}" if f["edition"] else "") + ": "
 
 
 def _task_lines(asked):
@@ -1367,9 +1369,10 @@ def settle_issues(e, before, keys):
     d = db()
     if e["doc_id"] is None or e["state"] == "review":
         return
-    tasks = set()
+    tasks, f = set(), edition_fields(e)
+    later = {r["id"] for r in d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>?", (e["doc_id"], e["id"])) if R.is_earlier(f, edition_fields(r))}
     for b in before:
-        if b["edition_id"] != e["id"] and b["key"] not in keys:
+        if b["edition_id"] != e["id"] and b["edition_id"] not in later and b["key"] not in keys:
             d.execute("UPDATE plan_issues SET status='fixed', fixed_by=? WHERE id=?", (e["id"], b["id"]))
             tasks.add(b["task_id"])
     for t in tasks:
@@ -1377,6 +1380,97 @@ def settle_issues(e, before, keys):
         live = d.execute(f"SELECT 1 FROM tasks WHERE id=? AND status NOT IN ({','.join('?' * len(core.CLOSED_STATUSES))})", (t, *core.CLOSED_STATUSES)).fetchone()
         if not left and live:
             d.execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,NULL,?)", (t, _now()))
+
+
+def _task_of(task_id):
+    """The task that a question lives on in: the one it was opened in, or the one that it was merged into."""
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    for _ in range(20):
+        if t is None or not t["merged_into"]:
+            return t
+        t = db().execute("SELECT * FROM tasks WHERE id=?", (t["merged_into"],)).fetchone()
+    return None
+
+
+def ask_by_the_valid_edition(e):
+    """What is asked about a plan is what its valid edition says, in one task that names this edition. Editions of one plan
+    may be read in any order, so an earlier one may have asked last: what only it says counts as corrected, and what it seemed
+    to correct is asked again. The former words stay in the task's history, and a task in which a person wrote is left as it is."""
+    d, f = db(), edition_fields(e)
+    if e["read_how"] != "claude" or not e["doc_id"] or d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"])).fetchone():
+        return
+    past = {r[0] for r in d.execute("SELECT id FROM plan_editions WHERE doc_id=? AND state='replaced'", (e["doc_id"],))}
+    rows = [r for r in d.execute("SELECT * FROM plan_issues WHERE doc_id=? ORDER BY id", (e["doc_id"],)) if r["edition_id"] in past or r["edition_id"] == e["id"]]
+    if not past or not rows:
+        return
+    bid = f.get("building_id")
+    extra = (height_question(e["site_id"], bid, f, e["doc_id"]), sheet_question(e["site_id"], bid, f, e["id"]))
+    now = {i["key"] for i in R.find_issues(f, e["original_name"] or "") + [x for x in extra if x]}
+    closed = lambda t: t is None or t["status"] in core.CLOSED_STATUSES
+    asked, tasks = {r["key"] for r in rows if r["status"] != "fixed"}, {}
+    for r in rows:
+        t = _task_of(r["task_id"]) if r["task_id"] else None
+        if t is not None and not closed(t):
+            tasks[t["id"]] = t
+        if r["status"] in ("open", "note"):
+            if r["key"] not in now and r["edition_id"] != e["id"]:
+                d.execute("UPDATE plan_issues SET status='fixed', fixed_by=? WHERE id=?", (e["id"], r["id"]))
+            elif r["key"] in now and r["edition_id"] > e["id"]:  # a question of an edition that was read later is not shown on this one
+                d.execute("UPDATE plan_issues SET edition_id=? WHERE id=?", (e["id"], r["id"]))
+        elif r["status"] == "fixed" and r["fixed_by"] in past and r["key"] in now - asked:
+            note = not R.opens_task(r["key"], r["text"], r["for_order"])
+            if note or not closed(t):
+                asked.add(r["key"])
+                d.execute("UPDATE plan_issues SET status=?, fixed_by=NULL, edition_id=? WHERE id=?", ("note" if note else "open", e["id"], r["id"]))
+    if tasks:
+        _one_task(e, f, tasks)
+
+
+def _one_task(e, f, tasks):
+    """The open tasks of a plan's questions become one, which asks what is still open in the words of the valid edition."""
+    d, mine = db(), {}
+    for r in d.execute("SELECT * FROM plan_issues WHERE site_id=? AND task_id IS NOT NULL ORDER BY id", (e["site_id"],)):
+        t = _task_of(r["task_id"])
+        if t is not None and t["id"] in tasks:
+            mine.setdefault(t["id"], []).append(r)
+
+    def as_opened(t):
+        """Whether the task still says only what the system wrote in it."""
+        own = [i for i in mine[t["id"]] if i["task_id"] == t["id"]]
+        ways = ([i for i in own if i["status"] != "note" and not i["decided_at"]], [i for i in own if i["status"] == "open"], own)
+        return t["text"].startswith("לברר ב\"") and any(x and t["text"].endswith(": " + _task_lines([(i["text"], i["for_order"]) for i in x])[1]) for x in ways)
+
+    valid = {r[0] for r in d.execute("SELECT id FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (e["doc_id"],))}
+    tasks = {k: t for k, t in tasks.items() if all(i["edition_id"] in valid for i in mine[k]) and as_opened(t)}
+    if not tasks:
+        return
+    head = tasks.pop(max(tasks))
+    for t in tasks.values():
+        core.move_task_records(head["id"], t["id"])
+        d.execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head["id"], t["id"]))
+        core.log_task_status(t["id"], "בוטלה", f"אוחדה למשימה אחת לתוכנית, {head['id']}")
+    ids = [i["id"] for k in (head["id"], *tasks) for i in mine[k]]
+    d.execute(f"UPDATE plan_issues SET task_id=? WHERE id IN ({','.join('?' * len(ids))})", (head["id"], *ids))
+    left = d.execute("SELECT * FROM plan_issues WHERE task_id=? AND status='open' ORDER BY id", (head["id"],)).fetchall()
+    if not left:
+        d.execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,NULL,?)", (head["id"], _now()))
+        return
+    d.execute("DELETE FROM task_closure_pending WHERE task_id=? AND meeting_id IS NULL", (head["id"],))
+    lines, said = _task_lines([(i["text"], i["for_order"]) for i in left])
+    text = _task_head(e, f) + said
+    if text != head["text"]:
+        d.execute("UPDATE tasks SET text=? WHERE id=?", (text, head["id"]))
+        d.execute("DELETE FROM task_subitems WHERE task_id=?", (head["id"],))
+        for k, x in enumerate(lines, 1):
+            d.execute("INSERT INTO task_subitems(task_id, position, text) VALUES (?,?,?)", (head["id"], k, x))
+        core.log_task_status(head["id"], "הנוסח עודכן לפי המהדורה שבתוקף", f"הנוסח הקודם: {head['text']}")
+
+
+def ask_by_the_valid_editions():
+    """Once: tasks that stayed with the words of an earlier edition."""
+    for e in db().execute("""SELECT * FROM plan_editions e WHERE state='current' AND doc_id IS NOT NULL
+                             AND EXISTS (SELECT 1 FROM plan_editions x WHERE x.doc_id=e.doc_id AND x.state='replaced')""").fetchall():
+        ask_by_the_valid_edition(e)
 
 
 def open_issue_rows(site_id):
@@ -1526,6 +1620,7 @@ def approve(e, by=""):
     if peers:
         d.execute("UPDATE plan_docs SET recheck=NULL WHERE id=?", (e["doc_id"],))
         flag_dependents(e)
+    ask_by_the_valid_edition(d.execute("SELECT * FROM plan_editions WHERE id=?", (e["id"],)).fetchone())
     core.audit(e["site_id"], "אישור מהדורה", f"{e['title']} מהדורה {e['edition'] or ''}" + (f", במקום {peers[0]['edition'] or ''}" if peers else "") + (f", {by}" if by else ""))
     if not by:
         tell_people(e, peers[0] if peers else None)
@@ -2321,7 +2416,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-05"  # changes when the rules of placing a file do
+RULES = "2027-01-06"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
@@ -2338,6 +2433,7 @@ def again_by_new_rules():
         numbers_as_written()
         drop_marks_of_lists()
         notes_out_of_tasks()
+        ask_by_the_valid_editions()
         d.commit()
         for (site_id,) in d.execute("SELECT DISTINCT site_id FROM plan_editions WHERE state IN ('review','pending','current')").fetchall():
             reconsider(site_id)

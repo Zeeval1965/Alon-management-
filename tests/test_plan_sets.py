@@ -178,6 +178,57 @@ class Sets(T.AppTestCase):
         self.assertEqual([("note",), ("note",), ("open",)], self.rows("SELECT status FROM plan_issues ORDER BY status"))  # nothing is lost
         self.assertEqual([(version,)], self.rows("SELECT s.text FROM task_subitems s JOIN tasks t ON t.id=s.task_id WHERE t.status='פתוחה'"))
 
+    def test_a_task_asks_what_the_valid_edition_says(self):
+        """Whatever order the editions of a list were read in, and also for tasks that were merged or opened before this."""
+        def doors(edition, date, *items):
+            return {"kind": "רשימה", "title": "רשימות נגרות", "discipline": "אדריכל", "office": "משרד אינסטלציה", "stages": ["לביצוע"], "building": "התבור 46", "edition": edition, "edition_date": date,
+                    "changes": [{"no": edition, "date": date, "text": ""}],
+                    "items": [{"code": c, "qty": q, "marks": m, "size_table": "100/285", "size_sheet": s} for c, q, m, s in items]}
+        old = doors("21", "12.03.26", ("01B", "46", "44", "100/285"), ("05B", "1", "1", "100/220"), ("09B", "2", "0", "100/285"))
+        new = doors("26", "30.07.26", ("01B", "42", "41", "100/285"), ("05B", "1", "1", "100/220"), ("09B", "2", "2", "100/285"))
+        open_tasks = lambda: self.rows("SELECT text FROM tasks WHERE status='פתוחה' AND topic='תוכניות'")
+        asked = lambda: sorted(self.rows("SELECT text, status FROM plan_issues WHERE status='open'"))
+        for name, files in (("later first", (new, old)), ("later last", (old, new))):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                got = self.take_in({("אדריכלות", f"{i}.pdf"): x for i, x in enumerate(files)})
+                self.assertEqual({"26": "current", "21": "replaced"}, {v[2]: v[4] for v in got.values()})
+                (text,), = open_tasks()
+                self.assertIn("מהדורה 26: ", text)
+                self.assertNotIn("46", text.split(": ", 1)[1])
+                self.assertIn("כמות 42 בטבלה", text)
+                self.assertIn("100/220", text)
+                self.assertNotIn("09B", text)
+                self.assertEqual(2, len(asked()))
+                self.assertEqual([], self.rows("SELECT * FROM task_closure_pending"))
+                self.assertEqual(2, self.rows("SELECT COUNT(*) FROM task_subitems s JOIN tasks t ON t.id=s.task_id WHERE t.status='פתוחה'")[0][0])
+        with self.subTest("as it is on the site"), A.app.test_request_context():  # the later one was read first, its task merged into the earlier one's
+            self.tearDown()
+            self.setUp()
+            with mock.patch.object(P, "ask_by_the_valid_edition"), mock.patch.object(R, "is_earlier", side_effect=lambda a, b: False):
+                self.take_in({("אדריכלות", "0.pdf"): new, ("אדריכלות", "1.pdf"): old})
+            d = A.db()
+            d.execute("UPDATE plan_editions SET state='replaced', replaced_by=1 WHERE edition='21'")
+            d.execute("UPDATE plan_editions SET state='current' WHERE edition='26'")
+            first, last = [r[0] for r in d.execute("SELECT id FROM tasks WHERE topic='תוכניות' ORDER BY id")]
+            d.execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (last, first))
+            was = d.execute("SELECT text FROM tasks WHERE id=?", (last,)).fetchone()[0]
+            self.assertIn("מהדורה 21", was)
+            d.commit()
+            P.ask_by_the_valid_editions()
+            d.commit()
+            (text,), = open_tasks()
+            self.assertIn("מהדורה 26", text)
+            self.assertIn("כמות 42 בטבלה", text)
+            self.assertNotIn("כמות 46", text)
+            self.assertIn(was, self.rows("SELECT handled_by FROM task_status_log ORDER BY id DESC LIMIT 1")[0][0])  # nothing is lost
+            d.execute("UPDATE tasks SET text=text || ' דיברתי עם האדריכל' WHERE id=?", (last,))
+            d.execute("UPDATE plan_editions SET fields=json_set(fields,'$.edition','27') WHERE id=1")
+            P.ask_by_the_valid_editions()
+            self.assertTrue(d.execute("SELECT text FROM tasks WHERE id=?", (last,)).fetchone()[0].endswith("דיברתי עם האדריכל"))
+            self.assertIn("מהדורה 26", d.execute("SELECT text FROM tasks WHERE id=?", (last,)).fetchone()[0])
+
     def test_an_earlier_edition_never_takes_the_place_of_a_later_one(self):
         """However it comes in: from the Drive or sent in the app, by itself or approved by a person."""
         plan = lambda edition, date, **more: pipes("GF-PL", "התבור 44", "קומת קרקע", WATER, edition, date, **more)

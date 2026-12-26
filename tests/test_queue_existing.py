@@ -1,3 +1,4 @@
+import re
 import json
 import unittest
 from test_app import AppTestCase
@@ -29,7 +30,7 @@ class QueueFindsExistingTasksTests(AppTestCase):
         self.assertIn("צירוף כל 1 למשימות שנמצאו", html)
         self.assertIn("בפרוטוקול 2026-09-01", html)
         self.assertIn("/sites/1/protocol-search?q=", html)
-        self.assertNotIn("W1", html)
+        self.assertNotIn("W1", re.sub(r'name="csrf_token" value="[^"]*"', "", html))  # a random token may hold these letters
 
     def test_every_row_has_its_buttons_on_the_list(self):
         c = self.login("admin@test")
