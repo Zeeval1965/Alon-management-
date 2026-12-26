@@ -233,7 +233,8 @@ class Documents(AppTestCase):
             for many in (0, 1, 2, 5, 6, 7, 12):
                 items = [{"title": f"פריט {n}", "facts": [("טבלה", "1")] * (n + 1), "question": "מה נכון?", "cuts": cuts[:many]} for n in range(6)]
                 doc = pypdfium2.PdfDocument(check_pdf.build("רשימה", "אתר", "", "רשימה", [], items, "26.12.26"))
-                self.assertTrue(all(len(p.get_textpage().get_text_range()) > 60 for p in doc), many)
+                said = [p.get_textpage().get_text_range() for p in doc][1:]
+                self.assertTrue(all("קומה" in x or "המקור" in x for x in said), (many, said))  # a picture or an item, never an answer alone
 
     def test_a_missing_file_and_a_busy_server(self):
         self.html("/sites/1/checks")
