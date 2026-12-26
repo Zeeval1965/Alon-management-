@@ -16147,9 +16147,12 @@ def site_floors(site_id):
                                            for k, v in series.items() if max(v[:i + 1]) >= PAY_MIN_STEP})
                      for i in range(len(runs))]
             up = None if nxt is None or not started else FLOOR_ORDER(nxt) > max(FLOOR_ORDER(k) for k in started)
+            dig = [i for k, i in started.items() if _floor_zone(k) == "basement"]
+            kept = [k for k, i in started.items() if dig and _floor_zone(k) in ("apartments", "roof") and i < min(dig)
+                    and final[b][k] >= MAP_DONE]  # an existing building kept over the dig (preservation)
             out[b] = {"label": re.sub(r"^עבודות בטון\s*", "", label[skel_ch[b][0]]) if b else "הבניין",
                       "floors": [(k, round(final[b][k])) for k in keys], "now": now, "next": nxt,
-                      "near": now + ([nxt] if nxt else []), "series": series, "nexts": nexts, "up": up,
+                      "near": now + ([nxt] if nxt else []), "series": series, "nexts": nexts, "up": up, "kept": kept,
                       "months": [m for _no, m in hist["invoices"]]}
     if has_request_context():
         g.setdefault("_site_floors", {})[site_id] = out
@@ -17179,8 +17182,8 @@ def home_scene(site_id):
             k = r["k"]
             p = r["p"][-1]
             here = items.get((b, k), [])
-            r.update(id=f"{b}-{k}", label=FLOOR_LABEL(k), low=_floor_zone(k) == "basement",
-                     state="done" if p >= MAP_DONE else "now" if p >= PAY_MIN_STEP else "next" if k == x["next"] else "later",
+            r.update(id=f"{b}-{k}", label=FLOOR_LABEL(k), low=_floor_zone(k) == "basement", kept=k in x.get("kept", ()),
+                     state="kept" if k in x.get("kept", ()) else "done" if p >= MAP_DONE else "now" if p >= PAY_MIN_STEP else "next" if k == x["next"] else "later",
                      pin=any(i["kind"] == "החלטה" for i in here), info=any(i["kind"] == "לידיעה" for i in here),
                      risk=any(i["block"] == "yes" for i in here), ask=any(i["block"] == "suggest" for i in here))
             data[r["id"]] = {"items": here, "trades": trades.get((b, k), []), "plans": plan_docs.plan_links_for(site_id, b, [k])}
@@ -17191,10 +17194,11 @@ def home_scene(site_id):
         now_pct = ", ".join(f"{FLOOR_LABEL(r['k'])} ({r['p'][-1]}%)" for k in x["now"] for r in rows if r["k"] == k)
         nxt = FLOOR_LABEL(x["next"]) if x["next"] else ""
         done_n = sum(1 for r in rows if r["state"] == "done")
+        n_kept = sum(1 for r in rows if r["state"] == "kept")
         out.append({"name": b, "label": x["label"], "up": [r for r in rows if not r["low"]], "low": [r for r in rows if r["low"]],
-                    "dir": "" if x["up"] is None else "נבנה כלפי מעלה" if x["up"] else "נבנה כלפי מטה", "near": uniq,
+                    "dir": "" if x["up"] is None else "נבנה כלפי מעלה" if x["up"] else "נבנה כלפי מטה, מתחת למבנה הקיים" if x.get("kept") else "נבנה כלפי מטה", "near": uniq,
                     "sub": " · ".join(y for y in (f"בביצוע: {now}" if now else "", f"הבאה: {nxt}" if nxt else "") if y),
-                    "nexts": x["nexts"], "done_n": done_n, "total": len(rows), "now_words": now_pct, "next_words": nxt})
+                    "nexts": x["nexts"], "done_n": done_n, "total": len(rows) - n_kept, "kept_n": n_kept, "now_words": now_pct, "next_words": nxt})
     months = [f"{m[5:]}/{m[:4]}" for m in next(iter(floors.values()))["months"]]
     return {"buildings": out, "data": data, "months": months}
 
@@ -17384,7 +17388,8 @@ SCENE_TPL = """
 .sc.past .f .d,.sc.past .f .r{display:none}
 .sc .ctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:12px 16px}.sc .ctl input{direction:rtl;flex:1 1 13rem;height:44px;margin:0;accent-color:#B4560A;padding:0;border:0}
 .sc .shd{display:flex;flex-direction:column;gap:6px;padding:14px 16px 12px;background:#fff;border-bottom:1px solid var(--line)}.sc .shd h2{margin:0;font-size:1.25rem;color:var(--ink)}.sc .shd .src{font-size:.875rem;color:var(--gray)}
-.sc .ssum{list-style:none;margin:2px 0 4px;padding:0;display:flex;flex-direction:column;gap:4px;font-size:.9375rem;color:#33485A}.sc .ssum .cnt{color:#17584F;font-weight:700}.sc .ssum .nw{color:#9A4A00}
+.sc .ssum{list-style:none;margin:2px 0 4px;padding:0;display:flex;flex-direction:column;gap:4px;font-size:.9375rem;color:#33485A}.sc .ssum .cnt{color:#17584F;font-weight:700}.sc .ssum .nw{color:#9A4A00}.sc .ssum .kp{color:#5F5546;font-weight:700}
+.sc .f.kept{background:repeating-linear-gradient(0deg,#E7E1D6 0 10px,#DCD4C6 10px 11px);border:2px solid #8A7F6E;color:#3E362B}
 .sc .lg{display:flex;flex-wrap:wrap;gap:6px 18px;padding:0;font-size:.875rem;color:#33485A}.sc .lg span{display:flex;align-items:center;gap:6px}.sc .lg i.b{width:15px;height:15px;box-sizing:border-box}
 .scp{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:16px;align-items:start}
 .scp section{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}.scp h2{margin:0;font-size:1.125rem}.scp .s{display:block;color:var(--gray);font-size:.9375rem;margin-bottom:6px}
@@ -17394,12 +17399,12 @@ SCENE_TPL = """
 @media (max-width:640px){.sc .sky{padding:62px 8px 0}.sc .soil{padding:0 8px 18px}{% if sc.buildings|length > 2 %}.sc .bs{grid-template-columns:repeat({{ sc.buildings|length }},minmax(9rem,1fr))}{% endif %}.sc{overflow-x:auto}.sc h2{font-size:1.125rem}.sc button.f{padding:0 3px;font-size:.875rem;gap:2px}.sc .t{padding:1px 2px;gap:3px}.sc .win{max-width:2.5rem}.sc .d{width:9px;height:9px}.sc .r{width:10px;height:10px}}
 @media (prefers-reduced-motion:no-preference){.sc .fill{transition:height .4s}}
 </style>
-{% macro flr(f) %}<button type="button" class="f {{ f.state }}{{ ' low' if f.low }}" id="fl-{{ f.id }}" data-id="{{ f.id }}" aria-pressed="false" style="--p:{{ f.p[-1] }}%"><span class="fill"></span><span class="t"><span class="nm">{{ f.label }}</span>{% if f.pin %}<i class="d" title="יש החלטה"></i>{% elif f.info %}<i class="d i" title="יש סעיף לידיעה"></i>{% endif %}{% if f.risk %}<i class="r" title="משימה שעלולה לעכב"></i>{% elif f.ask %}<i class="r q" title="אולי מעכבת"></i>{% endif %}</span><span class="win" aria-hidden="true"></span><span class="t st">{{ '✓' if f.state == 'done' else f.p[-1] ~ '%' if f.state == 'now' else 'הבאה' if f.state == 'next' else '' }}</span></button>{% endmacro %}
+{% macro flr(f) %}<button type="button" class="f {{ f.state }}{{ ' low' if f.low }}" id="fl-{{ f.id }}" data-id="{{ f.id }}" aria-pressed="false" style="--p:{{ f.p[-1] }}%"><span class="fill"></span><span class="t"><span class="nm">{{ f.label }}</span>{% if f.pin %}<i class="d" title="יש החלטה"></i>{% elif f.info %}<i class="d i" title="יש סעיף לידיעה"></i>{% endif %}{% if f.risk %}<i class="r" title="משימה שעלולה לעכב"></i>{% elif f.ask %}<i class="r q" title="אולי מעכבת"></i>{% endif %}</span><span class="win" aria-hidden="true"></span><span class="t st">{{ 'קיים' if f.state == 'kept' else '✓' if f.state == 'done' else f.p[-1] ~ '%' if f.state == 'now' else 'הבאה' if f.state == 'next' else '' }}</span></button>{% endmacro %}
 {% macro item(i) %}<a class="it" href="{{ i.url }}"><span class="hd"><span class="k {{ {'החלטה': 'd', 'משימה': 'm'}.get(i.kind, '') }}">{{ i.kind }}</span>{% if i.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif i.block %}<span class="pill blk-q">אולי מעכבת</span>{% endif %}<span>{{ i.floor }}{% if i.unsure %} · בניין לא צוין{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</span></span><span class="tx">{{ i.text }}</span></a>{% endmacro %}
 <section class="sc{{ ' one' if sc.buildings|length == 1 }}" id="scene" aria-label="התקדמות השלד לפי החשבונות">
 <div class="shd"><h2>התקדמות השלד</h2><span class="src">לפי החשבונות ששולמו לקבלן, עד חשבון {{ sc.months[-1] }}. כל ריבוע הוא קומה.</span>
-<ul class="ssum">{% for b in sc.buildings %}<li><b>{{ b.label }}</b> <span class="cnt">{{ b.done_n }} מתוך {{ b.total }} קומות הושלמו</span>{% if b.dir %} · {{ b.dir }}{% endif %}{% if b.now_words %} · בביצוע: <b class="nw">{{ b.now_words }}</b>{% endif %}{% if b.next_words %} · הבאה: {{ b.next_words }}{% endif %}</li>{% endfor %}</ul>
-<div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span><span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div></div>
+<ul class="ssum">{% for b in sc.buildings %}<li><b>{{ b.label }}</b> <span class="cnt">{{ b.done_n }} מתוך {{ b.total }} קומות הושלמו</span>{% if b.kept_n %} · <span class="kp">{{ b.kept_n }} קומות מבנה קיים (שימור)</span>{% endif %}{% if b.dir %} · {{ b.dir }}{% endif %}{% if b.now_words %} · בביצוע: <b class="nw">{{ b.now_words }}</b>{% endif %}{% if b.next_words %} · הבאה: {{ b.next_words }}{% endif %}</li>{% endfor %}</ul>
+<div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span>{% if sc.buildings|selectattr('kept_n')|list %}<span><i class="b" style="background:#E7E1D6;border:2px solid #8A7F6E"></i>מבנה קיים (שימור)</span>{% endif %}<span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div></div>
 {% set lows = sc.buildings|map(attribute='low')|map('length')|sum %}<div class="bs">{% for b in sc.buildings %}<div class="bd"><div class="sky"><i class="cr m" aria-hidden="true"></i><i class="cr a" aria-hidden="true"></i><i class="cr w" aria-hidden="true"></i><i class="cr h" aria-hidden="true"></i>
 <div class="up"><h2>{{ b.label }}</h2><span class="dir">{{ b.dir }}</span>{% for f in b.up %}{{ flr(f) }}{% endfor %}</div></div>
 {% if lows %}<div class="grass" aria-hidden="true"></div><div class="soil">{% for f in b.low %}{{ flr(f) }}{% endfor %}</div>{% endif %}</div>{% endfor %}</div>
@@ -17422,9 +17427,9 @@ var S={{ js|tojson }},M=S.months,L=M.length-1,m=L,tm=null,sel=null,box=document.
 near=document.querySelectorAll(".scp .near"),play=document.getElementById("sc-play"),rng=document.getElementById("sc-r");
 function draw(){document.getElementById("sc-m").textContent=M[m];box.classList.toggle("past",m!==L);
 if(rng){rng.value=m;rng.setAttribute("aria-valuetext",M[m]);}
-S.b.forEach(function(b){b.f.forEach(function(f){var e=document.getElementById("fl-"+f.id),p=f.p[m],st=p>=S.done?"done":p>=S.step?"now":b.n[m]===f.k?"next":"later";
-e.className="f "+st+(f.low?" low":"");e.style.setProperty("--p",p+"%");e.querySelector(".st").textContent=st==="done"?"✓":st==="now"?p+"%":st==="next"?"הבאה":"";
-e.setAttribute("aria-label",b.l+", "+f.l+", "+(st==="done"?"השלד הושלם":st==="now"?"בביצוע "+p+"%":st==="next"?"הבאה בתור":"טרם"));});});}
+S.b.forEach(function(b){b.f.forEach(function(f){var e=document.getElementById("fl-"+f.id),p=f.p[m],st=f.kept?"kept":p>=S.done?"done":p>=S.step?"now":b.n[m]===f.k?"next":"later";
+e.className="f "+st+(f.low?" low":"");e.style.setProperty("--p",p+"%");e.querySelector(".st").textContent=st==="kept"?"קיים":st==="done"?"✓":st==="now"?p+"%":st==="next"?"הבאה":"";
+e.setAttribute("aria-label",b.l+", "+f.l+", "+(st==="kept"?"מבנה קיים (שימור)":st==="done"?"השלד הושלם":st==="now"?"בביצוע "+p+"%":st==="next"?"הבאה בתור":"טרם"));});});}
 function choose(id){sel=sel===id?null:id;document.querySelectorAll("#scene .f").forEach(function(e){e.setAttribute("aria-pressed",e.dataset.id===sel);});
 pick.hidden=!sel;near.forEach(function(e){e.hidden=!!sel;});pick.parentNode.classList.toggle("picked",!!sel);
 if(sel){pick.innerHTML="";pick.appendChild(document.getElementById("tp-"+sel).content.cloneNode(true));
@@ -17467,7 +17472,7 @@ def site_today(site_id):
     scene = near = ""
     if sc:
         js = {"months": sc["months"], "done": MAP_DONE, "step": PAY_MIN_STEP, "b": [
-            {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"]}
+            {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"], "kept": f.get("kept", False)}
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
         scene, near = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
     act = sum(g["n"] for g in groups if g["key"] in ("approve", "plans", "reminders", "late", "returned", "untreated"))
