@@ -131,7 +131,7 @@ class AdminMenuTests(AppTestCase):
 
         def bar(c, path):
             html = c.get(path).get_data(as_text=True)
-            return html[html.index('<header class="top">'):html.index("</header>")]
+            return html[html.index('<header class="top'):html.index("</header>")]
         admin, sup = self.login("admin@test"), self.login("sup@test")
         for c in (admin, sup):
             c.get("/sites/1")  # a site was open before
