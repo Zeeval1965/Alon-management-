@@ -284,7 +284,8 @@ def about_version(key, text=""):
 
 def opens_task(key, text="", order=False):
     """Whether a remark is worth a task: what is about the version, one sheet number on two plans, and what was found by
-    comparing numbers before an order (a size, a quantity, a height). What the reader noticed in the drawing itself is for whoever opens the file."""
+    comparing numbers before an order (a size, a quantity, a height). What the reader noticed in the drawing itself
+    is a note on the plan, which the supervisor approves."""
     return about_version(key, text) or key.startswith("sheet:") or bool(order) and not key.startswith("read:")
 
 

@@ -149,18 +149,32 @@ class Sets(T.AppTestCase):
         noticed = {"text": "דגם היחידה רשום A40 בטבלה ו-A0 במפרט", "before_order": True}
         self.take_in({("חשמל", "a.pdf"): power("15", "תבור 44", "קומה ג'", mismatches=[noticed]), ("חשמל", "b.pdf"): power("16", "תבור 44", "קומה ד'")})
         self.assertEqual([], self.rows("SELECT id FROM tasks WHERE topic='תוכניות'"))
+        self.assertEqual([("note", noticed["text"])], self.rows("SELECT status, text FROM plan_issues"))
+        c = self.login("sup@test")
+        page = lambda url: c.get(url).get_data(as_text=True)
+        doc = f"/plan-docs/{self.doc['a.pdf']}"
+        self.assertIn("הערה לאישור מפקח", page("/sites/1/plans"))
+        for url in ("/sites/1/plans?show=note", doc):
+            self.assertIn(noticed["text"], page(url))
+        self.assertEqual(302, c.post("/plan-editions/1/notes/1", data={"decision": "לפי המפרט", "back": "list"}).status_code)
+        c.post("/plan-editions/1/notes/1", data={"decision": "אחרת"})  # what was approved stays as it was written
+        self.assertEqual([("fine", "לפי המפרט", 1)], self.rows("SELECT status, decision, decided_at IS NOT NULL FROM plan_issues"))
+        self.assertRegex(page(doc), "אושר על ידי .+לפי המפרט")
+        self.assertNotIn("הערה לאישור מפקח", page("/sites/1/plans"))
         version = "כתובה מהדורה 3 בכותרת ו-4 בטבלת השינויים"
         with A.app.test_request_context():
             d = A.db()
+            d.execute("DELETE FROM plan_issues")
             ids = [r[0] for r in d.execute("SELECT id FROM plan_editions ORDER BY id")]
             with mock.patch.object(R, "opens_task", return_value=True):  # as it was
                 for eid, asked in zip(ids, ([noticed["text"]], [noticed["text"], version])):
                     P.open_issues(eid, [{"key": R._key("read", x), "text": x, "order": x != version} for x in asked])
-            P.close_needless_tasks()
+            P.notes_out_of_tasks()
             d.commit()
         (closed, _), (still, text) = self.rows("SELECT status, text FROM tasks WHERE topic='תוכניות' ORDER BY id")
         self.assertEqual(("בוצע", "פתוחה"), (closed, still))
         self.assertTrue(text.endswith(": " + version))
+        self.assertEqual([("note",), ("note",), ("open",)], self.rows("SELECT status FROM plan_issues ORDER BY status"))  # nothing is lost
         self.assertEqual([(version,)], self.rows("SELECT s.text FROM task_subitems s JOIN tasks t ON t.id=s.task_id WHERE t.status='פתוחה'"))
 
     def test_a_number_the_index_had_changed_is_the_sheets_own_again(self):
