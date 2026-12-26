@@ -1278,6 +1278,7 @@ def open_issues(eid, issues):
     d = db()
     e = d.execute("SELECT * FROM plan_editions WHERE id=?", (eid,)).fetchone()
     f = edition_fields(e)
+    questions_with_their_plans(e["site_id"])
     before = d.execute("SELECT * FROM plan_issues WHERE site_id=? AND status IN ('open','note') AND (edition_id=? OR (doc_id IS NOT NULL AND doc_id=?))",
                        (e["site_id"], eid, e["doc_id"])).fetchall()
     settle_issues(e, before, {i["key"] for i in issues})
@@ -1384,6 +1385,14 @@ def settle_issues(e, before, keys):
             d.execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,NULL,?)", (t, _now()))
 
 
+def questions_with_their_plans(site_id=None):
+    """A question belongs to the plan that its edition belongs to now: a file may have been asked about while it still waited
+    for its details and had no plan, or may have moved to another plan since."""
+    db().execute("""UPDATE plan_issues SET doc_id=(SELECT e.doc_id FROM plan_editions e WHERE e.id=plan_issues.edition_id)
+                    WHERE (? IS NULL OR site_id=?) AND EXISTS (SELECT 1 FROM plan_editions e WHERE e.id=plan_issues.edition_id AND e.doc_id IS NOT NULL AND e.doc_id IS NOT plan_issues.doc_id)""",
+                 (site_id, site_id))
+
+
 def _task_of(task_id):
     """The task that a question lives on in: the one it was opened in, or the one that it was merged into."""
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -1401,6 +1410,7 @@ def ask_by_the_valid_edition(e):
     d, f = db(), edition_fields(e)
     if e["read_how"] != "claude" or not e["doc_id"] or d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"])).fetchone():
         return
+    questions_with_their_plans(e["site_id"])
     past = {r[0] for r in d.execute("SELECT id FROM plan_editions WHERE doc_id=? AND state='replaced'", (e["doc_id"],))}
     rows = [r for r in d.execute("SELECT * FROM plan_issues WHERE doc_id=? ORDER BY id", (e["doc_id"],)) if r["edition_id"] in past or r["edition_id"] == e["id"]]
     if not past or not rows:
@@ -1443,7 +1453,7 @@ def _one_task(e, f, tasks):
         return t["text"].startswith("לברר ב\"") and any(x and t["text"].endswith(": " + _task_lines([(i["text"], i["for_order"]) for i in x])[1]) for x in ways)
 
     valid = {r[0] for r in d.execute("SELECT id FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (e["doc_id"],))}
-    tasks = {k: t for k, t in tasks.items() if all(i["edition_id"] in valid for i in mine[k]) and as_opened(t)}
+    tasks = {k: t for k, t in tasks.items() if all(i["edition_id"] in valid for i in mine[k] if i["task_id"] == k) and as_opened(t)}
     if not tasks:
         return
     head = tasks.pop(max(tasks))
@@ -1451,7 +1461,7 @@ def _one_task(e, f, tasks):
         core.move_task_records(head["id"], t["id"])
         d.execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (head["id"], t["id"]))
         core.log_task_status(t["id"], "בוטלה", f"אוחדה למשימה אחת לתוכנית, {head['id']}")
-    ids = [i["id"] for k in (head["id"], *tasks) for i in mine[k]]
+    ids = [i["id"] for k in (head["id"], *tasks) for i in mine[k] if i["edition_id"] in valid]  # a task of another plan may have been merged into it by hand
     d.execute(f"UPDATE plan_issues SET task_id=? WHERE id IN ({','.join('?' * len(ids))})", (head["id"], *ids))
     left = d.execute("SELECT * FROM plan_issues WHERE task_id=? AND status='open' ORDER BY id", (head["id"],)).fetchall()
     if not left:
@@ -1470,6 +1480,7 @@ def _one_task(e, f, tasks):
 
 def ask_by_the_valid_editions():
     """Once: tasks that stayed with the words of an earlier edition."""
+    questions_with_their_plans()
     for e in db().execute("""SELECT * FROM plan_editions e WHERE state='current' AND doc_id IS NOT NULL
                              AND EXISTS (SELECT 1 FROM plan_editions x WHERE x.doc_id=e.doc_id AND x.state='replaced')""").fetchall():
         ask_by_the_valid_edition(e)
@@ -2421,7 +2432,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-06"  # changes when the rules of placing a file do
+RULES = "2027-01-07"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():

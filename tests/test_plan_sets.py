@@ -213,6 +213,10 @@ class Sets(T.AppTestCase):
             d.execute("UPDATE plan_editions SET state='current' WHERE edition='26'")
             first, last = [r[0] for r in d.execute("SELECT id FROM tasks WHERE topic='תוכניות' ORDER BY id")]
             d.execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (last, first))
+            d.execute("UPDATE plan_issues SET doc_id=NULL")  # asked while the files waited for their details
+            other = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, merged_into) VALUES (1,'x','תוכניות','לברר ברשימה אחרת','בוטלה','2026-01-01',?)", (last,)).lastrowid
+            alien = d.execute("INSERT INTO plan_editions(site_id, state, title, fields) VALUES (1,'current','רשימה אחרת','{}')").lastrowid
+            d.execute("INSERT INTO plan_issues(site_id, edition_id, task_id, key, text) VALUES (1,?,?,'size:z','פריט של רשימה אחרת')", (alien, other))
             was = d.execute("SELECT text FROM tasks WHERE id=?", (last,)).fetchone()[0]
             self.assertIn("מהדורה 21", was)
             d.commit()
@@ -222,12 +226,32 @@ class Sets(T.AppTestCase):
             self.assertIn("מהדורה 26", text)
             self.assertIn("כמות 42 בטבלה", text)
             self.assertNotIn("כמות 46", text)
+            self.assertNotIn("רשימה אחרת", text)
+            self.assertEqual([(other,)], self.rows("SELECT task_id FROM plan_issues WHERE key='size:z'"))
+            self.assertEqual([], self.rows("SELECT id FROM plan_issues WHERE doc_id IS NULL AND key<>'size:z'"))
             self.assertIn(was, self.rows("SELECT handled_by FROM task_status_log ORDER BY id DESC LIMIT 1")[0][0])  # nothing is lost
             d.execute("UPDATE tasks SET text=text || ' דיברתי עם האדריכל' WHERE id=?", (last,))
             d.execute("UPDATE plan_editions SET fields=json_set(fields,'$.edition','27') WHERE id=1")
             P.ask_by_the_valid_editions()
             self.assertTrue(d.execute("SELECT text FROM tasks WHERE id=?", (last,)).fetchone()[0].endswith("דיברתי עם האדריכל"))
             self.assertIn("מהדורה 26", d.execute("SELECT text FROM tasks WHERE id=?", (last,)).fetchone()[0])
+
+    def test_questions_asked_before_the_office_was_known_belong_to_the_plan(self):
+        """All the files of a new office wait for one confirmation; what was asked about them meanwhile is not lost for the plan."""
+        def doors(edition, date, qty):
+            return {"kind": "רשימה", "title": "רשימות נגרות", "discipline": "אדריכל", "office": "משרד חדש", "stages": ["לביצוע"], "building": "התבור 46", "edition": edition, "edition_date": date,
+                    "changes": [{"no": edition, "date": date, "text": ""}], "items": [{"code": "01B", "qty": qty, "marks": "40"}, {"code": "02B", "qty": "1", "marks": "1"}]}
+        self.take_in({("אדריכלות", "a.pdf"): doors("26", "30.07.26", "42"), ("אדריכלות", "b.pdf"): doors("21", "12.03.26", "46")})
+        self.assertEqual({"review"}, {s for (s,) in self.rows("SELECT state FROM plan_editions")})
+        with A.app.test_request_context():
+            A.db().execute("INSERT INTO plan_offices(site_id, office, office_key) VALUES (1,'משרד חדש',?)", (P.office_key("משרד חדש"),))
+            P.reconsider(1)
+            A.db().commit()
+            P.first_in_force()
+        self.assertEqual([("21", "replaced"), ("26", "current")], self.rows("SELECT edition, state FROM plan_editions ORDER BY edition"))
+        self.assertEqual([], self.rows("SELECT id FROM plan_issues WHERE doc_id IS NULL"))
+        (text,), = self.rows("SELECT text FROM tasks WHERE status='פתוחה' AND topic='תוכניות'")
+        self.assertIn("מהדורה 26: פריט 01B: כמות 42", text)
 
     def test_an_earlier_edition_never_takes_the_place_of_a_later_one(self):
         """However it comes in: from the Drive or sent in the app, by itself or approved by a person."""
