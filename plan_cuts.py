@@ -126,6 +126,13 @@ def marks(pages, want, letter):
     return [(i, (k[2] + k[4]) / 2, (k[3] + k[5]) / 2) for i, p in enumerate(pages) for k in p["codes"] if k[1] == letter and _is(k[0], want)]
 
 
+def full(pages, want):
+    """A code as the list itself writes it: '4.5' of a remark is the list's 4.5A, when that is the only such item."""
+    have = {norm(k[0]) for p in pages for k in p["codes"]}
+    longer = [c for c in have if c[:-1] == want and not c[-1].isdigit()]
+    return longer[0] if want[-1:].isdigit() and not any(_is(k[0], want) and not k[1] for p in pages for k in p["codes"]) and len(longer) == 1 else want
+
+
 def table_row(pages, want):
     """(page, box, box of the heading) of an item's row in the summary table: a page where codes stand one under the other."""
     for i, p in enumerate(pages):
@@ -246,7 +253,10 @@ def codes_of(letters):
         over = [d for d in near(x, c[2], h * 3) if "א" <= d[0] <= "ת" and abs((d[1] + d[3]) / 2 - x) < h * .9 and h * .4 < (c[2] + c[4]) / 2 - (d[2] + d[4]) / 2 < h * 2.6]
         over = [d for d in over if not any(e is not d and "א" <= e[0] <= "ת" and abs(e[4] - d[4]) < h * .4 and (abs(e[1] - d[3]) < h * .35 or abs(d[1] - e[3]) < h * .35) for e in near(d[1], d[4], h * 1.5))]
         led = max(over, key=lambda d: d[4])[0] if over else ""
-        if led or not code[-1].isdigit():  # a bare number is most often a measure
+        in_row = lambda: any("א" <= d[0] <= "ת" and h * 1.5 < d[1] - c[3] < h * 14 and abs((d[2] + d[4]) / 2 - (c[2] + c[4]) / 2) < h * .5
+                             and not any(e is not d and "א" <= e[0] <= "ת" and abs((e[2] + e[4]) / 2 - (d[2] + d[4]) / 2) < h * .5 and -h < e[1] - d[3] < h or e is not d and "א" <= e[0] <= "ת"
+                                         and abs((e[2] + e[4]) / 2 - (d[2] + d[4]) / 2) < h * .5 and -h < d[1] - e[3] < h for e in near(d[1], d[4], h * 2)) for d in near(c[3], c[4], h * 15))
+        if led or not code[-1].isdigit() or "." in code and in_row():  # a bare number is most often a measure, unless the letter of a trade stands in its row
             out.append((code, led, (cur[1], min(cur[2], c[2]), c[3], c[4])))
     return out
 

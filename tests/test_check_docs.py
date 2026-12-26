@@ -70,6 +70,14 @@ class Cutting(AppTestCase):
         self.assertIsNone(C.item_sheet(pages, "5J", "נ"))  # a sheet '05' is the 05B that most of the list is of
         self.assertEqual(["4.1B", "4.1B", "5B", ""], [C.norm(x) for x in ("04.1B", "נ-4.1b", "נ/05B", "")])
 
+    def test_a_row_of_an_item_with_no_letter_at_its_end(self):
+        """'3.13' looks like a measure; the letter of the trade in its row says that it is an item."""
+        row = lambda code, y: [("מ", 520, y, 10), (code, 470, y, 10), ("1", 100, y, 10)]
+        pages = C.find(drawn(row("3.11A", 200) + row("3.12A", 220) + row("3.13", 240) + row("4.5A", 260) + row("4.6A", 280) + [("2.50", 300, 500, 10), ("2.60", 300, 520, 10), ("מטר", 340, 520, 10)]))
+        self.assertEqual({"3.11A", "3.12A", "3.13", "4.5A", "4.6A"}, {k[0] for k in pages[0]["codes"]})
+        self.assertEqual(0, C.table_row(pages, "3.13")[0])
+        self.assertEqual(["4.5A", "3.13", "9.9"], [C.full(pages, x) for x in ("4.5", "3.13", "9.9")])
+
     def test_a_cutting_shows_its_place(self):
         with tempfile.TemporaryDirectory() as tmp:
             page = C.find(PLAN)[0]
@@ -249,6 +257,19 @@ class Documents(AppTestCase):
         self.assertIn("הגיליון כולו", page)  # nothing of the other remark is written there, and the page is small
         self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items WHERE check_id=2")))
 
+    def test_items_cut_without_their_row_are_cut_once_more(self):
+        self.html("/sites/1/checks"), self.html("/sites/1/checks/1")
+        with A.app.app_context():
+            A.db().execute("DELETE FROM check_cuts WHERE caption LIKE 'טבלת הסיכום%'")
+            A.db().execute("UPDATE plan_codes SET sha256=substr(sha256, 3)")
+            A.db().commit()
+        self.html("/sites/1/checks")
+        self.assertEqual({("new",)}, set(self.rows("SELECT cut_state FROM check_items")))
+        self.html("/sites/1/checks/1")
+        self.assertEqual(2, self.db_val("SELECT COUNT(*) FROM check_cuts WHERE caption LIKE 'טבלת הסיכום%'"))
+        self.html("/sites/1/checks")
+        self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items")))
+
     def test_all_documents_are_cut_with_none_opened(self):
         with A.app.app_context():
             P.open_issues(self.plan, [{"key": "read:1", "text": "דלת 901 בלי כיוון", "order": True}])
@@ -256,32 +277,68 @@ class Documents(AppTestCase):
         self.c.post("/sites/1/checks/gather")
         naps, real = [], K.cut_items
 
-        def busy_once(n, seen=[]):
+        def busy_once(n, only=None, seen=[]):
             if not seen:
                 seen.append(n)
                 raise plan_reader.ServerBusy("no memory")
             return real(n)
         with mock.patch.object(K, "cut_items", busy_once):
-            K.cut_waiting(1, naps.append)
+            K.cut_waiting(naps.append)
         self.assertEqual([K.PAUSE, 1, 1], naps)
         self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items")))
         with A.app.app_context(), mock.patch.object(K, "cut_items", side_effect=plan_reader.ServerBusy("no memory")):
             A.db().execute("UPDATE check_items SET cut_state='new', cut_tries=0")
             A.db().commit()
-            K.cut_waiting(1, naps.append)  # it ends though the server stays busy
+            K.cut_waiting(naps.append)  # it ends though the server stays busy
         self.assertEqual(0, self.db_val("SELECT MAX(cut_tries) FROM check_items"))
 
-    def test_a_heavy_file_is_given_up_only_after_some_tries(self):
-        def tight():
-            raise C.Tight("out of memory")
+    def test_a_heavy_plan_does_not_hold_the_cuttings(self):
+        """What can be cut is cut at once; the plan that needs more memory is tried again afterwards."""
         self.addCleanup(K._heavy.clear)
-        for _ in range(K.TIGHT_TRIES - 1):
-            self.assertRaises(C.Tight, K._patient, "f", tight)
-        self.assertRaises(C.NotDone, K._patient, "f", tight)
-        self.assertRaises(C.NotDone, K._patient, "f", lambda: 1)
-        self.assertEqual(1, K._patient("another", lambda: 1))
+        self.html("/sites/1/checks")
+        real, tries, seen = C.find, [], []
+
+        def find(data):
+            if data == PLAN:
+                tries.append(1)
+                if len(tries) < 3:
+                    raise C.Tight("out of memory")
+            return real(data)
+
+        def nap(_):
+            seen.append(self.db_val("SELECT COUNT(*) FROM check_items WHERE cut_state='done' AND found LIKE '%\"unread\": [\"%'"))
+        with mock.patch.object(C, "find", find):
+            K.cut_waiting(nap)
+        self.assertEqual((3, 2), (len(tries), seen[0]))
+        self.assertEqual(0, self.db_val("SELECT COUNT(*) FROM check_items WHERE found LIKE '%\"unread\": [\"%'"))
+        self.assertEqual(1, self.db_val("SELECT COUNT(*) FROM check_cuts WHERE caption LIKE 'תוכנית קומת מרתף%' AND item_id=(SELECT id FROM check_items WHERE code='05B')"))
+        self.assertEqual(2, self.db_val("SELECT COUNT(*) FROM check_cuts WHERE caption LIKE 'טבלת הסיכום%'"))  # the first pictures were replaced
         with mock.patch.object(plan_reader, "memory_left", return_value=250), mock.patch.object(C.subprocess, "run", return_value=mock.Mock(returncode=-6, stderr=b"")):
             self.assertRaises(C.Tight, C.find, PLAN)
+
+    def test_the_database_is_free_while_pictures_are_cut(self):
+        import sqlite3
+        self.html("/sites/1/checks")
+        real = C.cut
+
+        def cut(*a):
+            other = sqlite3.connect(A.DB_PATH, timeout=.2)
+            other.execute("UPDATE sites SET name=name")  # raises when the cutting holds the database
+            other.commit()
+            other.close()
+            return real(*a)
+        with mock.patch.object(C, "cut", cut):
+            self.html("/sites/1/checks/1")
+        self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items")))
+        self.assertEqual({}, {k: v for k, v in K._heavy.items() if k.startswith("cut")})
+
+    def test_documents_are_ready_before_anyone_opens_them(self):
+        with A.app.app_context(), mock.patch.object(K, "kick") as kick:
+            P.scan_due()
+            self.assertEqual(2, A.db().execute("SELECT COUNT(*) FROM check_items").fetchone()[0])
+            self.assertTrue(kick.called)
+            with mock.patch.object(K, "sync", side_effect=ValueError):
+                P.scan_due()  # never in the way of the mail check
 
     def test_the_pdf_waits_for_the_cuttings(self):
         self.html("/sites/1/checks")

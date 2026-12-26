@@ -507,6 +507,7 @@ def read_waiting():
                 first_in_force()
                 drive_keep.start()
                 read_legends()
+                check_docs.prepare()
                 return
             if e:
                 down = 0 if read_edition(e) else down + 1
@@ -2300,6 +2301,7 @@ def scan_due():
     """Called by the scheduled mail check: scans the sites whose last scan is about an hour old, and goes on with files that
     wait to be read (a restart may have cut the reading off)."""
     kick_reader()
+    check_docs.prepare()
     if stopped() or not drive_storage.can_read():
         return []
     old = (dt.datetime.now() - dt.timedelta(minutes=SCAN_EVERY_MINUTES)).isoformat(timespec="minutes")

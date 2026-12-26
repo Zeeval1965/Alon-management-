@@ -44,13 +44,15 @@ WAIT_DAYS = 7      # a document that was sent this long ago with no answer is sh
 MOST_PLANS = 12    # plans of the building that are looked at for one document
 MOST_CUTS = 8      # pictures made by themselves for one item
 MAX_TRIES = 2
+MOST_ITEMS = 6     # items that are cut at once, so that the first are ready soon
 QUESTIONS = {"qty": "מה הכמות הנכונה? יש לתקן את הרשימה, או לסמן בתוכנית את הפריטים החסרים.", "size": "מה המידה הקובעת לייצור? יש לתקן את המקום השגוי.",
              "height": "מה הגובה הנכון? יש לתקן את המקום השגוי."}
 ANY_QUESTION = "מה הנתון הנכון? יש לתקן במהדורה הבאה."
-_lock = threading.Lock()
+_lock, _sync_lock = threading.Lock(), threading.Lock()
 _running, _first = set(), []  # the document that is cut now, and those a person waits for
 _heavy = {}  # file: how many times it needed more memory than was free
 TIGHT_TRIES, PAUSE, MOST_PAUSES = 3, 40, 12
+FOUND_BY = "2:"     # changes when the way of finding codes does, so that files are looked at again
 WHOLE_SHEET = 1700  # points: a page up to this long is read well as one picture
 
 
@@ -131,6 +133,11 @@ def _put_right(site_id):
         f = dict(json.loads(r["facts"] or "[]"))
         if f.get("טבלת הסיכום") and f.get("גיליון הפריט") and R._same_size(f["טבלת הסיכום"], f["גיליון הפריט"]):
             d.execute("UPDATE check_items SET included=0, answered_at='same' WHERE id=?", (r["id"],))
+    # an item of a list that was cut without its row of the table, before such rows were found, is cut once more
+    for r in d.execute("""SELECT c.id FROM check_items c JOIN check_docs k ON k.id=c.check_id JOIN plan_editions e ON e.id=k.edition_id WHERE k.site_id=? AND k.sent_at IS NULL AND c.code<>''
+                          AND c.cut_state IN ('done','failed') AND EXISTS (SELECT 1 FROM plan_codes WHERE sha256=e.sha256) AND NOT EXISTS (SELECT 1 FROM plan_codes WHERE sha256=? || e.sha256)
+                          AND NOT EXISTS (SELECT 1 FROM check_cuts x WHERE x.item_id=c.id AND x.caption LIKE 'טבלת הסיכום%')""", (site_id, FOUND_BY)).fetchall():
+        d.execute("UPDATE check_items SET cut_state='new', cut_tries=0 WHERE id=?", (r["id"],))
 
 
 def _outside(site_id):
@@ -151,12 +158,13 @@ def sync(site_id, everything=False):
     """Every question about a plan that waits in an open task is in a document. everything = also the remarks on versions and
     those that wait for the supervisor's approval, which a person asks for. How many entered."""
     n = 0
-    _put_right(site_id)
-    for r, own in _outside(site_id):
-        if everything or r["status"] == "open" and not R.about_version(r["key"], r["text"]):
-            _add(_open_doc(site_id, r["doc_id"], _edition_now(r["doc_id"]) or own), r, P.edition_fields(own))
-            n += 1
-    P.db().commit()
+    with _sync_lock:  # a page and the reading of files may both come here
+        _put_right(site_id)
+        for r, own in _outside(site_id):
+            if everything or r["status"] == "open" and not R.about_version(r["key"], r["text"]):
+                _add(_open_doc(site_id, r["doc_id"], _edition_now(r["doc_id"]) or own), r, P.edition_fields(own))
+                n += 1
+        P.db().commit()
     return n
 
 
@@ -216,7 +224,7 @@ def today_links(site_id):
     """What the home page says of the documents: those to send, and those sent long ago with no answer."""
     sync(site_id)
     if _manage(site_id):
-        kick(site_id)
+        kick()
     docs, long_ago = docs_of(site_id), (dt.date.today() - dt.timedelta(days=WAIT_DAYS)).isoformat()
     n = {"open": sum(x["state"] == "open" for x in docs), "sent": sum(x["state"] == "sent" and x["sent_at"][:10] <= long_ago for x in docs)}
     return [{"name": name, "n": n[tab], "url": url_for("checks_view", site_id=site_id, show=tab)}
@@ -234,29 +242,27 @@ def of_plan(doc_id):
 def codes_in(e):
     """Where the codes stand in an edition's file: looked for once. None when the file is not here."""
     d = P.db()
-    row = d.execute("SELECT found FROM plan_codes WHERE sha256=?", (e["sha256"],)).fetchone()
+    row = d.execute("SELECT found FROM plan_codes WHERE sha256=?", (FOUND_BY + e["sha256"],)).fetchone()
     if row:
         return json.loads(row[0])
     data = P.edition_bytes(e)
     if data is None:
         return None
     found = _patient(e["sha256"], lambda: C.find(data))
-    d.execute("INSERT OR REPLACE INTO plan_codes(sha256, found) VALUES (?,?)", (e["sha256"], json.dumps(found, ensure_ascii=False)))
+    d.execute("INSERT OR REPLACE INTO plan_codes(sha256, found) VALUES (?,?)", (FOUND_BY + e["sha256"], json.dumps(found, ensure_ascii=False)))
     d.commit()
     return found
 
 
 def _patient(what, work):
-    """A file that ended for lack of memory is tried again when the server is freer, and is given up after a few times."""
+    """A file that needs more memory than is free now is left aside, and is given up after a few times."""
     if _heavy.get(what, 0) >= TIGHT_TRIES:
         raise C.NotDone("too heavy for the memory that is free")
     try:
         return work()
-    except C.Tight as x:
-        _heavy[what] = _heavy.get(what, 0) + 1
-        if _heavy[what] >= TIGHT_TRIES:
-            raise C.NotDone(str(x)) from None
-        raise
+    except (C.Tight, C.NotDone) as x:
+        _heavy[what] = _heavy.get(what, 0) + 1 if isinstance(x, C.Tight) else TIGHT_TRIES
+        raise C.NotDone(str(x)) from None
 
 
 def _plans_beside(whole):
@@ -272,45 +278,52 @@ def _plans_beside(whole):
     return [x[:2] for x in out[:MOST_PLANS]]
 
 
-def _keep(site_id, item_id, e, jobs, data):
-    """Cuts and keeps pictures of one edition for an item. jobs: [(page, box, caption, more)]"""
+def _keep(site_id, item_id, e, jobs, data, rows):
+    """Cuts pictures of one edition for an item, and adds them to rows. jobs: [(page, box, caption, more)]"""
     os.makedirs(_folder(site_id), exist_ok=True)
     named = [{"name": uuid.uuid4().hex + ".jpg", "page": pg, "box": box, "caption": cap, **more} for pg, box, cap, more in jobs]
-    sizes = _patient(f"cut {e['sha256']}", lambda: C.cut(data, named, _folder(site_id)))
-    P.db().executemany("INSERT INTO check_cuts(item_id, edition_id, page, box, caption, file, w, h, by_hand) VALUES (?,?,?,?,?,?,?,?,?)",
-                       [(item_id, e["id"], j["page"], json.dumps(j["box"]), j["caption"], j["name"], *sizes[j["name"]], int(bool(j.get("by_hand")))) for j in named if j["name"] in sizes])
+    cut = lambda: C.cut(data, named, _folder(site_id))
+    sizes = cut() if any(j.get("by_hand") for j in named) else _patient(f"cut {e['sha256']}", cut)  # a person is told, and tries again
+    rows += [(item_id, e["id"], j["page"], json.dumps(j["box"]), j["caption"], j["name"], *sizes[j["name"]], int(bool(j.get("by_hand")))) for j in named if j["name"] in sizes]
     return len(sizes)
 
 
-def cut_items(check_id):
-    """Finds and cuts what the items of a document need. An item is done only with all of its files, so it is never half cut
-    because the server was busy; a file that cannot be opened is said in the item."""
+def _write(rows):
+    P.db().executemany("INSERT INTO check_cuts(item_id, edition_id, page, box, caption, file, w, h, by_hand) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+
+
+def cut_items(check_id, only=None):
+    """Finds and cuts what the items of a document need, some items at a time. only = these items again, though they are done.
+    Nothing is written while pictures are made: whoever writes holds the database, and every other page waits for it."""
     d = P.db()
     whole = _whole(d.execute("SELECT * FROM check_docs WHERE id=?", (check_id,)).fetchone())
-    items = [i for i in whole["items"] if i["cut_state"] == "new"]
+    items = [i for i in whole["items"] if (i["id"] in only if only else i["cut_state"] == "new")][:MOST_ITEMS]
     if not items:
         return
-    d.executemany("UPDATE check_items SET cut_tries=cut_tries+1 WHERE id=?", [(i["id"],) for i in items])
-    d.executemany("UPDATE check_items SET cut_state='failed' WHERE id=? AND cut_tries>?", [(i["id"], MAX_TRIES) for i in items])
-    d.commit()
-    items = [i for i in items if i["cut_tries"] < MAX_TRIES]
-    lst = whole["edition"]
-    if lst["ext"] != ".pdf" or not lst["sha256"]:
-        d.executemany("UPDATE check_items SET cut_state='failed' WHERE id=?", [(i["id"],) for i in items])
+    if not only:
+        d.executemany("UPDATE check_items SET cut_tries=cut_tries+1 WHERE id=?", [(i["id"],) for i in items])
+        d.executemany("UPDATE check_items SET cut_state='failed' WHERE id=? AND cut_tries>?", [(i["id"], MAX_TRIES) for i in items])
         d.commit()
-        return
-    coded = [i for i in items if i["code"]]
-    pages = _try(codes_in, lst) if coded else None
-    if pages:
-        _by_code(whole, coded, lst, pages)
-    _by_words(whole, [i for i in items if not d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone()], lst)
+        items = [i for i in items if i["cut_tries"] < MAX_TRIES]
+    lst, rows = whole["edition"], []
+    if lst["ext"] == ".pdf" and lst["sha256"]:
+        coded = [i for i in items if i["code"]]
+        pages = _try(codes_in, lst) if coded else None
+        if pages:
+            _by_code(whole, coded, lst, pages, rows)
+        _by_words(whole, [i for i in items if not any(r[0] == i["id"] for r in rows)], lst, rows)
+    old = [x for i in items for x in i["cuts"] if not x["by_hand"] and any(r[0] == i["id"] for r in rows)]
+    _write(rows)
+    d.executemany("DELETE FROM check_cuts WHERE id=?", [(x["id"],) for x in old])  # the new pictures take the place of the old
     for i in items:
         d.execute("UPDATE check_items SET cut_state=?, found=? WHERE id=?",
                   ("done" if d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone() else "failed", json.dumps(i["found"], ensure_ascii=False), i["id"]))
     d.commit()
+    for x in old:
+        _erase(whole["site_id"], x)
 
 
-def _by_words(whole, items, e):
+def _by_words(whole, items, e, rows):
     """What has no code, or a code that the file does not show, is looked for by the names, numbers and rare words of the
     remark. A small page where none is found is shown whole."""
     texts = {r["key"]: r["text"] for r in P.db().execute("SELECT key, text FROM plan_issues WHERE doc_id=? ORDER BY id", (whole["doc_id"],))}
@@ -330,12 +343,12 @@ def _by_words(whole, items, e):
         if not jobs and pages and len(pages) == 1 and max(pages[0]["w"], pages[0]["h"]) <= WHOLE_SHEET:
             jobs = [(0, [0, 0, 1, 1], "הגיליון כולו", {"trim": True})]
         if jobs:
-            _try(lambda _e: _keep(whole["site_id"], i["id"], e, jobs, data), e)
+            _try(lambda _e: _keep(whole["site_id"], i["id"], e, jobs, data, rows), e)
 
 
-def _by_code(whole, items, lst, pages):
+def _by_code(whole, items, lst, pages, rows):
     """Items of a list: the row of the table, the item's sheet, and the marks on the plans."""
-    wants = {i["id"]: C.norm(i["code"]) for i in items}
+    wants = {i["id"]: C.full(pages, C.norm(i["code"])) for i in items}
     letter = next((x for x in (C.letter_of(i["code"]) for i in items) if x), "") or C.letter_in(pages, {C.norm(x["code"]) for x in P.edition_fields(lst)["items"]} | set(wants.values()))
     plans, unread = [], []
     for e, name in _plans_beside(whole) if letter else []:
@@ -377,7 +390,7 @@ def _by_code(whole, items, lst, pages):
         data = _try(P.edition_bytes, e)
         for item_id, list_ in of_items.items():
             if data is not None and list_:
-                _try(lambda _e: _keep(whole["site_id"], item_id, e, list_, data), e)
+                _try(lambda _e: _keep(whole["site_id"], item_id, e, list_, data, rows), e)
 
 
 def _try(work, e):
@@ -399,57 +412,92 @@ def _again(check_id):
     d.commit()
 
 
-def waiting(site_id):
+def waiting():
     """The documents with something still to cut, the one that a person waits for first."""
     ids = [r[0] for r in P.db().execute("""SELECT DISTINCT c.id FROM check_docs c JOIN check_items i ON i.check_id=c.id
-                                           WHERE c.site_id=? AND c.sent_at IS NULL AND i.cut_state='new' ORDER BY c.id""", (site_id,))]
+                                           WHERE c.sent_at IS NULL AND i.cut_state='new' ORDER BY c.id""")]
     return sorted(ids, key=lambda n: (_first.index(n) if n in _first else len(_first), n))
 
 
-def cut_waiting(site_id, sleep=time.sleep):
-    """Cuts all the documents of a site, one after the other. A busy server is waited for, and not without end."""
+def _unread():
+    """[(document, its items, plans)]: plans that were left aside for lack of memory and may still be tried."""
+    d, out = P.db(), []
+    for r in d.execute("SELECT DISTINCT c.* FROM check_docs c JOIN check_items i ON i.check_id=c.id WHERE c.sent_at IS NULL AND i.found LIKE '%\"unread\": [\"%' ORDER BY c.id").fetchall():
+        whole = _whole(r)
+        plans = [e for e, _ in _plans_beside(whole) if _heavy.get(e["sha256"], 0) < TIGHT_TRIES] if whole else []
+        plans = [e for e in plans if not d.execute("SELECT 1 FROM plan_codes WHERE sha256=?", (FOUND_BY + e["sha256"],)).fetchone()]
+        if plans:
+            out.append((r["id"], [i["id"] for i in whole["items"] if i["found"] and i["found"]["unread"]], plans))
+    return out
+
+
+def cut_waiting(sleep=time.sleep):
+    """Cuts all the documents, one after the other, and then tries again the plans that were too heavy. A busy server is
+    waited for, and not without end."""
     pauses, broken = 0, set()
-    while True:
+    while pauses <= MOST_PAUSES:
+        rest = 1  # the site itself comes first
         with P.core.app.app_context():
-            left = [n for n in waiting(site_id) if n not in broken]
-            if not left or pauses > MOST_PAUSES:
+            left = [n for n in waiting() if n not in broken]
+            aside = [] if left else [x for x in _unread() if x[0] not in broken]
+            if not left and not aside:
                 return
+            now = left[0] if left else aside[0][0]
             try:
-                cut_items(left[0])
-                rest = 1
+                if left:
+                    cut_items(now)
+                else:
+                    if any([_try(codes_in, e) is not None for e in aside[0][2]]):
+                        for n in range(0, len(aside[0][1]), MOST_ITEMS):
+                            cut_items(now, only=aside[0][1][n:n + MOST_ITEMS])
+                    pauses, rest = pauses + 1, PAUSE
             except plan_reader.ServerBusy:
-                _again(left[0])
+                if left:
+                    _again(now)
                 pauses, rest = pauses + 1, PAUSE
             except Exception:
                 P.db().rollback()
-                P.core.app.logger.exception("check document %s was not cut", left[0])
-                broken.add(left[0])
-                rest = 1
-        sleep(rest)  # the site itself comes first
+                P.core.app.logger.exception("check document %s was not cut", now)
+                broken.add(now)
+        sleep(rest)
 
 
-def kick(site_id, check_id=None):
-    """Starts the cutting of what waits in the site, beginning with the document that a person looks at."""
+def kick(check_id=None):
+    """Starts the cutting of what waits, beginning with the document that a person looks at."""
     if check_id:
         _first[:] = [check_id] + [n for n in _first if n != check_id][:5]
-    if not waiting(site_id):
-        return
     if P.core.app.config.get("TESTING"):
-        return cut_items(check_id) if check_id in waiting(site_id) else None
+        while check_id in waiting():
+            cut_items(check_id)
+        return
+    if _running or not waiting() and not _unread():
+        return
     with _lock:
         if _running:
             return
-        _running.add(site_id)
+        _running.add(1)
 
     def work():
         try:
-            cut_waiting(site_id)
+            cut_waiting()
         except Exception:
-            P.core.app.logger.exception("the check documents of site %s were not cut", site_id)
+            P.core.app.logger.exception("the check documents were not cut")
         finally:
             with _lock:
-                _running.discard(site_id)
+                _running.clear()
     threading.Thread(target=work, name="check-cuts", daemon=True).start()
+
+
+def prepare():
+    """Called when files were read and by the scheduled check: what was found enters the documents and is cut, so that it is
+    ready before anyone opens them."""
+    try:
+        for r in P.db().execute("SELECT DISTINCT site_id FROM plan_issues").fetchall():
+            sync(r[0])
+        kick()
+    except Exception:  # never in the way of the reading or of the mail
+        P.db().rollback()
+        P.core.app.logger.exception("check documents were not prepared")
 
 
 # ---------- screens ----------
@@ -553,7 +601,7 @@ def checks_view(site_id):
     s = P._site(site_id)
     sync(site_id)
     if _manage(site_id):
-        kick(site_id)
+        kick()
     docs = docs_of(site_id)
     show = request.args.get("show") if request.args.get("show") in dict(TABS) else "open"
     more = _outside(site_id)
@@ -570,7 +618,7 @@ def checks_gather(site_id):
     if n:
         P.core.audit(site_id, "הערות נכנסו למסמכי בדיקה", f"{n} הערות")
         P.db().commit()
-        kick(site_id)
+        kick()
     flash("אין הערות נוספות" if not n else "הערה אחת נכנסה למסמך" if n == 1 else f"{n} הערות נכנסו למסמכים")
     return redirect(url_for("checks_view", site_id=site_id))
 
@@ -580,7 +628,7 @@ def check_view(site_id, check_id):
     s, c = _doc(site_id, check_id)
     manage = _manage(site_id)
     if any(i["cut_state"] == "new" for i in c["items"]) and manage:
-        kick(site_id, check_id)
+        kick(check_id)
         s, c = _doc(site_id, check_id)
     notes = [n for n in P.db().execute("""SELECT * FROM plan_issues i WHERE doc_id=? AND status='note' AND NOT EXISTS (SELECT 1 FROM check_items x WHERE x.doc_id=i.doc_id AND x.key=i.key)
                                           ORDER BY id""", (c["doc_id"],)) if not R.about_version(n["key"], n["text"])] if manage else []
@@ -591,12 +639,16 @@ def check_view(site_id, check_id):
 def check_state(site_id, check_id):
     _doc(site_id, check_id)
     if _manage(site_id):
-        kick(site_id, check_id)
+        kick(check_id)
     return jsonify(left=P.db().execute("SELECT COUNT(*) FROM check_items WHERE check_id=? AND cut_state='new'", (check_id,)).fetchone()[0])
 
 
 def _drop(site_id, cut):
     P.db().execute("DELETE FROM check_cuts WHERE id=?", (cut["id"],))
+    _erase(site_id, cut)
+
+
+def _erase(site_id, cut):
     try:
         os.remove(os.path.join(_folder(site_id), cut["file"]))
     except OSError:
@@ -622,9 +674,6 @@ def check_act(site_id, check_id):
         _drop(site_id, next((x for x in i["cuts"] if x["id"] == form.get("cut", type=int)), None) or abort(404))
     elif action == "again":
         d.execute("UPDATE check_items SET cut_state='new', cut_tries=0 WHERE id=?", (i["id"],))
-        for x in i["cuts"]:
-            if not x["by_hand"]:
-                _drop(site_id, x)  # new pictures take the place of the old
         _heavy.clear()
     elif action == "add":
         title = words("title", 300) or abort(400)
@@ -697,7 +746,7 @@ def check_pdf(site_id, check_id):
         with open(path, "rb") as fh:
             data = fh.read()
     elif not c["sent_at"] and not request.args.get("now") and _manage(site_id) and any(i["cut_state"] == "new" for i in c["going"]):
-        kick(site_id, check_id)
+        kick(check_id)
         s, c = _doc(site_id, check_id)
         if any(i["cut_state"] == "new" for i in c["going"]):
             return P.core.page("מסמך בדיקה: " + c["title"], WAIT_TPL, s=s, c=c, left=sum(i["cut_state"] == "new" for i in c["items"]))
@@ -741,12 +790,14 @@ def check_frame(site_id, check_id, item_id):
             abort(400)
         box = [min(max(x, 0), 1) for x in box]
         said = R.clean(src.get("caption"))[:200] or name[:200]
+        rows = []
         try:
             if box[2] - box[0] < .001 or box[3] - box[1] < .001:
                 raise C.NotDone("nothing in the frame")
             data = P.edition_bytes(e)
-            if data is None or not _keep(site_id, item_id, e, [(page, box, said, {"by_hand": True})], data):
+            if data is None or not _keep(site_id, item_id, e, [(page, box, said, {"by_hand": True})], data, rows):
                 raise C.NotDone("no picture")
+            _write(rows)
             if cut:
                 _drop(site_id, cut)
             d.commit()
