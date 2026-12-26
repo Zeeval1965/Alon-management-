@@ -2354,7 +2354,7 @@ INSTALL_SCRIPT = """<script>
     if (!d) {
       d = document.createElement('dialog'); d.id = 'install-help'; d.setAttribute('dir', 'rtl');
       d.style.cssText = 'max-width:22rem;border:0;border-radius:14px;padding:18px 20px;box-shadow:0 8px 30px rgba(0,0,0,.25);font-family:inherit;line-height:1.6';
-      d.innerHTML = '<h2 style="margin:0 0 8px;font-size:1.125rem">התקנת האפליקציה</h2><p id="install-help-text" style="margin:0 0 14px"></p><button type="button" onclick="this.closest(\'dialog\').close()" style="background:#0F2E46;color:#fff;border:0;border-radius:999px;padding:8px 18px;font:inherit">הבנתי</button>';
+      d.innerHTML = '<h2 style="margin:0 0 8px;font-size:1.125rem">התקנת האפליקציה</h2><p id="install-help-text" style="margin:0 0 14px"></p><button type="button" onclick="this.parentNode.close()" style="background:#0F2E46;color:#fff;border:0;border-radius:999px;padding:8px 18px;font:inherit">הבנתי</button>';
       document.body.appendChild(d);
     }
     document.getElementById('install-help-text').textContent = text;
