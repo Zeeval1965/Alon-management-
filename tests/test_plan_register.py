@@ -491,7 +491,7 @@ class Register(AppTestCase):
         bad = sheet("תכנית ביסוס", "", "08", "2", changes=[{"no": "1", "date": "10.1.24", "text": "לביצוע"}], stages=["למכרז", "לביצוע"])
         self.send(c, bad, "a.pdf")
         self.assertEqual([("פתוחה", "תוכניות")], self.rows("SELECT status, topic FROM tasks"))
-        self.assertEqual([(2,)], self.rows("SELECT COUNT(*) FROM task_subitems"))
+        self.assertEqual([(1,)], self.rows("SELECT COUNT(*) FROM task_subitems"))  # two stages marked is not about the version
         self.assertEqual([], self.rows("SELECT * FROM task_assignments"))  # the engineer is not among the contacts: nobody is guessed
         self.assertEqual([(OFFICE,)], self.rows("SELECT assignee_text FROM tasks"))
         self.confirm(c, 1)
@@ -1402,9 +1402,10 @@ class Register(AppTestCase):
         plan, floors = c.get("/plan-docs/1").get_data(as_text=True), c.get("/sites/1/plans").get_data(as_text=True)
         self.assertIn("במהדורה 3 כתובים שני תאריכים", plan)
         self.assertIn("סוגיה אחת לבדיקה", floors)
-        for words in ("לא קריא", "ליד הציר", "רוחב הדלת"):
+        for words in ("לא קריא", "ליד הציר"):
             self.assertNotIn(words, plan)
-        self.assertEqual([(2,)], self.rows("SELECT COUNT(*) FROM plan_issues"))  # the door stays a task: it is ordered by
+        self.assertIn("רוחב הדלת", plan)  # a note for the supervisor, and no task
+        self.assertEqual([("note",), ("open",)], self.rows("SELECT status FROM plan_issues ORDER BY status"))
         self.assertIn('href="/plan-editions/1/open"', floors)  # a press on a plan opens the drawing itself
         self.assertIn('href="/plan-docs/1"', floors)
         self.assertIn('href="/plan-editions/1/open"', c.get("/sites/1/plans/list").get_data(as_text=True))

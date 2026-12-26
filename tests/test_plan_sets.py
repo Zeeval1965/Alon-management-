@@ -34,7 +34,7 @@ def pipes(no, building, floor, system, edition="1", date="22.07.2025", **more):
 WATER, SEWAGE = "מערכות מים וכיבוי אש", "מערכות ביוב וניקוז"
 POWER_LIST = {"kind": "אינדקס תוכניות", "title": "רשימת תוכניות חשמל", "discipline": "חשמל", "office": "משרד חשמל", "project": "בית העמודים", "sheets": [
     {"no": f"5521-{n}", "title": t, "edition": "", "date": ""} for n, t in (
-        ("1", "קומת מרתף 3- בית העמודים"), ("2", "קומת מרתף 2- בית העמודים"), ("9", "קומת מרתף 3- הנובר"), ("12", "קומת קרקע הנובר"),
+        ("1", "קומת מרתף 3- בית העמודים"), ("2", "קומת מרתף 2- בית העמודים"), ("9", "קומת מרתף 3- הנובר"), ("12", "תכנית חשמל כח ומאור קרקע הנובר"),
         ("13", "קומה 1 הנובר"), ("14", "קומה 2 הנובר"), ("22", "לוחות חשמל הנובר 44 ציבורי"), ("27", "תאורת חוץ"), ("30", "תוכנית פיתוח בית העמודים התבור 44"))]}
 
 
@@ -130,6 +130,52 @@ class Sets(T.AppTestCase):
         got = self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "a.pdf"): power("9", "תבור 44", "קומת מרתף 3-"), ("חשמל", "b.pdf"): power("9", "תבור 44", "קומת מרתף 3-", changes=dates("02.07.26", "14.04.25"))})
         self.assertEqual(["replaced", "current"], [got[k][4] for k in ("a.pdf", "b.pdf")])
         self.assertEqual(self.doc["a.pdf"], self.doc["b.pdf"])
+
+    def test_a_name_taken_from_the_row_of_another_floor_is_put_back(self):
+        self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "תוכנית מס' 12 , 14.pdf"): power("12", "תבור 44", "קומה ב'")})
+        with A.app.app_context():
+            d = A.db()
+            e = d.execute("SELECT * FROM plan_editions WHERE original_name LIKE '%14%'").fetchone()
+            f = json.loads(e["fields"])
+            self.assertEqual(("תכנית חשמל כח ומאור", "14"), (f["title"], f["sheet_by_index"]))
+            f.update(title="תכנית חשמל כח ומאור קרקע הנובר", title_written="תכנית חשמל כח ומאור")
+            d.execute("UPDATE plan_editions SET fields=? WHERE id=?", (json.dumps(f, ensure_ascii=False), e["id"]))
+            d.execute("UPDATE plan_docs SET title=? WHERE id=?", (f["title"], e["doc_id"]))
+            P.settle_by_index(1)
+            d.commit()
+            self.assertEqual("תכנית חשמל כח ומאור", d.execute("SELECT title FROM plan_docs WHERE id=?", (e["doc_id"],)).fetchone()[0])
+
+    def test_what_the_reader_noticed_in_a_drawing_is_no_task(self):
+        noticed = {"text": "דגם היחידה רשום A40 בטבלה ו-A0 במפרט", "before_order": True}
+        self.take_in({("חשמל", "a.pdf"): power("15", "תבור 44", "קומה ג'", mismatches=[noticed]), ("חשמל", "b.pdf"): power("16", "תבור 44", "קומה ד'")})
+        self.assertEqual([], self.rows("SELECT id FROM tasks WHERE topic='תוכניות'"))
+        self.assertEqual([("note", noticed["text"])], self.rows("SELECT status, text FROM plan_issues"))
+        c = self.login("sup@test")
+        page = lambda url: c.get(url).get_data(as_text=True)
+        doc = f"/plan-docs/{self.doc['a.pdf']}"
+        self.assertIn("הערה לאישור מפקח", page("/sites/1/plans"))
+        for url in ("/sites/1/plans?show=note", doc):
+            self.assertIn(noticed["text"], page(url))
+        self.assertEqual(302, c.post("/plan-editions/1/notes/1", data={"decision": "לפי המפרט", "back": "list"}).status_code)
+        c.post("/plan-editions/1/notes/1", data={"decision": "אחרת"})  # what was approved stays as it was written
+        self.assertEqual([("fine", "לפי המפרט", 1)], self.rows("SELECT status, decision, decided_at IS NOT NULL FROM plan_issues"))
+        self.assertRegex(page(doc), "אושר על ידי .+לפי המפרט")
+        self.assertNotIn("הערה לאישור מפקח", page("/sites/1/plans"))
+        version = "כתובה מהדורה 3 בכותרת ו-4 בטבלת השינויים"
+        with A.app.test_request_context():
+            d = A.db()
+            d.execute("DELETE FROM plan_issues")
+            ids = [r[0] for r in d.execute("SELECT id FROM plan_editions ORDER BY id")]
+            with mock.patch.object(R, "opens_task", return_value=True):  # as it was
+                for eid, asked in zip(ids, ([noticed["text"]], [noticed["text"], version])):
+                    P.open_issues(eid, [{"key": R._key("read", x), "text": x, "order": x != version} for x in asked])
+            P.notes_out_of_tasks()
+            d.commit()
+        (closed, _), (still, text) = self.rows("SELECT status, text FROM tasks WHERE topic='תוכניות' ORDER BY id")
+        self.assertEqual(("בוצע", "פתוחה"), (closed, still))
+        self.assertTrue(text.endswith(": " + version))
+        self.assertEqual([("note",), ("note",), ("open",)], self.rows("SELECT status FROM plan_issues ORDER BY status"))  # nothing is lost
+        self.assertEqual([(version,)], self.rows("SELECT s.text FROM task_subitems s JOIN tasks t ON t.id=s.task_id WHERE t.status='פתוחה'"))
 
     def test_a_number_the_index_had_changed_is_the_sheets_own_again(self):
         self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "a.pdf"): power("12", "תבור 44", "קומה ב'")})
