@@ -84,7 +84,7 @@ class TopicSummaryTests(AppTestCase):
             d.commit()
         c = self.login("sup@test")
         h = c.get("/sites/1/topic-model").get_data(as_text=True)
-        split = h[h.index('id="split"'):h.index('id="none"')]
+        split = h[h.index('id="split"'):h.index('id="spell"')]
         self.assertNotRegex(split, r'name="task" value="\d+" checked')
         self.assertIn("/sites/1/topic-model", c.get("/sites/1/manage").get_data(as_text=True))
         self.assertIn("/sites/1/summaries", c.get("/sites/1/manage").get_data(as_text=True))
