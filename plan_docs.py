@@ -2029,6 +2029,24 @@ def today_group(site_id, me, row, by_id):
             "n": len(rows) + sum(counts.values()) + sum(x["n"] for x in checks), "more_url": url_for("plans_view", site_id=site_id), "more_label": "לכל התוכניות"}
 
 
+def to_treat(site_id):
+    """How many of the site's plans and files wait for whoever manages them: questions, notes to approve, editions to approve,
+    files whose details are missing and files that left the folder. A plan counts once. The number beside "תוכניות" in the bar."""
+    d = db()
+    live = {r["id"]: r["recheck"] for r in d.execute("SELECT id, recheck FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL", (site_id,))}
+    plans = check_docs.unanswered(site_id) | {k for k in open_issue_rows(site_id) if k} | {k for k, again in live.items() if again}
+    plans |= {r[0] for r in d.execute("SELECT DISTINCT doc_id FROM plan_issues WHERE site_id=? AND status='note' AND doc_id IS NOT NULL", (site_id,))}
+    files, waits, gone = 0, set(), set()
+    for e in d.execute("SELECT doc_id, state, gone FROM plan_editions WHERE site_id=? AND state IN ('review','pending','current')", (site_id,)):
+        if e["state"] == "review":
+            files += 1
+        elif e["state"] == "pending":
+            waits.add(e["doc_id"])
+        elif e["gone"] in GONE:
+            gone.add(e["doc_id"])
+    return len((plans | waits | gone) & set(live)) + files
+
+
 def recent_changes(site_ids, days=14):
     """Editions that became valid lately, newest first, for the contractor's and the planners' desk."""
     if not site_ids:

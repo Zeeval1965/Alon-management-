@@ -3614,6 +3614,12 @@ def aged_over_30(task):
         return False
 
 
+def outside_plans(site_id, tasks):
+    """The tasks without those that only ask about plans, for whoever finds them on the plans page (check_docs.only_in_plans)."""
+    hidden = plan_docs.check_docs.only_in_plans(site_id)
+    return [t for t in tasks if t["id"] not in hidden] if hidden else tasks
+
+
 def site_open_closed(site_id):
     """Only how many tasks are open and closed: one count query, for pages that list every site."""
     open_names, closed_names = set(task_status_names("open")), set(task_status_names("closed"))
@@ -3624,13 +3630,16 @@ def site_open_closed(site_id):
             out["open"] += n
         elif status in closed_names:
             out["closed"] += n
+    hidden = plan_docs.check_docs.only_in_plans(site_id)
+    if hidden:
+        out["open"] -= sum(1 for t in db().execute("SELECT id, status FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)) if t["id"] in hidden and t["status"] in open_names)
     return out
 
 
 def site_kpis(site_id):
     open_names = task_status_names("open")
     closed_names = task_status_names("closed")
-    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
     today = dt.date.today()
     open_t = [t for t in tasks if t["status"] in open_names]
 
@@ -3655,7 +3664,7 @@ def site_kpis(site_id):
 def site_recommendations(site_id):
     """Action suggestions in the same order the review tool used."""
     open_names = task_status_names("open")
-    tasks = db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall()
+    tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
     open_t = [t for t in tasks if t["status"] in open_names]
     reps = {t["id"]: task_repeat_count(t["id"]) for t in open_t}
     today = dt.date.today()
@@ -4182,6 +4191,7 @@ def my_items_of(me, today=None, managed=False):
                 """SELECT DISTINCT t.* FROM tasks t JOIN task_assignments a ON a.task_id = t.id
                    WHERE t.site_id=? AND a.contact_id=? AND (a.confirmed=1 OR a.is_responsible=1) AND t.merged_into IS NULL""",
                 (x["id"], me["id"])).fetchall()
+        rows = outside_plans(x["id"], rows)
         live = [t for t in rows if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
         holders = ball_holders(x["id"], live) if managed else {}
         for t in rows:
@@ -5859,6 +5869,7 @@ def task_desk(site_id):
     every = db().execute(
         "SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND COALESCE(status,'') NOT IN ('בוצע','בוטלה') "
         "ORDER BY COALESCE(target_date,'9999-12-31'), id", (site_id,)).fetchall()
+    every = outside_plans(site_id, every)
     # "open" means the same here as on the dashboard and in search: a status of the open kind. Items for
     # information and decisions are listed apart, under their own count (one definition of open, 20.12.2026).
     open_names = set(task_status_names("open"))
@@ -7354,11 +7365,14 @@ def site_search(site_id, embed=False):
         if contact_id:
             linked = {r[0] for r in db().execute(
                 "SELECT task_id FROM task_assignments WHERE contact_id=?", (contact_id,)).fetchall()}
+        in_plans = plan_docs.check_docs.only_in_plans(site_id)
         open_names = task_status_names("open")
         closed_names = task_status_names("closed")
         for t in db().execute("SELECT * FROM tasks WHERE site_id=? ORDER BY public_no", (site_id,)).fetchall():
             if t["merged_into"]:
                 continue  # a merged task is a branch of its head task, not a result of its own
+            if not terms and t["id"] in in_plans:
+                continue  # the questions about plans are on the plans page; whoever looks for one by its words still finds it
             # 'open' and 'done' follow the status kinds, as the dashboard counts them (site_open_closed)
             if view == "open" and t["status"] not in open_names:
                 continue
@@ -9326,7 +9340,8 @@ def _side_menu():
                                  or (endpoint == "plans_view" and request.endpoint in plan_docs.ENDPOINTS),
                                  "news": bool(bar_news.count(endpoint, site_id, me)),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
-                                 protocols_waiting(site_id) if endpoint == "protocol_desk" else bar_news.count(endpoint, site_id, me)})
+                                 protocols_waiting(site_id) if endpoint == "protocol_desk" else
+                                 (plan_docs.to_treat(site_id) if endpoint == "plans_view" and plan_docs.can_manage(me, site_id) else 0) or bar_news.count(endpoint, site_id, me)})
     # Everything else lives in the two management pages: the site's (supervisor) and the application's (admin).
     home_url = ""
     if side:
@@ -10095,9 +10110,9 @@ def site_live_data(site_id):
     today = dt.date.today().isoformat()
     open_names = task_status_names("open")
     marks = ",".join("?" * len(open_names))
-    kp["late"] = db().execute(
-        f"SELECT COUNT(*) FROM tasks WHERE site_id=? AND target_date IS NOT NULL AND target_date < ? AND status IN ({marks})",
-        (site_id, today, *open_names)).fetchone()[0]
+    kp["late"] = len(outside_plans(site_id, db().execute(
+        f"SELECT id FROM tasks WHERE site_id=? AND target_date IS NOT NULL AND target_date < ? AND status IN ({marks})",
+        (site_id, today, *open_names)).fetchall()))
     latest = db().execute(
         "SELECT * FROM meetings WHERE site_id=? AND status='published' ORDER BY meeting_date DESC, published_at DESC, id DESC LIMIT 1",
         (site_id,)).fetchone()
@@ -10748,7 +10763,7 @@ app.jinja_env.globals["tenant_unit"] = tenant_unit
 @app.route("/sites/<int:site_id>")
 def site_view(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
     # Execution or design: the switch is kept per site for the person until changed; everything on the page follows it.
     work_kind = task_work_kinds(site_id)
     kkey = f"work_kind:{site_id}"
@@ -16942,7 +16957,7 @@ def meeting_agenda(site_id, today=None):
     the rest. Topics with the most pressing items come first. Tasks set aside for later and not yet due stay out."""
     today = today or dt.date.today().isoformat()
     stages = reached_stages(site_id)
-    rows = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    rows = [t for t in outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
             if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
     rows = [t for t in rows if t["status"] != DEFERRED_STATUS or deferred_due(t, today, stages)]
     sched = task_schedules(site_id, today)
@@ -16990,7 +17005,7 @@ def week_targets(site_id, today=None):
     """Open tasks whose target falls in the next 7 days (today included), soonest first, with who must act."""
     today = today or dt.date.today().isoformat()
     sched = task_schedules(site_id, today)
-    rows = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    rows = [t for t in outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
             if t["status"] not in CLOSED_STATUSES + INFO_STATUSES and t["status"] != DEFERRED_STATUS
             and sched.get(t["id"], {}).get("days") is not None and 0 <= sched[t["id"]]["days"] <= 7]
     who = ball_holders(site_id, rows)
@@ -17035,7 +17050,7 @@ def supervisor_board(site_id):
     me = current_contact()
     if not is_task_manager(me, site_id):
         abort(403)
-    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
     today = dt.date.today().isoformat()
     open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
     stages_now = reached_stages(site_id)
@@ -17163,7 +17178,7 @@ def late_open(site_id, today=None):
     later: the same count on the bar and on the home page."""
     today = today or dt.date.today().isoformat()
     stages = reached_stages(site_id)
-    out = [t for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    out = [t for t in outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
            if t["status"] not in CLOSED_STATUSES + INFO_STATUSES and priority_of(t, today) <= 1
            and (t["status"] != DEFERRED_STATUS or deferred_due(t, today, stages))]
     return sorted(out, key=lambda t: (t["target_date"] or "0000", t["id"]))
@@ -17204,7 +17219,7 @@ def near_items(site_id):
         return g._near_items[site_id]
     floors, out = site_floors(site_id), {}
     if floors:
-        tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+        tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
         kinds = {t["id"]: k for t, k in decision_info_tasks(site_id, tasks)}
         open_names = set(task_status_names("open"))
         for t in tasks:
@@ -17312,7 +17327,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
     """The supervisor's Today screen (option א, 'action inbox'): what waits for them on one site, in the order to act.
     Each group: key, title, why, rows (task, who, days, note), n, more_url. Empty groups are kept (shown as clear)."""
     today = today or dt.date.today().isoformat()
-    tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
+    tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
     open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
     by_id = {t["id"]: t for t in open_t}
     stages = reached_stages(site_id)
@@ -17358,7 +17373,8 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    "refine": refine and {"no": refine[0], "month": refine[1], "url": url_for("invoice_refine", site_id=site_id)},
                    "more_url": "" if not is_task_manager(me, site_id) else
                    url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
-    groups.append(plan_docs.today_group(site_id, me, row, by_id))
+    if not plan_docs.can_manage(me, site_id):  # who manages the plans has all of it on the plans page, and its number in the bar
+        groups.append(plan_docs.today_group(site_id, me, row, by_id))
     groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
                    "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
     rems = due_reminders(site_id, today)
