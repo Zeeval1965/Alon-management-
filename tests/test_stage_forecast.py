@@ -707,3 +707,20 @@ class FloorKeyTests(unittest.TestCase):
         self.assertEqual(A._floor_key('עמודים וקירות ק"ק'), "g")
         self.assertEqual(A._floor_key("רצפת מרתף -2"), "b2")
         self.assertEqual(A._floor_key("קומה 4"), "f4")
+
+
+class ScheduleSummaryRowTests(AppTestCase):
+    def test_summary_row_not_counted_twice(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-11')")
+            d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                      "VALUES (1,1,'02.01.01.001','עבודות בטון התבור 44','קומה 1',50,1000)")
+            for b, name, st, fn in (("44", "קירות ותקרה קומה 1", "2026-01-01", "2026-03-31"),
+                                    ("44", "טפסנות תיקרה", "2026-01-01", "2026-01-31"),
+                                    ("44", "זיון תיקרה ויציקה", "2026-02-01", "2026-03-31")):
+                d.execute("INSERT INTO schedule_acts(site_id, building, name, planned_start, planned_end) VALUES (1,?,?,?,?)",
+                          (b, name, st, fn))
+            d.commit()
+            sched = A.chapter_schedule(1, A.payment_history(1))
+        self.assertEqual(len(sched["עבודות בטון התבור 44"]), 2)  # the summary row over the two is left out
