@@ -28,6 +28,17 @@ def sheet(title, level="", no="", edition="1", **more):
 
 
 class Rules(AppTestCase):
+    def test_what_is_asked_of_a_heavy_sheet(self):
+        asked = []
+        with mock.patch.object(plan_reader, "available", return_value=True), mock.patch.object(plan_reader, "CACHE_DIR", None), \
+                mock.patch.object(plan_reader, "ask_claude", side_effect=lambda content: asked.append([b["type"] for b in content]) or {"title": "x"}):
+            plan_reader.read(b"%PDF", ".pdf", parts={"blocks": [{"type": "text", "text": "a"}], "all": False})
+        self.assertEqual([["text", "document", "text"]], asked)
+
+    def test_the_name_a_file_suggests(self):
+        for name, want in (("תוכנית מס' 31 - טווי תשתית.pdf", "טווי תשתית"), ("GF-PL-FL.pdf", "GF-PL-FL"), ("תוכנית מס' 12 , 14 - התבור 44.pdf", "התבור 44")):
+            self.assertEqual(want, R.name_of_file(name))
+
     def test_levels_and_dates(self):
         self.assertEqual([4.5, -8.25, -8.25, 0.0, None], [R.number(x) for x in ("+4.50", "-8.25", "8.25-", "±0.00", "")])
         self.assertEqual("±0.00", R.level_text(0))
@@ -907,21 +918,52 @@ class Register(AppTestCase):
         with mock.patch.object(plan_reader, "memory_left", return_value=100), self.assertRaises(plan_reader.ServerBusy):
             plan_reader.read_apart(buf.getvalue(), ".pdf")
 
-    def test_a_sheet_too_heavy_to_draw_is_sent_as_it_is(self):
-        ran = []
+    def test_a_sheet_too_heavy_to_draw_at_once_is_drawn_by_parts(self):
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        page = canvas.Canvas(buf, pagesize=(10488, 2384))
+        page.drawString(100, 100, "sheet no: 31")
+        page.save()
+        heavy, sent, real = {None}, [], plan_reader._in_child
 
-        def child(data, ext, hint, whole):
-            ran.append(whole)
-            if not whole:
+        def child(data, ext, hint, job):
+            if job.get("draw", None) in heavy:
                 raise plan_reader.TooHeavy("out of memory")
-            return {"title": "x"}, "claude"
-        with mock.patch.object(plan_reader, "_read_child", child), mock.patch.object(plan_reader, "available", return_value=True):
-            self.assertEqual(({"title": "x"}, "claude"), plan_reader.read_apart(b"%PDF", ".pdf"))
-            self.assertEqual([False, True], ran)
-            for data, ext in ((b"x", ".docx"), (b"0" * (plan_reader.WHOLE_PDF + 1), ".pdf")):
-                with self.assertRaises(plan_reader.TooHeavy):
-                    plan_reader.read_apart(data, ext)
+            if "draw" in job:
+                return real(data, ext, hint, job)
+            sent.append([b.get("text", b["type"]) for b in job["parts"]["blocks"]] + ([] if job["parts"]["all"] else ["file"]))
+            return {"fields": {"title": "x"}, "how": "claude"}
+
+        def in_child(data, ext, hint, job):  # the first try, of the whole file at once, is always too heavy
+            if job.get("parts", 1) is None:
+                raise plan_reader.TooHeavy("out of memory")
+            return child(data, ext, hint, job) if "draw" in job or job["parts"] else None
+        with mock.patch.object(plan_reader, "_in_child", in_child), mock.patch.object(plan_reader, "available", return_value=True):
+            for heavy in (set(), {0, 1}, set(range(7))):
+                self.assertEqual(({"title": "x"}, "claude"), plan_reader.read_apart(buf.getvalue(), ".pdf"))
+            with mock.patch.object(plan_reader, "WHOLE_PDF", 10), self.assertRaises(plan_reader.TooHeavy):
+                plan_reader.read_apart(buf.getvalue(), ".pdf")
+            with self.assertRaises(plan_reader.TooHeavy):
+                plan_reader.read_apart(b"x", ".docx")
+        full, part, none = sent
+        self.assertEqual((14, "Page 1, the whole sheet:", "Page 1, left edge, bottom:"), (len(full), full[0], full[10]))
+        self.assertEqual((11, "file"), (len(part), part[-1]))  # what could not be drawn is sent as the file is
+        self.assertEqual(["file"], none)
         self.assertEqual(["document"], [b["type"] for b in plan_reader._whole_pdf(b"%PDF heavy")])
+
+    def test_heavy_sheets_with_no_name_are_read_again_once(self):
+        c = self.login("sup@test")
+        with mock.patch.object(plan_reader, "read", side_effect=lambda *a, **k: ({}, "claude")):
+            self.send(c, None, "31.pdf")
+        self.assertEqual([("review",)], self.rows("SELECT state FROM plan_editions"))
+        self.assertIn("הצעה לפי שם הקובץ", c.get("/plan-editions/1/review").get_data(as_text=True))
+        with A.app.app_context():
+            A.db().execute("DELETE FROM app_settings WHERE key='plan_heavy_by_parts'")
+            A.db().commit()
+        with mock.patch.object(plan_reader, "forget") as forget:
+            A.init_db()
+            A.init_db()
+        self.assertEqual((1, [("reading",)]), (forget.call_count, self.rows("SELECT state FROM plan_editions")))
 
     def test_files_that_were_too_heavy_are_read_again_once(self):
         c = self.login("sup@test")

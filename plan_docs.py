@@ -255,7 +255,7 @@ def building_clash(site_id, folder, *texts):
 
 def doc_floors(f):
     """Floor keys a file names in words; the foundations when it is a foundations plan with no level."""
-    keys = list(dict.fromkeys(core.floors_in(", ".join(f.get("floors") or [])) + core.floors_in(f.get("title") or "")))
+    keys = list(dict.fromkeys(core.floors_in(", ".join(f.get("floors") or [])) + core.floors_in(f.get("title_written") or f.get("title") or "")))
     if not keys and not f.get("levels") and re.search(r"ביסוס|יסודות|כלונס|רפסוד", f.get("title") or ""):
         keys = ["raft"]
     return keys
@@ -669,8 +669,13 @@ def office_known(site_id, name):
     return key in keys or bool(difflib.get_close_matches(key, keys, 1, 0.9))
 
 
+def own_title(f):
+    """The name as the sheet itself writes it: files are matched to plans by it. What is shown may be the index's name."""
+    return f.get("title_written") or f["title"]
+
+
 def _identity(f, bid):
-    return {"kind": f["kind"], "discipline": f["discipline"], "track": f["track"], "title": f["title"], "sheet_no": f["sheet_no"],
+    return {"kind": f["kind"], "discipline": f["discipline"], "track": f["track"], "title": own_title(f), "sheet_no": f["sheet_no"],
             "building_id": bid, "level": _level_of(f), "floors": set(doc_floors(f)), "edition": f["edition"], "items": f["items"],
             "changes": f["changes"], "edition_date": f["edition_date"]}
 
@@ -683,7 +688,8 @@ def _docs_for_match(site_id):
     last = {}
     for r in db().execute("""SELECT e.doc_id, e.edition, e.edition_date, e.fields FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE p.site_id=?
                              AND e.state IN ('current','pending') ORDER BY e.edition_date, e.id""", (site_id,)):
-        last[r["doc_id"]] = {"edition": r["edition"], "edition_date": r["edition_date"], "changes": json.loads(r["fields"] or "{}").get("changes") or []}
+        f = json.loads(r["fields"] or "{}")
+        last[r["doc_id"]] = {"edition": r["edition"], "edition_date": r["edition_date"], "changes": f.get("changes") or [], **({"title": f["title_written"]} if f.get("title_written") else {})}
     return [{**dict(r), "floors": set(json.loads(r["floors"] or "[]")), "items": items.get(r["id"]), **last.get(r["id"], {"edition": None})}
             for r in db().execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL", (site_id,))]
 
@@ -728,16 +734,17 @@ def place(eid, f, how="", trouble=""):
     named = lambda sure: building_of(e["site_id"], f["title"], e["original_name"], building=f["building"], folder=folder, sure=sure)
     bid, clear = named(True)
     principle = f["kind"] in (R.SCHEME, R.INDEX) and len(buildings(e["site_id"])) > 1
+    first = index_building(e["site_id"], f, e["original_name"], first=True)[0] if how == "claude" else None
     if principle:  # good for every building, whatever folder or name it came with
         bid, clear = None, True
+    elif first:  # the planner's index comes before what the sheet says
+        bid, clear = first, True
     if not clear:
         bid, clear = index_building(e["site_id"], f, e["original_name"])
     if not clear:
         bid, clear = named(False)
-    f["sheet_written"] = ""
-    right_no = number_by_index(e["site_id"], bid, f, e["original_name"])
-    if right_no:
-        f["sheet_written"], f["sheet_no"] = f["sheet_no"], right_no
+    f["sheet_by_index"] = number_by_index(e["site_id"], bid, f, e["original_name"])
+    name_by_index(e["site_id"], bid, f, hints)
     f["other_site"] = other_site(e["site_id"], f["project"])
     if f["other_site"]:
         reasons.append(["site", f"בקובץ כתוב הפרויקט {f['other_site']}, והוא נמצא בתיקייה של האתר הזה"])
@@ -867,15 +874,37 @@ def _title_not_written(e, f):
     return rows[0] if len(set(rows)) == 1 else ""
 
 
-def index_building(site_id, f, filename):
-    """The building of a file that does not say it, by its row in the planner's index; (None, False) when no row fits. A row
-    that names no building, among rows that name several, is a plan of the whole site."""
+def _other_floor(f, title):
+    """Whether a row of an index is of another floor than the sheet with its number: one of the two numbers is wrong, or the
+    index is older than a sheet whose number passed to another. Such a row says nothing about the sheet."""
+    mine, row = set(doc_floors(f)), set(core.floors_in(title))
+    return bool(mine and row and not mine & row)
+
+
+def name_by_index(site_id, bid, f, hints):
+    """The planner's index comes first for a plan's name (a rule of the user): the name in the row of the sheet's number. The
+    number, the edition and the date are only ever the sheet's own. What the sheet calls itself stays in title_written."""
+    if f["kind"] not in R.DRAWINGS or not f["sheet_no"] or not f["title"] or hints.get("title") or hints.get("by_hand") or f.get("checked"):
+        return False
+    names = {x["title"] for _id, disc, index in _indexes(site_id) if disc == f["discipline"] for x, ids in _index_rows(buildings(site_id), index)
+             if x["title"] and R.same_sheet(x["key"], f["sheet_no"]) and (bid is None or not ids or bid in ids) and not _other_floor(f, x["title"])}
+    if len(names) != 1 or names == {f["title"]}:
+        return False
+    f["title_written"], f["title"] = own_title(f), names.pop()
+    return True
+
+
+def index_building(site_id, f, filename, first=False):
+    """The building of a file by its row in the planner's index; (None, False) when no row fits. A row that names no building,
+    among rows that name several, is a plan of the whole site. first = before asking the sheet itself: then only by the
+    number on the sheet, and not by a row of another floor."""
     rows, name, found = buildings(site_id), os.path.splitext(filename or "")[0], set()
     for _id, disc, index in _indexes(site_id):
         if disc == f["discipline"]:
             listed = _index_rows(rows, index)
             several = len({ids for _x, ids in listed if len(ids) == 1}) > 1
-            found |= {ids or (tuple(b["id"] for b in rows) if several else ()) for x, ids in listed if R.same_sheet(x["key"], f["sheet_no"] or name)}
+            found |= {ids or (tuple(b["id"] for b in rows) if several else ()) for x, ids in listed
+                      if R.same_sheet(x["key"], f["sheet_no"] or ("" if first else name)) and not (first and _other_floor(f, x["title"]))}
     found -= {()}
     if len(found) != 1:
         return None, False
@@ -884,8 +913,8 @@ def index_building(site_id, f, filename):
 
 
 def number_by_index(site_id, bid, f, filename):
-    """The sheet's right number when the one written on it belongs, by the planner's index, to another floor, and the index
-    and the file's name agree on another; else ''. A sheet copied from the one before it may keep its number."""
+    """The number the planner's index gives the sheet when the one written on it belongs there to another floor, and the index
+    and the file's name agree on another; else ''. It is only told: a plan's number is the one written on it."""
     rows, floors = buildings(site_id), set(doc_floors(f))
     for _id, disc, index in _indexes(site_id) if floors and f["sheet_no"] and f["kind"] in R.DRAWINGS else ():
         listed = [(x["key"], set(core.floors_in(x["title"]))) for x, ids in _index_rows(rows, index) if bid is None or not ids or bid in ids] if disc == f["discipline"] else []
@@ -905,7 +934,7 @@ def index_checks(site_id):
         f = json.loads(e["fields"] or "{}")
         if f.get("kind") in R.DRAWINGS and not f.get("other_site"):
             held.setdefault(f.get("discipline"), []).append(
-                {"sheet_no": f.get("sheet_no") or "", "name": os.path.splitext(e["original_name"] or "")[0], "title": f.get("title") or e["original_name"], "building_id": f.get("building_id"),
+                {"sheet_no": f.get("sheet_by_index") or f.get("sheet_no") or "", "name": os.path.splitext(e["original_name"] or "")[0], "title": f.get("title") or e["original_name"], "building_id": f.get("building_id"),
                  "edition": e["edition"] or "", "edition_date": e["edition_date"] or "", "id": e["id"], "doc_id": e["doc_id"]})
     out = []
     for doc_id, disc, f in _indexes(site_id):
@@ -1006,28 +1035,55 @@ def dates_of_unnumbered():
             d.execute("UPDATE plan_editions SET edition_date=?, fields=? WHERE id=?", (day, json.dumps(f, ensure_ascii=False), e["id"]))
 
 
-def settle_by_index(site_id):
-    """Plans that became valid by themselves in a building that was taken from the project's name on them, when their own
-    words, or the planner's index that came later, say another building or the whole site; and a sheet's right number."""
+def names_by_index(site_id):
+    """The names of the plans already here, by the planner's index."""
     d = db()
+    for e in d.execute("""SELECT e.* FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.site_id=? AND p.cancelled_at IS NULL AND e.read_how='claude'
+                          AND e.state IN ('pending','current') ORDER BY e.id""", (site_id,)).fetchall():
+        f = edition_fields(e)
+        if name_by_index(site_id, f.get("building_id"), f, json.loads(e["hints"] or "{}")):
+            d.execute("UPDATE plan_editions SET fields=?, title=? WHERE id=?", (json.dumps(f, ensure_ascii=False), f["title"], e["id"]))
+            if e["state"] == "current" or not d.execute("SELECT 1 FROM plan_editions WHERE doc_id=? AND state='current'", (e["doc_id"],)).fetchone():
+                d.execute("UPDATE plan_docs SET title=? WHERE id=?", (f["title"], e["doc_id"]))
+
+
+def numbers_as_written():
+    """Sheets whose number was changed by the planner's index get back the one written on them; what the index says stays a note."""
+    d = db()
+    for e in d.execute("SELECT * FROM plan_editions WHERE fields LIKE '%\"sheet_written\": \"_%'").fetchall():
+        f = edition_fields(e)
+        written = f.pop("sheet_written", "")
+        if written and not f.get("checked"):
+            f["sheet_by_index"], f["sheet_no"] = f["sheet_no"], written
+            if e["state"] in ("pending", "current") and e["doc_id"]:
+                d.execute("UPDATE plan_docs SET sheet_no=? WHERE id=?", (written, e["doc_id"]))
+        d.execute("UPDATE plan_editions SET fields=? WHERE id=?", (json.dumps(f, ensure_ascii=False), e["id"]))
+
+
+def settle_by_index(site_id):
+    """Plans taken in before the planner's index: their name and building by it, and a note when it gives a sheet another
+    number. The building is changed only while the plan became valid by itself and has one edition."""
+    d = db()
+    names_by_index(site_id)
     for e in d.execute("""SELECT e.* FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.site_id=? AND p.cancelled_at IS NULL AND e.read_how='claude'
                           AND (e.state='pending' OR e.state='current' AND e.decided_by=?)
                           AND NOT EXISTS (SELECT 1 FROM plan_editions x WHERE x.doc_id=e.doc_id AND x.id<>e.id)""", (site_id, FIRST)).fetchall():
         f, hints = edition_fields(e), json.loads(e["hints"] or "{}")
         if f["kind"] not in R.DRAWINGS or f["kind"] == R.SCHEME or hints.get("by_hand") or f.get("checked"):
             continue
-        bid, clear = building_of(site_id, f["title"], e["original_name"], building=f["building"], folder=hints.get("folder_building", ""), sure=True)
+        bid = index_building(site_id, f, e["original_name"], first=True)[0]
+        clear = bool(bid)
+        if not clear:
+            bid, clear = building_of(site_id, own_title(f), e["original_name"], building=f["building"], folder=hints.get("folder_building", ""), sure=True)
         if not clear:
             bid, clear = index_building(site_id, f, e["original_name"])
-        was = (f.get("building_id"), f["sheet_no"])
+        was = (f.get("building_id"), f.get("sheet_by_index") or "")
         if clear:
             f.update(building_id=bid, all_buildings=bid is None)
-        number = "" if f.get("sheet_written") else number_by_index(site_id, f.get("building_id"), f, e["original_name"])
-        if number:
-            f["sheet_written"], f["sheet_no"] = f["sheet_no"], number
-        if was != (f.get("building_id"), f["sheet_no"]):
+        number = f["sheet_by_index"] = number_by_index(site_id, f.get("building_id"), f, e["original_name"])
+        if was != (f.get("building_id"), number):
             d.execute("UPDATE plan_editions SET fields=? WHERE id=?", (json.dumps(f, ensure_ascii=False), e["id"]))
-            d.execute("UPDATE plan_docs SET building_id=?, sheet_no=? WHERE id=?", (f.get("building_id"), f["sheet_no"], e["doc_id"]))
+            d.execute("UPDATE plan_docs SET building_id=? WHERE id=?", (f.get("building_id"), e["doc_id"]))
             if number and not d.execute("SELECT 1 FROM plan_issues WHERE edition_id=? AND key LIKE 'sheet:%'", (e["id"],)).fetchone():
                 open_issues(e["id"], [sheet_question(site_id, f.get("building_id"), f, e["id"])])
 
@@ -1036,6 +1092,7 @@ def _surely_older(f, new):
     """Whether what was read is without doubt an earlier edition of the same sheet. The edition's number decides, also when
     the dates say otherwise: no earlier edition is issued after a later one, so one of the dates was written or read
     wrongly (date_clash says so). What was issued for execution is not put aside for a later edition that was not."""
+    f, new = {**f, "title": own_title(f)}, {**new, "title": own_title(new)}
     same = lambda k, norm: norm(f[k]) == norm(new[k])
     a, b = _level_of(f), _level_of(new)
     history = R.one_history({**f, "floors": doc_floors(f)}, {**new, "floors": doc_floors(new)})
@@ -1091,13 +1148,13 @@ def sheet_question(site_id, bid, f, eid):
     no = R.norm_sheet(f["sheet_no"])
     if not no or f["kind"] not in R.DRAWINGS:
         return None
-    if f.get("sheet_written"):
-        return {"key": R._key("sheet", no), "order": False, "text": f"על התוכנית כתוב מספר גיליון {f['sheet_written']}. לפי רשימת התוכניות של המתכנן ושם הקובץ זה גיליון {f['sheet_no']}"}
-    me = (R.norm_title(f["title"]), _level_of(f), doc_floors(f))
+    if f.get("sheet_by_index"):
+        return {"key": R._key("sheet", no), "order": False, "text": f"על התוכנית כתוב מספר גיליון {f['sheet_no']}. לפי רשימת התוכניות של המתכנן ושם הקובץ זה גיליון {f['sheet_by_index']}"}
+    me = (R.norm_title(own_title(f)), _level_of(f), doc_floors(f))
     for r in db().execute("SELECT * FROM plan_editions WHERE site_id=? AND id<>? AND state IN ('review','pending','current') ORDER BY id", (site_id, eid)):
         o = edition_fields(r)
-        if R.norm_sheet(o["sheet_no"]) == no and o["discipline"] == f["discipline"] and o.get("building_id") == bid and (R.norm_title(o["title"]), _level_of(o), doc_floors(o)) != me:
-            floor = ", ".join(o["floors"]) if R.norm_title(o["title"]) == me[0] else ""
+        if R.norm_sheet(o["sheet_no"]) == no and o["discipline"] == f["discipline"] and o.get("building_id") == bid and (R.norm_title(own_title(o)), _level_of(o), doc_floors(o)) != me:
+            floor = ", ".join(o["floors"]) if R.norm_title(own_title(o)) == me[0] else ""
             return {"key": R._key("sheet", no), "order": False, "text": f"מספר הגיליון {f['sheet_no']} מופיע גם על \"{o['title']}\"" + (f" ({floor})" if floor else "")}
     return None
 
@@ -2155,6 +2212,13 @@ def migrate(c, upload_dir):
                 c.execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (eid,))
                 c.execute("UPDATE plan_intake SET state='reading', why='', tries=0, done_at=NULL WHERE edition_id=?", (eid,))
         c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_heavy_again', '1')")
+    if not c.execute("SELECT 1 FROM app_settings WHERE key='plan_heavy_by_parts'").fetchone():  # once: heavy sheets whose title block was not seen
+        for eid, sha, reasons in c.execute("SELECT id, sha256, reasons FROM plan_editions WHERE state='review' AND ext='.pdf'").fetchall():
+            if any(r[0] == "title" or r[0] == "read" and r[1] in (TOO_HEAVY, NOT_NOW) for r in json.loads(reasons or "[]")):
+                plan_reader.forget(sha)
+                c.execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (eid,))
+                c.execute("UPDATE plan_intake SET state='reading', why='', tries=0, done_at=NULL WHERE edition_id=?", (eid,))
+        c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_heavy_by_parts', '1')")
 
 
 def register(app, module):
@@ -2192,7 +2256,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-03"  # changes when the rules of placing a file do
+RULES = "2027-01-04"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
@@ -2206,6 +2270,7 @@ def again_by_new_rules():
         missing_dates()
         dates_of_unnumbered()
         one_in_force()
+        numbers_as_written()
         drop_marks_of_lists()
         d.commit()
         for (site_id,) in d.execute("SELECT DISTINCT site_id FROM plan_editions WHERE state IN ('review','pending','current')").fetchall():

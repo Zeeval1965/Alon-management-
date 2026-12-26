@@ -157,7 +157,7 @@ REVIEW_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_
 <form method="post"><div class="pl-form">
 {% macro box(name, label, val, need=False) %}<label class="{{ 'miss' if need and not val }}">{{ label }}<input name="{{ name }}" value="{{ val or '' }}"{% if need %} required{% endif %}></label>{% endmacro %}
 {% macro pick(name, label, opts, val, need=False) %}<label class="{{ 'miss' if need and not val }}">{{ label }}<select name="{{ name }}"{% if need %} required{% endif %}><option value="">{{ 'לבחור' if need else 'לא כתוב' }}</option>{% for o in opts %}<option{% if o == val %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>{% endmacro %}
-{{ pick('kind', 'סוג', kinds, f['kind'], True) }}{{ box('title', 'שם התוכנית', f['title'], True) }}{{ pick('discipline', 'תחום', discs, f['discipline'], True) }}
+{{ pick('kind', 'סוג', kinds, f['kind'], True) }}{{ box('title', 'שם התוכנית' if f['title'] else 'שם התוכנית (הצעה לפי שם הקובץ)', f['title'] or name_of_file, True) }}{{ pick('discipline', 'תחום', discs, f['discipline'], True) }}
 {% if blds|length > 1 %}<label>בניין<select name="building_id"><option value="">כל האתר</option>{% for b in blds %}<option value="{{ b['id'] }}"{% if b['id'] == f.get('building_id') %} selected{% endif %}>{{ b['name'] }}</option>{% endfor %}</select></label>{% endif %}
 {{ box('sheet_no', 'מספר גיליון', f['sheet_no']) }}{{ box('edition', 'מהדורה', f['edition']) }}{{ box('edition_date', 'תאריך המהדורה (dd.mm.yy)', f['edition_date']|ddmmyy) }}{{ pick('stage', 'שלב', stages, f['stage'], True) }}{{ pick('track', 'מסלול', tracks, f['track']) }}
 {{ box('level', 'מפלס, כפי שכתוב בתוכנית', level) }}{{ box('floors', 'קומות, כפי שכתוב בתוכנית', f['floors']|join(', ')) }}{{ box('office', 'מי הוציא את הקובץ', f['office']) }}
@@ -611,6 +611,8 @@ def plan_review(edition_id):
             flash("חסר סוג, שם, תחום או שלב")
             return redirect(url_for("plan_review", edition_id=edition_id))
         level, old = R.number(request.form.get("level")), P._level_of(f)
+        if form["title"] != f["title"]:
+            f["title_written"] = ""  # the person's name for it is the one that counts
         f.update(form)
         f["edition_date"] = R.iso_date(request.form.get("edition_date"))
         f["floors"] = [x.strip() for x in (request.form.get("floors") or "").split(",") if x.strip()]
@@ -641,7 +643,7 @@ def plan_review(edition_id):
         return redirect(_back_to(e))
     reasons = json.loads(e["reasons"] or "[]")
     docs = P.db().execute("SELECT * FROM plan_docs WHERE site_id=? AND cancelled_at IS NULL ORDER BY discipline=? DESC, title", (e["site_id"], f["discipline"])).fetchall()
-    return P.core.page("בדיקת פרטי קובץ", REVIEW_TPL, rivals=P.rivals_of(e), fields=P.edition_fields, labels=P.STATE_LABEL, s=s, e=e, f=f, reasons=reasons, blds=blds, docs=docs, doubt=any(r[0] == "doubt" for r in reasons),
+    return P.core.page("בדיקת פרטי קובץ", REVIEW_TPL, name_of_file=R.name_of_file(e["original_name"]), rivals=P.rivals_of(e), fields=P.edition_fields, labels=P.STATE_LABEL, s=s, e=e, f=f, reasons=reasons, blds=blds, docs=docs, doubt=any(r[0] == "doubt" for r in reasons),
                        kinds=R.KINDS, discs=P.core.PLAN_DISCIPLINES, stages=R.STAGES, tracks=R.TRACKS, level=R.level_text(P._level_of(f)))
 
 
