@@ -8761,7 +8761,7 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .wbar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:#E8ECF1}
 .b-late{background:#B71C1C}.b-unt{background:#E08A1E}.b-rest{background:#9AA8BA}
 .wlegend span{display:inline-block;width:10px;height:10px;border-radius:2px;margin-inline-start:8px}
-.wchips{display:flex;flex-wrap:wrap;gap:6px}.wchip{border-radius:999px;padding:3px 10px;font-size:0.8125rem;font-weight:600;background:#EEF1F5;color:#36404D}
+.wchips{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;align-content:flex-start}.wchip{white-space:nowrap;border-radius:999px;padding:3px 10px;font-size:0.8125rem;font-weight:600;background:#EEF1F5;color:#36404D}
 .wchip.hot{background:#FDECEC;color:#9B1C1C}.wchip.warm{background:#FFF1DC;color:#8A4B00}.wchip.cool{background:#E3F0FF;color:#1B4F8C}
 .wworst{color:var(--gray);font-size:0.8125rem}
 .bcard{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;color:var(--ink);text-decoration:none;background:#fff}
@@ -8773,6 +8773,15 @@ dialog{border:1px solid var(--gray-line);border-radius:10px;padding:16px;box-sha
 .party h3{margin:0 0 6px;font-size:1.125rem}.party h3 a{color:var(--ink)}.party h3 small{color:var(--gray);font-weight:400;font-size:0.875rem}
 .crow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:6px 0;border-top:1px solid #F0F1F3;font-size:1rem}
 @media (max-width:640px){.crow{grid-template-columns:1fr}}
+.critr{padding:12px 0;border-top:1px solid #F0F1F3}.critr p,.critr ol{margin:4px 0 0;max-width:46rem;line-height:1.55;overflow-wrap:anywhere}
+.critr ol{padding-inline-start:1.5rem}.critr li{margin:0 0 4px}
+.btop{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}.btop .wchips{margin-inline-start:auto}
+.btitle a{color:var(--ink);font-weight:700}.btitle small{color:var(--gray)}
+.critr summary{list-style:none;cursor:pointer;max-width:46rem;line-height:1.55;padding:4px 0}.critr summary::-webkit-details-marker{display:none}
+.critr .bpre{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.critr .bmore{display:inline-block;color:var(--brand-dark);font-weight:600;font-size:0.9375rem;padding:4px 0}.critr .bless{display:none}
+.critr details[open] .bpre,.critr details[open] .bopen{display:none}.critr details[open] .bless{display:inline}
+@media (max-width:640px){.btop .wchips{margin-inline-start:0;width:100%}}
 .leds{display:flex;flex-wrap:wrap;gap:3px}.bled{display:inline-block;width:9px;height:14px;border-radius:2px;background:#43A047}
 .l-late{background:#E53935}.l-unt{background:#FB8C00}.l-back{background:#1E88E5}.l-ok{background:#43A047}.l-def{background:#B0BEC5}
 .wlegend .bled{height:12px;margin-inline-start:8px}.held{display:block}
@@ -10454,7 +10463,8 @@ def ball_critical(site_id, open_t, holders, seen):
         if n_seen < CRITICAL_SEEN and n_merged < CRITICAL_MERGES:
             continue
         by.setdefault(holders[t["id"]]["key"], []).append(
-            {"t": t, "seen": n_seen, "merged": n_merged, "since": since, "since_txt": _ddmmyy(since)})
+            {"t": t, "seen": n_seen, "merged": n_merged, "since": since, "since_txt": _ddmmyy(since),
+             "show": ball_row_text(t)})
     out = []
     for key, rows in by.items():
         rows.sort(key=lambda r: (r["since"] or "9999", -r["seen"], -r["merged"], r["t"]["id"]))
@@ -10463,6 +10473,22 @@ def ball_critical(site_id, open_t, holders, seen):
                     "noone": key == BALL_NOONE, "url": url_for("site_view", site_id=site_id, f="all", who=key) + "#open-h"})
     out.sort(key=lambda p: (p["noone"], p["rows"][0]["since"] or "9999", -len(p["rows"]), p["key"]))
     return out
+
+
+BALL_TITLE_MAX = 60  # an opening longer than this is a sentence, not a title
+BALL_TEXT_FOLD = 160  # a longer text is folded to two lines
+
+
+def ball_row_text(task):
+    """How a critical task reads on the page: {"title", "topic", "lead", "items", "fold"}. The title is the task's own
+    short opening before its numbered items, else its topic, else its number; the topic is named beside it only when
+    it says something else."""
+    parts = task_hygiene.shown_parts(task["text"])
+    topic, head, items = clean_topic(task["topic"] or ""), parts["head"], parts["items"]
+    own = bool(items) and 0 < len(head) <= BALL_TITLE_MAX
+    title = head if own else topic or f"משימה {task_label(task)}"
+    return {"title": title, "topic": topic if topic != title else "", "lead": "" if own else head, "items": items,
+            "fold": bool(items) or len(head) > BALL_TEXT_FOLD}
 
 
 WATCH_CARDS_SHOWN = 5  # the worst topics shown at once; the rest under "המשך"
@@ -10770,9 +10796,14 @@ def site_view(site_id):
 {% if week|length > 8 %}<p class="note" style="margin:6px 0"><a href="{{ url_for('next_meeting_view', site_id=s['id']) }}">עוד {{ week|length - 8 }} בסדר היום לישיבה הבאה</a></p>{% endif %}</div>
 {% else %}<p class="note">אין משימות פתוחות עם יעד ב-7 הימים הקרובים.</p>{% endif %}
 </section>{% endif %}
-{% if can_manage %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">המשימות הקריטיות, הישנה ביותר קודם: פתוחות שהופיעו ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליהן {{ crit_merges }} משימות או יותר</span></h2>
+{% if can_manage %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">משימות קריטיות, הישנה ביותר קודם</span></h2>
+<p class="note" style="margin:0 0 8px">קריטית: הופיעה ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליה {{ crit_merges }} משימות או יותר.</p>
 {% macro party(c) %}<div class="party{% if c.on %} on{% endif %}"><h3><a href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.key }}</a>{% if c.role %} <small>{{ c.role }}</small>{% endif %} <small>· {{ c.rows|length }} קריטיות</small></h3>
-{% for r in c.rows %}<div class="crow"><span class="ctext">{{ r.t['text'] }}{% if r.t['topic'] %} <small class="note">· {{ r.t['topic']|ctopic }}</small>{% endif %}</span><span class="wchips">{% if r.since_txt %}<span class="wchip">פתוחה מ-{{ r.since_txt }}</span>{% endif %}{% if r.seen %}<span class="wchip hot">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.merged %}<span class="wchip warm">{{ r.merged }} איחודים</span>{% endif %}</span></div>{% endfor %}</div>{% endmacro %}
+{% for r in c.rows %}{% set x = r.show %}<div class="critr"><div class="btop"><span class="btitle"><a href="{{ url_for('task_view', task_id=r.t['id'], next=url_for('site_view', site_id=s['id'])) }}">{{ x.title }}</a>{% if x.topic %} <small>· {{ x.topic }}</small>{% endif %}</span>
+<span class="wchips">{% if r.since_txt %}<span class="wchip">פתוחה מ-{{ r.since_txt }}</span>{% endif %}{% if r.seen %}<span class="wchip hot">{{ he_count(r.seen, 'פרוטוקול אחד', 'פרוטוקולים') }}</span>{% endif %}{% if r.merged %}<span class="wchip warm">{{ he_count(r.merged, 'איחוד אחד', 'איחודים') }}</span>{% endif %}</span></div>
+{% if x.fold %}<details><summary><span class="bpre">{{ x.lead or x['items'][0] }}</span><span class="bmore"><span class="bopen">{{ 'שני הסעיפים' if x['items']|length == 2 else 'כל ' ~ x['items']|length ~ ' הסעיפים' if x['items'] else 'הטקסט המלא' }} ▾</span><span class="bless">צמצום ▴</span></span></summary>
+{% if x.lead %}<p>{{ x.lead }}</p>{% endif %}{% if x['items'] %}<ol>{% for i in x['items'] %}<li>{{ i }}</li>{% endfor %}</ol>{% endif %}</details>
+{% elif x.lead and x.lead != x.title %}<p>{{ x.lead }}</p>{% endif %}</div>{% endfor %}</div>{% endmacro %}
 {% if ball_cards %}{% for c in ball_cards[:ball_more] %}{{ party(c) }}{% endfor %}
 {% if ball_cards|length > ball_more %}<details class="more"><summary>המשך: עוד {{ ball_cards|length - ball_more }} גורמים עם משימות קריטיות</summary>{% for c in ball_cards[ball_more:] %}{{ party(c) }}{% endfor %}</details>{% endif %}
 {% else %}<p class="note">אין משימות קריטיות פתוחות.</p>{% endif %}

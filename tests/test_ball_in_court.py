@@ -2,6 +2,7 @@
 Critical = appeared in CRITICAL_SEEN protocols or more, or CRITICAL_MERGES earlier tasks merged into it. No time
 limit: the older, the more important, so the oldest comes first. One site only, managers only, no averages."""
 import datetime as dt
+import re
 
 from test_app import AppTestCase
 import app as A
@@ -86,3 +87,43 @@ class BallInCourtTests(AppTestCase):
     def test_worker_does_not_see_section(self):
         h = self.login("cons@test").get("/sites/1").get_data(as_text=True)
         self.assertNotIn('id="ball-h"', h)
+
+
+class BallRowTextTests(AppTestCase):
+    """How the text of a critical task is laid out: numbered items apart, no stray punctuation, nothing lost."""
+    LONG = ("הנחיות פיקוח לשינוי דיירים : 1. הקבלן נדרש לדרוש ביצוע תיאום . 2. הקבלן יפעל כך שלא יפגע טופס 4 "
+            "או טופס איכלוס . 3. כל עבודה לא תשפיע על לוחות הזמנים .")
+
+    def test_numbered_items_are_split_either_way_the_dot_was_written(self):
+        want = {"head": "הנחיות פיקוח לשינוי דיירים", "items": [
+            "הקבלן נדרש לדרוש ביצוע תיאום", "הקבלן יפעל כך שלא יפגע טופס 4 או טופס איכלוס",
+            "כל עבודה לא תשפיע על לוחות הזמנים"]}
+        self.assertEqual(A.task_hygiene.shown_parts(self.LONG), want)
+        self.assertEqual(A.task_hygiene.shown_parts(re.sub(r"([123])\. ", r".\1 ", self.LONG)), want)
+
+    def test_dates_floors_and_plain_numbers_do_not_split(self):
+        f = A.task_hygiene.shown_parts
+        self.assertEqual(f(": 10.11.26 הפיקוח לא יאשר עד 30 ימי עבודה."),
+                         {"head": "10.11.26 הפיקוח לא יאשר עד 30 ימי עבודה.", "items": []})
+        for t in ("לתקן בקומה 1. לבדוק בקומה 2. לסיים", "1 דלת ו-2 חלונות", "סעיף 4.1 וסעיף 4.2", "", None):
+            self.assertEqual(f(t), {"head": t or "", "items": []})
+
+    def test_row_on_the_page(self):
+        with A.app.app_context():
+            d = A.db()
+            tid = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at) "
+                            "VALUES (1,'z1','שינוי דיירים',?,'פתוחה','2026-10-01')", (self.LONG,)).lastrowid
+            for i in range(5):
+                m = d.execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,'ביצוע',?,'published')",
+                              (f"2026-10-0{i + 1}",)).lastrowid
+                d.execute("INSERT INTO task_occurrences(task_id, meeting_id) VALUES (?,?)", (tid, m))
+            d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, merged_into, created_at) "
+                      "VALUES (1,'z2','x','ישנה','בוטלה',?,'2026-09-01')", (tid,))
+            d.commit()
+        h = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        s = h[h.index('id="ball-h"'):h.index("</section>", h.index('id="ball-h"'))]
+        self.assertIn(f'href="/tasks/{tid}?next=/sites/1">הנחיות פיקוח לשינוי דיירים</a> <small>· שינוי דיירים</small>', s)
+        self.assertEqual(s.count("<li>"), 3)
+        self.assertIn("כל 3 הסעיפים", s)
+        self.assertIn("איחוד אחד", s)
+        self.assertNotIn("1 איחודים", s)
