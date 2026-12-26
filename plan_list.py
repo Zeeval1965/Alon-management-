@@ -105,7 +105,7 @@ LIST_TPL = CSS + """<style>
 @media(max-width:760px){.pt,.pt tbody,.pt tr,.pt td{display:block}.pt{background:none;box-shadow:none}.pt thead{display:none}.pt tr{background:#fff;border:1px solid var(--line);border-radius:14px;margin-bottom:.8rem;padding:.6rem .9rem}.pt td{border:0;padding:.25rem 0}.pt td[data-l]:before{content:attr(data-l) ": ";color:#4A5260;font-size:.875rem}.pt .day{white-space:normal}.pl-find label,.pl-find select{flex:1 1 100%;width:100%}}
 @media print{header,.crumbs,.noprint,nav{display:none!important}}
 </style><div class="pl" style="max-width:none">
-<div class="pl-top noprint"><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a><a class="btn sp" href="{{ url_for('plan_list_file', site_id=s['id'], d=trade or None, b=b or None, t=kind or None, no_date=1 if no_date else None) }}">הורדה ל-Excel</a></div>
+<div class="pl-top noprint"><a href="{{ url_for('plans_view', site_id=s['id'], part='plans') }}">→ לכל התוכניות</a><a class="btn sp" href="{{ url_for('plan_list_file', site_id=s['id'], d=trade or None, b=b or None, t=kind or None, no_date=1 if no_date else None) }}">הורדה ל-Excel</a></div>
 <form class="pl-find noprint" method="get">
 <label>מקצוע<select name="d" onchange="this.form.submit()"><option value="">כל המקצועות</option>{% for t in trades %}<option{% if t == trade %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
 {% if blds|length > 1 %}<label>בניין<select name="b" onchange="this.form.submit()"><option value="">כל הבניינים</option>{% for x in blds %}<option value="{{ x['id'] }}"{% if x['id'] == b %} selected{% endif %}>{{ x['name'] }}</option>{% endfor %}</select></label>{% endif %}

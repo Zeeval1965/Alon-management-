@@ -154,7 +154,8 @@ class Sets(T.AppTestCase):
         c = self.login("sup@test")
         page = lambda url: c.get(url).get_data(as_text=True)
         doc = f"/plan-docs/{self.doc['a.pdf']}"
-        self.assertIn("הערה לאישור מפקח", page("/sites/1/plans"))
+        self.assertIn("הערה אחת לאישור", page("/sites/1/plans"))
+        self.assertIn("הערה לאישור מפקח", page("/sites/1/plans?part=plans"))
         for url in ("/sites/1/plans?show=note", doc):
             self.assertIn(noticed["text"], page(url))
         self.assertEqual(302, c.post("/plan-editions/1/notes/1", data={"decision": "לפי המפרט", "back": "list"}).status_code)

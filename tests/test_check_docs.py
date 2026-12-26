@@ -193,6 +193,32 @@ class Documents(AppTestCase):
         self.assertIn("דיברתי עם האדריכל", self.html("/tasks/1"))
         self.assertNotIn(words, self.html("/tasks/1"))
 
+    def test_the_plans_page_has_three_parts(self):
+        self.html("/plan-docs/1")
+        with A.app.app_context():
+            self.put(3, "תוכנית", "תוכנית קומה 1", PLAN + b"\n%33", edition="3")
+            self.put(3, "תוכנית", "תוכנית קומה 1", PLAN + b"\n%3", state="pending", edition="4")
+            self.put(4, "תוכנית", "תוכנית קומה 2", PLAN + b"\n%4", state="review")
+            A.db().execute("INSERT INTO plan_issues(site_id, edition_id, doc_id, key, text, status) VALUES (1,?,2,'noticed','דגם שונה בטבלה','note')", (self.plan,))
+            A.db().commit()
+        page = self.html("/sites/1/plans")  # opens on what is to be treated
+        cards = page.split('"pl-box pl-card"')[1:]
+        self.assertEqual(4, len(cards))
+        self.assertRegex(page, r'לטיפול <span class="navcnt">4<')
+        for card, words in zip(cards, ("2 שאלות לבירור", "הערה אחת לאישור", "מהדורה מחכה לאישור", "חסרים פרטים")):
+            self.assertIn(words, card)
+        self.assertRegex(self.html("/sites/1/today"), r'תוכניות <span class="navcnt[^>]*>4<')  # the bar says the same number
+        for x in ("העלאת קבצים", "הגדרות תוכניות", 'id="p-1"'):
+            self.assertNotIn(x, page)
+        plans, admin = self.html("/sites/1/plans?part=plans"), self.html("/sites/1/plans?part=admin")
+        self.assertIn('id="p-1"', plans)
+        self.assertNotIn("העלאת קבצים", plans)
+        for x in ("העלאת קבצים", "הגדרות תוכניות"):
+            self.assertIn(x, admin)
+        cons = self.html("/sites/1/plans", self.login("cons@test"))  # who only reads the plans has them alone
+        self.assertNotIn("pl-parts\"", cons)
+        self.assertIn('id="p-1"', cons)
+
     def test_the_questions_of_plans_are_on_no_other_page(self):
         """The user's rule of 2026-12-26: whatever is about plans shows only in the plans."""
         self.html("/plan-docs/1")
