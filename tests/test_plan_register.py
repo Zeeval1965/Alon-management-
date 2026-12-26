@@ -600,6 +600,26 @@ class Register(AppTestCase):
         c.post("/plan-docs/2/action", data={"action": "checked"})
         self.assertEqual([(None,)], self.rows("SELECT recheck FROM plan_docs WHERE kind='רשימה'"))
 
+    def test_a_new_edition_of_a_list_replaces_the_old_and_asks_nothing_of_other_lists(self):
+        c = self.login("sup@test")
+        def lst(title, no):
+            return {"kind": "רשימה", "title": title, "discipline": "אדריכל", "office": "אדריכלי דוגמה", "edition": no, "floors": ["קומה 1"], "stages": ["לביצוע"]}
+        for i, f in enumerate((lst("רשימת נגרות", "26"), lst("רשימת אלומיניום", "21"), lst("רשימת אלומיניום", "24")), 1):
+            self.send(c, f, f"{i}.pdf")
+            self.confirm(c, i) if i < 3 else c.post("/plan-editions/3/decide", data={"action": "approve"})
+        self.assertEqual(["current", "replaced", "current"], [s[2] for s in self.states()])
+        self.assertEqual([(None,), (None,)], self.rows("SELECT recheck FROM plan_docs"))
+        self.send(c, lst("רשימת אלומיניום", "22"), "4.pdf")
+        self.assertEqual("replaced", self.states()[3][2])  # an older one goes to the history by itself
+        with A.app.app_context():  # a mark from before, and one that a plan put
+            A.db().execute("INSERT INTO plan_docs(site_id, kind, discipline, title) VALUES (1,'תוכנית','אדריכל','קומה 1')")
+            A.db().execute("UPDATE plan_docs SET recheck='\"רשימת אלומיניום\" התחלפה למהדורה 24' WHERE id=1")
+            A.db().execute("UPDATE plan_docs SET recheck='\"קומה 1\" התחלפה למהדורה 2' WHERE id=2")
+            A.db().execute("DELETE FROM app_settings WHERE key='plan_rules'")
+            A.db().commit()
+            P.again_by_new_rules()
+        self.assertEqual([None, '"קומה 1" התחלפה למהדורה 2'], [r[0] for r in self.rows("SELECT recheck FROM plan_docs WHERE id<3 ORDER BY id")])
+
     def test_planner_uploads_only_in_own_discipline_and_approves_nothing(self):
         cons = self.login("cons@test")
         self.assertEqual(403, self.send(cons, sheet("x"), discipline="תרמי").status_code)
