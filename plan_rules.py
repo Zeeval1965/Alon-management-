@@ -279,7 +279,13 @@ def about_version(key, text=""):
     kind = key.split(":")[0]
     if kind == "read":  # the reader's own words
         return bool(re.search(r"מהדור|גרס|תארי|טבלת ה?(שינוי|עדכו|מהדור)", text)) and not re.search(r"לא (ברור|קרי|ניתן לקרוא)|מטושטש|חתוך", text)
-    return kind in ("edition_row", "file_date")
+    return kind in ("edition_row", "file_date", "index_no")
+
+
+def opens_task(key, text="", order=False):
+    """Whether a remark is worth a task: what is about the version, one sheet number on two plans, and what was found by
+    comparing numbers before an order (a size, a quantity, a height). What the reader noticed in the drawing itself is for whoever opens the file."""
+    return about_version(key, text) or key.startswith("sheet:") or bool(order) and not key.startswith("read:")
 
 
 def find_issues(f, filename=""):

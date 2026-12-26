@@ -874,10 +874,15 @@ def _title_not_written(e, f):
     return rows[0] if len(set(rows)) == 1 else ""
 
 
+def _row_floors(title):
+    """The floors in a row of an index of drawings, where the ground floor may be called just 'קרקע'."""
+    return set(core.floors_in(re.sub(r"(?<!קומת )(?<!דוח )(?<!יועץ )(?<!מי )(?<!סקר )(?<![א-ת])קרקע(?![א-ת])", "קומת קרקע", R.clean(title))))
+
+
 def _other_floor(f, title):
     """Whether a row of an index is of another floor than the sheet with its number: one of the two numbers is wrong, or the
     index is older than a sheet whose number passed to another. Such a row says nothing about the sheet."""
-    mine, row = set(doc_floors(f)), set(core.floors_in(title))
+    mine, row = set(doc_floors(f)), _row_floors(title)
     return bool(mine and row and not mine & row)
 
 
@@ -888,9 +893,13 @@ def name_by_index(site_id, bid, f, hints):
         return False
     names = {x["title"] for _id, disc, index in _indexes(site_id) if disc == f["discipline"] for x, ids in _index_rows(buildings(site_id), index)
              if x["title"] and R.same_sheet(x["key"], f["sheet_no"]) and (bid is None or not ids or bid in ids) and not _other_floor(f, x["title"])}
-    if len(names) != 1 or names == {f["title"]}:
+    if len(names) != 1:
+        names = {own_title(f)}  # also when a name taken from the index before does not hold now
+    if names == {f["title"]}:
         return False
     f["title_written"], f["title"] = own_title(f), names.pop()
+    if f["title_written"] == f["title"]:
+        f["title_written"] = ""
     return True
 
 
@@ -917,7 +926,7 @@ def number_by_index(site_id, bid, f, filename):
     and the file's name agree on another; else ''. It is only told: a plan's number is the one written on it."""
     rows, floors = buildings(site_id), set(doc_floors(f))
     for _id, disc, index in _indexes(site_id) if floors and f["sheet_no"] and f["kind"] in R.DRAWINGS else ():
-        listed = [(x["key"], set(core.floors_in(x["title"]))) for x, ids in _index_rows(rows, index) if bid is None or not ids or bid in ids] if disc == f["discipline"] else []
+        listed = [(x["key"], _row_floors(x["title"])) for x, ids in _index_rows(rows, index) if bid is None or not ids or bid in ids] if disc == f["discipline"] else []
         own = [keys for no, keys in listed if R.norm_sheet(no) == R.norm_sheet(f["sheet_no"])]
         if len(own) == 1 and own[0] and not own[0] & floors:
             fit = [no for no, keys in listed if keys == floors and re.search(rf"(?<![\w]){re.escape(no)}(?![\w])", filename or "")]
@@ -1084,7 +1093,7 @@ def settle_by_index(site_id):
         if was != (f.get("building_id"), number):
             d.execute("UPDATE plan_editions SET fields=? WHERE id=?", (json.dumps(f, ensure_ascii=False), e["id"]))
             d.execute("UPDATE plan_docs SET building_id=? WHERE id=?", (f.get("building_id"), e["doc_id"]))
-            if number and not d.execute("SELECT 1 FROM plan_issues WHERE edition_id=? AND key LIKE 'sheet:%'", (e["id"],)).fetchone():
+            if number and not d.execute("SELECT 1 FROM plan_issues WHERE edition_id=? AND key LIKE 'index_no:%'", (e["id"],)).fetchone():
                 open_issues(e["id"], [sheet_question(site_id, f.get("building_id"), f, e["id"])])
 
 
@@ -1149,7 +1158,7 @@ def sheet_question(site_id, bid, f, eid):
     if not no or f["kind"] not in R.DRAWINGS:
         return None
     if f.get("sheet_by_index"):
-        return {"key": R._key("sheet", no), "order": False, "text": f"על התוכנית כתוב מספר גיליון {f['sheet_no']}. לפי רשימת התוכניות של המתכנן ושם הקובץ זה גיליון {f['sheet_by_index']}"}
+        return {"key": R._key("index_no", no), "order": False, "text": f"על התוכנית כתוב מספר גיליון {f['sheet_no']}. לפי רשימת התוכניות של המתכנן ושם הקובץ זה גיליון {f['sheet_by_index']}"}
     me = (R.norm_title(own_title(f)), _level_of(f), doc_floors(f))
     for r in db().execute("SELECT * FROM plan_editions WHERE site_id=? AND id<>? AND state IN ('review','pending','current') ORDER BY id", (site_id, eid)):
         o = edition_fields(r)
@@ -1270,9 +1279,8 @@ def open_issues(eid, issues):
     before = d.execute("SELECT * FROM plan_issues WHERE site_id=? AND status='open' AND (edition_id=? OR (doc_id IS NOT NULL AND doc_id=?))",
                        (e["site_id"], eid, e["doc_id"])).fetchall()
     settle_issues(e, before, {i["key"] for i in issues})
-    # words the reader could not make out are no question: whoever needs them opens the file
     known = {b["key"] for b in before} | {r["key"] for r in d.execute("SELECT key FROM plan_issues WHERE status='fine' AND (edition_id=? OR (doc_id IS NOT NULL AND doc_id=?))", (eid, e["doc_id"]))}
-    fresh = [i for i in issues if i["key"] not in known and (i["order"] or not i["key"].startswith("read:") or R.about_version(i["key"], i["text"]))]
+    fresh = [i for i in issues if i["key"] not in known and R.opens_task(i["key"], i["text"], i["order"])]
     if not fresh:
         return None
     today = dt.date.today().isoformat()
@@ -1281,8 +1289,8 @@ def open_issues(eid, issues):
         n += 1
     title = f["title"] or e["title"]
     head = f"לברר ב\"{title}\"" + (f" מהדורה {f['edition']}" if f["edition"] else "") + ": "
-    lines = [i["text"] + (" (לברר לפני הזמנה)" if i["order"] else "") for i in fresh]
-    text = head + (lines[0] if len(lines) == 1 else " ".join(f"{k}. {x}." for k, x in enumerate(lines, 1)))
+    lines, said = _task_lines([(i["text"], i["order"]) for i in fresh])
+    text = head + said
     building, floor = _place_of(e["site_id"], f)
     who, name = _answers_for(e["site_id"], f)
     tid = d.execute(
@@ -1296,6 +1304,36 @@ def open_issues(eid, issues):
         d.execute("INSERT INTO plan_issues(site_id, edition_id, doc_id, task_id, key, text, for_order) VALUES (?,?,?,?,?,?,?)",
                   (e["site_id"], eid, e["doc_id"], tid, i["key"], i["text"], int(i["order"])))
     return tid
+
+
+def _task_lines(asked):
+    """(the lines of a task that asks these [(text, before an order)], the same as one text)"""
+    lines = [text + (" (לברר לפני הזמנה)" if order else "") for text, order in asked]
+    return lines, lines[0] if len(lines) == 1 else " ".join(f"{k}. {x}." for k, x in enumerate(lines, 1))
+
+
+def close_needless_tasks():
+    """Tasks opened on plans, before that was stopped, for what the reader noticed in the drawing itself: closed, when nobody
+    has begun to deal with them. A task that asks something else too keeps only that."""
+    d, today = db(), dt.date.today().isoformat()
+    for t in d.execute("SELECT * FROM tasks WHERE status='פתוחה' AND id IN (SELECT task_id FROM plan_issues WHERE status='open')").fetchall():
+        asked = d.execute("SELECT * FROM plan_issues WHERE task_id=? ORDER BY id", (t["id"],)).fetchall()
+        needless = [i for i in asked if i["status"] == "open" and not R.opens_task(i["key"], i["text"], i["for_order"])]
+        left = [i for i in asked if i["status"] == "open" and i not in needless]
+        if not needless:
+            continue
+        if left:
+            was, now = (_task_lines([(i["text"], i["for_order"]) for i in x]) for x in (asked, left))
+            if not t["text"].endswith(": " + was[1]):
+                continue  # a person wrote in it
+            d.execute("UPDATE tasks SET text=? WHERE id=?", (t["text"][:-len(was[1])] + now[1], t["id"]))
+            for line in set(was[0]) - set(now[0]):
+                d.execute("DELETE FROM task_subitems WHERE task_id=? AND text=?", (t["id"], line))
+        else:
+            d.execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (today, t["id"]))
+            d.execute("DELETE FROM task_closure_pending WHERE task_id=?", (t["id"],))
+            core.log_task_status(t["id"], "בוצע", "הערה על תוכן התוכנית, לא על הגרסה. נסגרה אוטומטית")
+        d.executemany("UPDATE plan_issues SET status='fine' WHERE id=?", [(i["id"],) for i in needless])
 
 
 def settle_issues(e, before, keys):
@@ -2256,7 +2294,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-04"  # changes when the rules of placing a file do
+RULES = "2027-01-05"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
@@ -2272,6 +2310,7 @@ def again_by_new_rules():
         one_in_force()
         numbers_as_written()
         drop_marks_of_lists()
+        close_needless_tasks()
         d.commit()
         for (site_id,) in d.execute("SELECT DISTINCT site_id FROM plan_editions WHERE state IN ('review','pending','current')").fetchall():
             reconsider(site_id)
