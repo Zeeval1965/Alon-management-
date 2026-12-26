@@ -215,6 +215,33 @@ class Documents(AppTestCase):
         self.assertEqual([("note",)], self.rows("SELECT status FROM plan_issues WHERE key='read:1'"))  # it still waits for the supervisor on the plan
         self.assertEqual(200, self.c.get("/sites/1/checks/2/file.pdf").status_code)
 
+    def test_the_item_a_sentence_speaks_of(self):
+        items = [{"code": c, "description": "", "location": ""} for c in ("5.15A", "05B", "6A", "6B")]
+        for text, want in (("פריט 5.15: אין חתך", "5.15A"), ("פריט 5.15A: אין חתך", "5.15A"), ("פריט 5.16: לא בטבלה", "5.16"), ("פריט 6: שניים כאלה", "6"),
+                           ("פריט 05B דומה לפריט 5.15A", "05B"), ("ד-04: הכמות היא 3", "ד-04"), ("ב-5 קומות אין מידה", None), ("המהדורה מ-12.03.26", None)):
+            got = K._code_in(text, items)
+            self.assertEqual(want, got and got["code"], text)
+
+    def test_one_size_in_two_orders(self):
+        for a, b, same in (("50/220*4", "4*50/220", True), ("50/100*2", "2*50x100", True), ("50/220*4", "3*50/220", False), ("40/80", "80/40", False),
+                           ("190/190", "190/190/110", True), ("100/285", "100/220", False), ("2*50", "50", False)):
+            self.assertEqual(same, R._same_size(a, b), (a, b))
+
+    def test_what_entered_before_is_put_right(self):
+        self.html("/sites/1/checks")
+        with A.app.app_context():
+            d = A.db()
+            d.execute("UPDATE check_items SET code='', cut_state='none', facts='[]', title=(SELECT text FROM plan_issues i WHERE i.key=check_items.key AND i.doc_id=1) WHERE key LIKE 'qty:%'")
+            d.execute("""UPDATE check_items SET facts='[["טבלת הסיכום", "50/220*4"], ["גיליון הפריט", "4*50/220"]]' WHERE key LIKE 'size:%'""")
+            d.commit()
+        page = self.html("/sites/1/checks")
+        self.assertIn("סעיף אחד", page)
+        self.assertEqual([("01B", "new", 1), ("05B", "new", 0)], self.rows("SELECT code, cut_state, included FROM check_items ORDER BY code"))
+        self.html("/sites/1/checks/1")
+        self.act(action="take", item=self.ids()["05B"])  # a person's choice stays
+        self.html("/sites/1/checks")
+        self.assertEqual([(1,), (1,)], self.rows("SELECT included FROM check_items"))
+
     def test_a_remark_and_own_words_are_added(self):
         with A.app.app_context():
             P.open_issues(self.lst, [{"key": "read:1", "text": "פריט 05B: כתוב עץ וגם פלדה", "order": True}])

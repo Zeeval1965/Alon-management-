@@ -259,8 +259,11 @@ def _dims(text):
 
 
 def _same_size(a, b):
-    """'190/190' and '190/190/110' agree: the shorter one leaves out the depth."""
-    a, b = _dims(a), _dims(b)
+    """'190/190' and '190/190/110' agree: the shorter one leaves out the depth. So do '50/220*4' and '4*50/220'."""
+    def parts(text):
+        m = re.fullmatch(r"(\d)\s*[*xX×]\s*(\d+(?:\.\d+)?\s*[/xX*×]\s*\d+(?:\.\d+)?)", (text or "").strip())  # how many comes first
+        return _dims(m.group(2)) + [float(m.group(1))] if m else _dims(text)
+    a, b = parts(a), parts(b)
     n = min(len(a), len(b))
     return n == 0 or a[:n] == b[:n]
 

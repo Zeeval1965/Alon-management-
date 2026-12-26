@@ -58,8 +58,16 @@ def _folder(site_id):
 
 def _code_in(text, items):
     """The list item that a sentence speaks of."""
-    hits = [i for i in items if i["code"] and re.search(rf"(?<![\w.]){re.escape(i['code'])}(?![\w.])", text)]
-    return max(hits, key=lambda i: len(i["code"])) if hits else None
+    hits = [(m.start(), i) for i in items if i["code"] for m in [re.search(rf"(?<![\w.]){re.escape(i['code'])}(?!\.?\w)", text)] if m]
+    if hits:
+        return min(hits, key=lambda x: x[0])[1]
+    code = r"((?:[א-ת][\s\-/.]*)?\d{1,3}(?:\.\d{1,3})?[A-Z]?)"
+    m = re.match(rf"\s*פריט(?:ים)?\s+{code}(?![\w.]*\d)", text) or re.match(rf"\s*([א-ת][\s\-/.]*\d{{1,3}}[A-Z]?)\s*:", text)
+    if m is None:
+        return None
+    want = C.norm(m.group(1))  # '5.15' in the reader's words is the 5.15A of the table, when there is one such item
+    near = [i for i in items if C.norm(i["code"]) == want or C.norm(i["code"])[:-1] == want and not C.norm(i["code"])[-1:].isdigit()]
+    return near[0] if len(near) == 1 else {"code": m.group(1), "description": "", "location": "", "qty": "", "marks": "", "size_table": "", "size_sheet": ""}
 
 
 def _item_of(issue, f):
@@ -105,6 +113,21 @@ def _open_doc(site_id, doc_id, edition):
     return row["id"]
 
 
+def _put_right(site_id):
+    """Once for each item that entered before its code was recognised, or whose two sizes are one size written in two ways."""
+    d = P.db()
+    for r in d.execute("""SELECT c.id, i.key, i.text, e.fields FROM check_items c JOIN check_docs k ON k.id=c.check_id JOIN plan_issues i ON i.doc_id=c.doc_id AND i.key=c.key
+                          JOIN plan_editions e ON e.id=i.edition_id WHERE k.site_id=? AND k.sent_at IS NULL AND c.code='' AND c.cut_state='none' AND c.title=i.text""", (site_id,)).fetchall():
+        code, title, facts, question = _item_of(r, P.edition_fields(r))
+        if code:
+            d.execute("UPDATE check_items SET code=?, title=?, facts=?, cut_state='new' WHERE id=?", (code, title, json.dumps(facts, ensure_ascii=False), r["id"]))
+    for r in d.execute("""SELECT c.id, c.facts FROM check_items c JOIN check_docs k ON k.id=c.check_id WHERE k.site_id=? AND k.sent_at IS NULL AND c.included=1
+                          AND c.key LIKE 'size:%' AND c.answer IS NULL AND c.answered_at IS NULL""", (site_id,)).fetchall():
+        f = dict(json.loads(r["facts"] or "[]"))
+        if f.get("טבלת הסיכום") and f.get("גיליון הפריט") and R._same_size(f["טבלת הסיכום"], f["גיליון הפריט"]):
+            d.execute("UPDATE check_items SET included=0, answered_at='same' WHERE id=?", (r["id"],))
+
+
 def _outside(site_id):
     """[(remark, its edition)]: what was found in the site's plans, still waits, and is in no document. What a supervisor
     approved, what a later edition corrected and what a closed task asked does not wait."""
@@ -123,6 +146,7 @@ def sync(site_id, everything=False):
     """Every question about a plan that waits in an open task is in a document. everything = also the remarks on versions and
     those that wait for the supervisor's approval, which a person asks for. How many entered."""
     n = 0
+    _put_right(site_id)
     for r, own in _outside(site_id):
         if everything or r["status"] == "open" and not R.about_version(r["key"], r["text"]):
             _add(_open_doc(site_id, r["doc_id"], _edition_now(r["doc_id"]) or own), r, P.edition_fields(own))

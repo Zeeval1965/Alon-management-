@@ -44,6 +44,17 @@ def _band(text, style, color):
     return Table([[_p(text, style, WIDE - 14)]], colWidths=[WIDE], hAlign="RIGHT", style=[("BACKGROUND", (0, 0), (-1, -1), color), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)])
 
 
+def _small(path, wide):
+    """The picture at what a printer needs (about 220 dots to an inch), so that a long document can still go by mail."""
+    from PIL import Image as Picture
+    out = io.BytesIO()
+    with Picture.open(path) as im:
+        w = min(int(wide / 72 * 220), im.width)
+        im.resize((w, max(int(im.height * w / im.width), 1)), Picture.LANCZOS).save(out, "JPEG", quality=68, optimize=True)
+    out.seek(0)
+    return out
+
+
 def _pictures(cuts, st):
     """Rows of pictures: a strip, such as a row of a table, takes the whole width, the others stand in twos."""
     import os
@@ -56,7 +67,7 @@ def _pictures(cuts, st):
         for path, pw, ph, caption in group:
             most = WIDE * .62 if group[0] in strips else w - 12
             k = min(most / pw, tall / ph)
-            cells.append([Image(path, pw * k, ph * k), Spacer(1, 3), _p(caption, st["small"], w - 14)])
+            cells.append([Image(_small(path, pw * k), pw * k, ph * k), Spacer(1, 3), _p(caption, st["small"], w - 14)])
         out.append(Table([cells[::-1]], colWidths=[w] * len(group), hAlign="RIGHT", style=[("BOX", (n, 0), (n, 0), .5, LINE) for n in range(len(group))] +
                       [("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5), ("TOPPADDING", (0, 0), (-1, -1), 5)], spaceAfter=5))
     return out
