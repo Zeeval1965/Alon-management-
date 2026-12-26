@@ -2,6 +2,9 @@
 and the top bar has a hidden "התקנת האפליקציה" button that the page shows only where installing is possible."""
 import json
 import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 from test_app import AppTestCase
@@ -50,6 +53,20 @@ class InstallAppTests(AppTestCase):
         self.assertIn('<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">', html)
         self.assertIn('<button type="button" class="inst" data-install hidden>התקנת האפליקציה</button>', html)
         self.assertEqual(html.count("serviceWorker.register('/sw.js')"), 1)
+
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_install_script_is_valid_javascript(self):
+        # A syntax error stops the whole script: no service worker and no install button on any page.
+        s = A.INSTALL_SCRIPT
+        js = s[s.index("<script>") + len("<script>"):s.rindex("</script>")]
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+            f.write(js)
+        try:
+            r = subprocess.run(["node", "--check", f.name], capture_output=True, text=True)
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":
