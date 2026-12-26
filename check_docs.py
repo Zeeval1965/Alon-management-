@@ -41,7 +41,10 @@ CREATE TABLE IF NOT EXISTS plan_codes (  -- where each code stands in a file, fo
 """
 TABS = (("open", "לטיפול"), ("sent", "נשלחו"), ("closed", "נסגרו"))
 WAIT_DAYS = 7      # a document that was sent this long ago with no answer is shown on "היום" again
-MOST_PLANS = 12    # plans of the building that are looked at for one document
+MOST_FLOORS, MOST_PLANS = 40, 8  # plans of floors, and other sheets of the building, that are looked at for one document
+FLOOR_PLAN = re.compile(r"\s*(?:תו?כנית\s+)?(?:קומ|מרתף|גג|קרקע|עליית)")
+NOTHING = {"plans": [], "n": 0, "looked": 0, "unread": []}
+WAY = 2            # changes when items have to be looked for again
 MOST_CUTS = 8      # pictures made by themselves for one item
 MAX_TRIES = 2
 MOST_ITEMS = 6     # items that are cut at once, so that the first are ready soon
@@ -133,11 +136,9 @@ def _put_right(site_id):
         f = dict(json.loads(r["facts"] or "[]"))
         if f.get("טבלת הסיכום") and f.get("גיליון הפריט") and R._same_size(f["טבלת הסיכום"], f["גיליון הפריט"]):
             d.execute("UPDATE check_items SET included=0, answered_at='same' WHERE id=?", (r["id"],))
-    # an item of a list that was cut without its row of the table, before such rows were found, is cut once more
-    for r in d.execute("""SELECT c.id FROM check_items c JOIN check_docs k ON k.id=c.check_id JOIN plan_editions e ON e.id=k.edition_id WHERE k.site_id=? AND k.sent_at IS NULL AND c.code<>''
-                          AND c.cut_state IN ('done','failed') AND EXISTS (SELECT 1 FROM plan_codes WHERE sha256=e.sha256) AND NOT EXISTS (SELECT 1 FROM plan_codes WHERE sha256=? || e.sha256)
-                          AND NOT EXISTS (SELECT 1 FROM check_cuts x WHERE x.item_id=c.id AND x.caption LIKE 'טבלת הסיכום%')""", (site_id, FOUND_BY)).fetchall():
-        d.execute("UPDATE check_items SET cut_state='new', cut_tries=0 WHERE id=?", (r["id"],))
+    # an item that was cut by an earlier way of looking is cut once more
+    d.execute("""UPDATE check_items SET cut_state='new', cut_tries=0 WHERE code<>'' AND cut_state IN ('done','failed') AND COALESCE(found,'') NOT LIKE ?
+                 AND check_id IN (SELECT id FROM check_docs WHERE site_id=? AND sent_at IS NULL)""", (f'%"way": {WAY}%', site_id))
 
 
 def _outside(site_id):
@@ -266,16 +267,16 @@ def _patient(what, work):
 
 
 def _plans_beside(whole):
-    """[(edition, name)]: the valid plans of the same planner and building, on which the list's items may be marked."""
-    d, p, out = P.db(), whole["plan"], []
+    """[(edition, name, whether it is a floor's plan)]: the valid plans of the same planner and building, on which the list's
+    items may be marked. The floors come first and all of them: sections and elevations show the same doors again."""
+    d, p, floors, others = P.db(), whole["plan"], [], []
     for q in d.execute("""SELECT * FROM plan_docs WHERE site_id=? AND kind='תוכנית' AND cancelled_at IS NULL AND COALESCE(discipline,'')=COALESCE(?,'')
                           AND (building_id IS ? OR building_id IS NULL) ORDER BY level, sheet_no, id""", (whole["site_id"], p["discipline"], p["building_id"])).fetchall():
         e = _edition_now(q["id"])
         if e is not None and e["ext"] == ".pdf" and e["sha256"]:
-            keys = json.loads(q["floors"] or "[]")
-            out.append((e, P.floor_label(keys[0]) if len(keys) == 1 else q["title"], bool(keys) or q["level"] is not None))
-    out.sort(key=lambda x: not x[2])  # the floors first
-    return [x[:2] for x in out[:MOST_PLANS]]
+            keys, floor = json.loads(q["floors"] or "[]"), bool(FLOOR_PLAN.match(q["title"]))
+            (floors if floor else others).append((e, P.floor_label(keys[0]) if floor and len(keys) == 1 else q["title"], floor))
+    return floors[:MOST_FLOORS] + others[:MOST_PLANS]
 
 
 def _keep(site_id, item_id, e, jobs, data, rows):
@@ -302,22 +303,22 @@ def cut_items(check_id, only=None):
         return
     if not only:
         d.executemany("UPDATE check_items SET cut_tries=cut_tries+1 WHERE id=?", [(i["id"],) for i in items])
-        d.executemany("UPDATE check_items SET cut_state='failed' WHERE id=? AND cut_tries>?", [(i["id"], MAX_TRIES) for i in items])
+        d.executemany("UPDATE check_items SET cut_state='failed', found=? WHERE id=? AND cut_tries>?", [(json.dumps({**NOTHING, "way": WAY}), i["id"], MAX_TRIES) for i in items])
         d.commit()
         items = [i for i in items if i["cut_tries"] < MAX_TRIES]
-    lst, rows = whole["edition"], []
+    lst, rows, read = whole["edition"], [], True
     if lst["ext"] == ".pdf" and lst["sha256"]:
         coded = [i for i in items if i["code"]]
         pages = _try(codes_in, lst) if coded else None
         if pages:
-            _by_code(whole, coded, lst, pages, rows)
+            read = _by_code(whole, coded, lst, pages, rows)
         _by_words(whole, [i for i in items if not any(r[0] == i["id"] for r in rows)], lst, rows)
-    old = [x for i in items for x in i["cuts"] if not x["by_hand"] and any(r[0] == i["id"] for r in rows)]
+    old = [x for i in items for x in i["cuts"] if not x["by_hand"] and (any(r[0] == i["id"] for r in rows) or i["code"] and not read)]
     _write(rows)
     d.executemany("DELETE FROM check_cuts WHERE id=?", [(x["id"],) for x in old])  # the new pictures take the place of the old
     for i in items:
         d.execute("UPDATE check_items SET cut_state=?, found=? WHERE id=?",
-                  ("done" if d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone() else "failed", json.dumps(i["found"], ensure_ascii=False), i["id"]))
+                  ("done" if d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone() else "failed", json.dumps({**(i["found"] or NOTHING), "way": WAY}, ensure_ascii=False), i["id"]))
     d.commit()
     for x in old:
         _erase(whole["site_id"], x)
@@ -347,16 +348,22 @@ def _by_words(whole, items, e, rows):
 
 
 def _by_code(whole, items, lst, pages, rows):
-    """Items of a list: the row of the table, the item's sheet, and the marks on the plans."""
+    """Items of a list: the row of the table, the item's sheet, and the marks on the plans. False when the list's own file does
+    not show its codes (a scan, or text that cannot be read): its items are then not looked for on the plans by a guess."""
+    for i in items:
+        i["found"] = None
     wants = {i["id"]: C.full(pages, C.norm(i["code"])) for i in items}
     letter = next((x for x in (C.letter_of(i["code"]) for i in items) if x), "") or C.letter_in(pages, {C.norm(x["code"]) for x in P.edition_fields(lst)["items"]} | set(wants.values()))
-    plans, unread = [], []
-    for e, name in _plans_beside(whole) if letter else []:
+    if whole["plan"]["kind"] == "רשימה" and not any(C.table_row(pages, w) or letter and C.item_sheet(pages, w, letter) is not None for w in {C.norm(x["code"]) for x in P.edition_fields(lst)["items"]} | set(wants.values())):
+        return False
+    plans, unread, missed = [], [], []
+    for e, name, floor in _plans_beside(whole) if letter else []:
         found = _try(codes_in, e)
         if found is None:
             unread.append(name)
+            missed += [name] * floor
         elif any(k[1] == letter for p in found for k in p["codes"]):
-            plans.append((e, name, found))
+            plans.append((e, name, found, floor))
     jobs = {}  # edition id: (edition, {item id: jobs})
     for i in items:
         want, mine = wants[i["id"]], []
@@ -366,14 +373,17 @@ def _by_code(whole, items, lst, pages, rows):
         if sheet is not None:
             mine.append((sheet, [0, 0, 1, 1], f"גיליון הפריט, עמוד {sheet + 1} ברשימה", {"trim": True}))
         jobs.setdefault(lst["id"], (lst, {}))[1][i["id"]] = mine
-        count, wide = [], not i["key"].startswith("size:")
-        for e, name, found in plans:
+        count, shown, wide = [], 0, not i["key"].startswith("size:")
+        floors = any(x[3] for x in plans)
+        for e, name, found, floor in plans:
             spots = C.marks(found, want, letter)
             if not spots:
                 continue
             name += "\u200f"  # 'מרתף -1' ends in a number of its own, which must not join the count after it
-            count.append({"name": name, "n": len(spots)})
-            if len(mine) + len(count) > MOST_CUTS or not wide and len(count) > 1:
+            shown += 1
+            if floor or not floors:  # a section shows a door that its floor has already shown
+                count.append({"name": name, "n": len(spots)})
+            if len(mine) + shown > MOST_CUTS or not wide and shown > 1:
                 continue
             page = spots[0][0]
             if wide and len(spots) > 1:
@@ -383,7 +393,7 @@ def _by_code(whole, items, lst, pages, rows):
                 job = (page, C.around(found[page], *spots[0][1:]), f"{name}: " + (_marks(1) if len(spots) == 1 else f"סימון אחד מתוך {len(spots)}"),
                        {"rings": [spots[0][1:]], "ring": 15 / found[page]["w"]})
             jobs.setdefault(e["id"], (e, {}))[1].setdefault(i["id"], []).append(job)
-        i["found"] = {"plans": count, "n": sum(x["n"] for x in count), "looked": len(plans), "unread": unread} if letter and (plans or unread) else None
+        i["found"] = {"plans": count, "n": sum(x["n"] for x in count), "looked": sum(x[3] for x in plans) or len(plans), "unread": unread, "missed": missed} if letter and (plans or unread) else None
     for e, of_items in jobs.values():
         if not any(of_items.values()):
             continue
@@ -424,7 +434,7 @@ def _unread():
     d, out = P.db(), []
     for r in d.execute("SELECT DISTINCT c.* FROM check_docs c JOIN check_items i ON i.check_id=c.id WHERE c.sent_at IS NULL AND i.found LIKE '%\"unread\": [\"%' ORDER BY c.id").fetchall():
         whole = _whole(r)
-        plans = [e for e, _ in _plans_beside(whole) if _heavy.get(e["sha256"], 0) < TIGHT_TRIES] if whole else []
+        plans = [e for e, *_ in _plans_beside(whole) if _heavy.get(e["sha256"], 0) < TIGHT_TRIES] if whole else []
         plans = [e for e in plans if not d.execute("SELECT 1 FROM plan_codes WHERE sha256=?", (FOUND_BY + e["sha256"],)).fetchone()]
         if plans:
             out.append((r["id"], [i["id"] for i in whole["items"] if i["found"] and i["found"]["unread"]], plans))
@@ -577,6 +587,10 @@ def counted(i):
     f = i["found"]
     if not f or not f["looked"]:
         return ""
+    return _counted(f) + (". לא נספרו: " + ", ".join(f["missed"]) if f.get("missed") else "")  # a count of some floors only is said to be one
+
+
+def _counted(f):
     if not f["n"]:
         return "אין סימון"
     return f"{f['n']} ({', '.join(x['name'] + ': ' + str(x['n']) for x in f['plans'])})" if len(f["plans"]) > 1 else f"{_marks(f['n'])}, {f['plans'][0]['name']}"
@@ -584,7 +598,7 @@ def counted(i):
 
 def equal(i):
     """The plans hold as many marks as the table says, though the list's own key plan does not."""
-    return bool(i["key"].startswith("qty:") and i["found"] and i["facts"] and i["facts"][0][1] == _units(i["found"]["n"]))
+    return bool(i["key"].startswith("qty:") and i["found"] and i["found"]["looked"] and i["facts"] and i["facts"][0][1] == _units(i["found"]["n"]))
 
 
 def _doc(site_id, check_id):

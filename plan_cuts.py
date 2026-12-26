@@ -90,7 +90,7 @@ def terms_of(text):
     sure = [x.strip() for x in re.findall(r'(?<![א-ת])"([^"]{4,60})"', text)]
     rest = re.sub(r'(?<![א-ת])"[^"]*"', " ", text)
     sure += re.findall(r"(?:חתך|פריסה|פרט)\s+[א-ת]-[א-ת](?![א-ת])", rest) + re.findall(r"(?<![\w])[A-Z]{1,4}-?\d{1,4}(?![A-Za-z\d])", rest)
-    sure += re.findall(r"(?<![\w\-])[א-ת]-?\d{1,3}(?![\w.])", rest) + re.findall(r"(?<![\d./:])\d{2,4}\s?[/xX*×]\s?\d{2,4}|(?<![\d./:])\d{3,4}(?![\d./:])", rest)
+    sure += re.findall(r"(?<![\w\-])[א-ת]-?\d{1,3}(?![\w.])", rest) + re.findall(r"(?<![\d./:])\d{2,4}\s?[/xX*×]\s?\d{2,4}|(?<![\d./:])\d{3,4}(?![\d./:])|(?<![\d./:])[+\-]?\d{1,3}\.\d{2}(?![\d./:])", rest)
     maybe = [w for w in re.findall(r"[א-ת]{4,}", rest) if w not in COMMON]
     maybe += [w[1:] for w in maybe if w[0] in "להבושמכ" and len(w) > 4 and w[1:] not in COMMON]
     return list(dict.fromkeys(sure)), list(dict.fromkeys(maybe))

@@ -257,18 +257,51 @@ class Documents(AppTestCase):
         self.assertIn("הגיליון כולו", page)  # nothing of the other remark is written there, and the page is small
         self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items WHERE check_id=2")))
 
-    def test_items_cut_without_their_row_are_cut_once_more(self):
+    def test_items_cut_by_an_earlier_way_are_cut_once_more(self):
         self.html("/sites/1/checks"), self.html("/sites/1/checks/1")
         with A.app.app_context():
             A.db().execute("DELETE FROM check_cuts WHERE caption LIKE 'טבלת הסיכום%'")
-            A.db().execute("UPDATE plan_codes SET sha256=substr(sha256, 3)")
+            A.db().execute("UPDATE check_items SET found='{\"plans\": [], \"n\": 0, \"looked\": 0, \"unread\": []}'")
             A.db().commit()
         self.html("/sites/1/checks")
         self.assertEqual({("new",)}, set(self.rows("SELECT cut_state FROM check_items")))
         self.html("/sites/1/checks/1")
         self.assertEqual(2, self.db_val("SELECT COUNT(*) FROM check_cuts WHERE caption LIKE 'טבלת הסיכום%'"))
-        self.html("/sites/1/checks")
+        for _ in range(2):
+            self.html("/sites/1/checks")
         self.assertEqual({("done",)}, set(self.rows("SELECT cut_state FROM check_items")))
+        with A.app.app_context():  # what was given up is not begun again and again
+            A.db().execute("UPDATE check_items SET cut_state='new', cut_tries=5, found=NULL")
+            A.db().commit()
+            K.cut_items(1)
+        self.html("/sites/1/checks")
+        self.assertEqual({("failed",)}, set(self.rows("SELECT cut_state FROM check_items")))
+
+    def test_every_floor_is_counted_and_a_section_is_not(self):
+        with A.app.app_context():
+            for n in range(12):  # many sheets that are not floors stand before the floors in the list of plans
+                self.put(10 + n, "תוכנית", f"חתך {n}", PLAN)
+            A.db().execute("UPDATE plan_docs SET level=-9 WHERE id>=10")
+            for n, name in enumerate(("קומת קרקע", "קומה 1", "גג")):
+                self.put(40 + n, "תוכנית", name, PLAN)
+            heavy = self.put(50, "תוכנית", "קומה 7", PLAN + b"%heavy")
+            A.db().commit()
+        real = C.find
+        with mock.patch.object(C, "find", lambda data: (_ for _ in ()).throw(C.NotDone("x")) if data.endswith(b"%heavy") else real(data)):
+            self.html("/sites/1/checks")
+            page = self.html("/sites/1/checks/1")
+        self.assertIn("12 (", page)  # 3 marks on each of the 4 floors that were read
+        self.assertNotIn("חתך 0\u200f: 3)", page)
+        self.assertIn("לא נספרו: קומה 7", page)
+
+    def test_a_list_that_cannot_be_read_gives_no_wrong_marks(self):
+        with A.app.app_context():
+            e = self.put(3, "רשימה", "רשימת נגרות - שחזור", drawn([("scan", 300, 300, 12)], [("scan", 300, 300, 12)]), items=[{"code": "נ-א01", "description": "חלון"}, {"code": "נ-05", "description": "דלת"}])
+            P.open_issues(e, [{"key": "read:1", "text": "נ-05: רשום רוחב 65 וגם 92", "order": True}])
+            A.db().commit()
+        self.c.post("/sites/1/checks/gather")
+        self.html("/sites/1/checks/2")
+        self.assertEqual([("failed", 0)], self.rows("SELECT cut_state, (SELECT COUNT(*) FROM check_cuts x WHERE x.item_id=i.id) FROM check_items i WHERE check_id=2"))
 
     def test_all_documents_are_cut_with_none_opened(self):
         with A.app.app_context():
