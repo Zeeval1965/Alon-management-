@@ -156,6 +156,21 @@ class Sets(T.AppTestCase):
             P.again_by_new_rules()
         self.assertEqual([("2025-04-14", "current", 1)], self.rows("SELECT e.edition_date, e.state, p.building_id FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.id=2"))
 
+    def test_a_list_with_no_heading_tells_where_the_sheets_that_waited_belong(self):
+        plain = lambda no, title="תכנית חשמל כח ומאור", **more: power(no, "", title=title, project="", building="", **more)
+        files = {("חשמל ", "תוכנית מס' 1.pdf"): plain("1"), ("חשמל ", "תוכנית מס' 9.pdf"): plain("9"), ("חשמל ", "תוכנית מס' 27.pdf"): plain("27", ""),
+                 ("חשמל ", "רשימת תוכניות חשמל בית העמודים.pdf"): {**POWER_LIST, "title": "", "kind": "רשימה"}}
+        want = {"תוכנית מס' 1.pdf": ("46", "current"), "תוכנית מס' 9.pdf": ("44", "current"), "תוכנית מס' 27.pdf": ("all", "current"), "רשימת תוכניות חשמל בית העמודים.pdf": ("all", "current")}
+        with mock.patch.object(P, "_title_not_written", return_value=""):  # as it was
+            self.assertEqual({"review"}, {v[4] for v in self.take_in(files).values()})
+        with A.app.app_context():
+            A.db().execute("DELETE FROM app_settings WHERE key='plan_rules'")
+            P.again_by_new_rules()
+            P.first_in_force()
+            A.db().commit()
+        self.assertEqual(want, {k: (v[0], v[4]) for k, v in self.taken().items()})
+        self.assertEqual([("תאורת חוץ",)], self.rows("SELECT title FROM plan_editions WHERE original_name LIKE '%27.pdf'"))
+
     def test_words(self):
         self.assertEqual(["2025-05-07", "2022-09-01", "2023-06-20", ""], [R.iso_date(x) for x in ("07-MAY-25", "01-SEP-22", "20 June 2023", "20 June 10:30")])
         order = lambda a, b: R.edition_order({"edition": a}, {"edition": b})

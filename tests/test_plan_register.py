@@ -449,6 +449,22 @@ class Register(AppTestCase):
             self.assertEqual("current", e["state"])
             self.assertIn("באינדקס של היועץ רשומה מהדורה 5, וכאן מהדורה 4", P.concerns(e, []))
 
+    def test_an_edition_with_no_mark_that_its_table_calls_for_execution_replaces(self):
+        """ST01+ST02: edition 26 carries no mark of a stage, and its row in the table of changes says 'for execution'."""
+        c = self.login("sup@test")
+        self.send(c, sheet("גליון מדרגות", "+3.30", "ST01+ST02", "16"), "a.pdf")
+        self.confirm(c, 1)
+        self.send(c, sheet("גליון מדרגות", "+3.30", "ST01+ST02", "26", stages=[], changes=[{"no": "26", "date": "30.07.26", "text": "עדכון תכניות לביצוע"}]), "b.pdf")
+        c.post("/plan-editions/2/decide", data={"action": "approve"})
+        self.assertEqual(["replaced", "current"], [s[2] for s in self.states()])
+        with A.app.app_context():  # as it was approved before
+            A.db().execute("UPDATE plan_editions SET state='current', replaced_by=NULL WHERE id=1")
+            A.db().execute("DELETE FROM app_settings WHERE key='plan_rules'")
+            A.db().commit()
+            P.again_by_new_rules()
+        self.assertEqual(["replaced", "current"], [s[2] for s in self.states()])
+        self.assertEqual([(2,)], self.rows("SELECT replaced_by FROM plan_editions WHERE id=1"))
+
     def test_for_review_edition_does_not_replace_execution(self):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה +4.50", "+4.50", "05", "1"), "a.pdf")
