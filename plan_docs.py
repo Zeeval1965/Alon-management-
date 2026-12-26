@@ -1324,6 +1324,15 @@ def _task_lines(asked):
     return lines, lines[0] if len(lines) == 1 else " ".join(f"{k}. {x}." for k, x in enumerate(lines, 1))
 
 
+def said_by_itself(text, issues):
+    """Whether a task still says only what the system wrote in it: its head and questions of its plan, whichever of them were
+    taken out of it since."""
+    rest, n = re.subn(r'^לברר ב".*?"(?: מהדורה [^:]{1,20})?: ', "", text)
+    for x in sorted(_task_lines([(i["text"], i["for_order"]) for i in issues])[0], key=len, reverse=True):
+        rest = rest.replace(x, "")
+    return n == 1 and not re.sub(r"\d+\.|[\s.]", "", rest)
+
+
 def notes_out_of_tasks():
     """Tasks opened on plans, before that was stopped, for what the reader noticed in the drawing itself: it stays on the plan
     as a note that waits for the supervisor, and the task is closed when nobody has begun to deal with it. A task that asks
@@ -1447,16 +1456,8 @@ def _one_task(e, f, tasks):
         if t is not None and t["id"] in tasks:
             mine.setdefault(t["id"], []).append(r)
 
-    def as_opened(t):
-        """Whether the task still says only what the system wrote in it: its head and questions of this plan, whichever of them
-        were taken out of it since."""
-        rest, n = re.subn(r'^לברר ב".*?"(?: מהדורה [^:]{1,20})?: ', "", t["text"])
-        for x in sorted(_task_lines([(i["text"], i["for_order"]) for i in mine[t["id"]]])[0], key=len, reverse=True):
-            rest = rest.replace(x, "")
-        return n == 1 and not re.sub(r"\d+\.|[\s.]", "", rest)
-
     valid = {r[0] for r in d.execute("SELECT id FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (e["doc_id"],))}
-    tasks = {k: t for k, t in tasks.items() if all(i["edition_id"] in valid for i in mine[k] if i["task_id"] == k) and as_opened(t)}
+    tasks = {k: t for k, t in tasks.items() if all(i["edition_id"] in valid for i in mine[k] if i["task_id"] == k) and said_by_itself(t["text"], mine[t["id"]])}
     if not tasks:
         return
     head = tasks.pop(max(tasks))
