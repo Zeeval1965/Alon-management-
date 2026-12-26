@@ -7,6 +7,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from urllib.parse import quote
 
@@ -47,7 +48,10 @@ QUESTIONS = {"qty": "מה הכמות הנכונה? יש לתקן את הרשימ
              "height": "מה הגובה הנכון? יש לתקן את המקום השגוי."}
 ANY_QUESTION = "מה הנתון הנכון? יש לתקן במהדורה הבאה."
 _lock = threading.Lock()
-_running = set()
+_running, _first = set(), []  # the document that is cut now, and those a person waits for
+_heavy = {}  # file: how many times it needed more memory than was free
+TIGHT_TRIES, PAUSE, MOST_PAUSES = 3, 40, 12
+WHOLE_SHEET = 1700  # points: a page up to this long is read well as one picture
 
 
 def _folder(site_id):
@@ -58,8 +62,16 @@ def _folder(site_id):
 
 def _code_in(text, items):
     """The list item that a sentence speaks of."""
-    hits = [i for i in items if i["code"] and re.search(rf"(?<![\w.]){re.escape(i['code'])}(?![\w.])", text)]
-    return max(hits, key=lambda i: len(i["code"])) if hits else None
+    hits = [(m.start(), i) for i in items if i["code"] for m in [re.search(rf"(?<![\w.]){re.escape(i['code'])}(?!\.?\w)", text)] if m]
+    if hits:
+        return min(hits, key=lambda x: x[0])[1]
+    code = r"((?:[א-ת][\s\-/.]*)?\d{1,3}(?:\.\d{1,3})?[A-Z]?)"
+    m = re.match(rf"\s*פריט(?:ים)?\s+{code}(?![\w.]*\d)", text) or re.match(rf"\s*([א-ת][\s\-/.]*\d{{1,3}}[A-Z]?)\s*:", text)
+    if m is None:
+        return None
+    want = C.norm(m.group(1))  # '5.15' in the reader's words is the 5.15A of the table, when there is one such item
+    near = [i for i in items if C.norm(i["code"]) == want or C.norm(i["code"])[:-1] == want and not C.norm(i["code"])[-1:].isdigit()]
+    return near[0] if len(near) == 1 else {"code": m.group(1), "description": "", "location": "", "qty": "", "marks": "", "size_table": "", "size_sheet": ""}
 
 
 def _item_of(issue, f):
@@ -89,7 +101,7 @@ def _marks(n):
 def _add(check_id, issue, f):
     code, title, facts, question = _item_of(issue, f)
     P.db().execute("INSERT OR IGNORE INTO check_items(check_id, doc_id, key, code, title, facts, question, cut_state) VALUES (?,?,?,?,?,?,?,?)",
-                   (check_id, issue["doc_id"], issue["key"], code, title, json.dumps(facts, ensure_ascii=False), question, "new" if code else "none"))
+                   (check_id, issue["doc_id"], issue["key"], code, title, json.dumps(facts, ensure_ascii=False), question, "new"))
 
 
 def _open_doc(site_id, doc_id, edition):
@@ -103,6 +115,22 @@ def _open_doc(site_id, doc_id, edition):
     if row["edition_id"] != edition["id"]:
         d.execute("UPDATE check_docs SET edition_id=? WHERE id=?", (edition["id"], row["id"]))
     return row["id"]
+
+
+def _put_right(site_id):
+    """Once for each item that entered before its place was looked for, or whose two sizes are one size written in two ways."""
+    d = P.db()
+    for r in d.execute("""SELECT c.id, i.key, i.text, e.fields FROM check_items c JOIN check_docs k ON k.id=c.check_id JOIN plan_issues i ON i.doc_id=c.doc_id AND i.key=c.key
+                          JOIN plan_editions e ON e.id=i.edition_id WHERE k.site_id=? AND k.sent_at IS NULL AND c.cut_state='none' AND c.key NOT LIKE 'hand:%'""", (site_id,)).fetchall():
+        code, title, facts, question = _item_of(r, P.edition_fields(r))
+        d.execute("UPDATE check_items SET cut_state='new' WHERE id=?", (r["id"],))
+        if code:  # words that a person changed stay
+            d.execute("UPDATE check_items SET code=?, title=?, facts=? WHERE id=? AND code='' AND title=?", (code, title, json.dumps(facts, ensure_ascii=False), r["id"], r["text"]))
+    for r in d.execute("""SELECT c.id, c.facts FROM check_items c JOIN check_docs k ON k.id=c.check_id WHERE k.site_id=? AND k.sent_at IS NULL AND c.included=1
+                          AND c.key LIKE 'size:%' AND c.answer IS NULL AND c.answered_at IS NULL""", (site_id,)).fetchall():
+        f = dict(json.loads(r["facts"] or "[]"))
+        if f.get("טבלת הסיכום") and f.get("גיליון הפריט") and R._same_size(f["טבלת הסיכום"], f["גיליון הפריט"]):
+            d.execute("UPDATE check_items SET included=0, answered_at='same' WHERE id=?", (r["id"],))
 
 
 def _outside(site_id):
@@ -123,6 +151,7 @@ def sync(site_id, everything=False):
     """Every question about a plan that waits in an open task is in a document. everything = also the remarks on versions and
     those that wait for the supervisor's approval, which a person asks for. How many entered."""
     n = 0
+    _put_right(site_id)
     for r, own in _outside(site_id):
         if everything or r["status"] == "open" and not R.about_version(r["key"], r["text"]):
             _add(_open_doc(site_id, r["doc_id"], _edition_now(r["doc_id"]) or own), r, P.edition_fields(own))
@@ -186,6 +215,8 @@ def docs_of(site_id):
 def today_links(site_id):
     """What the home page says of the documents: those to send, and those sent long ago with no answer."""
     sync(site_id)
+    if _manage(site_id):
+        kick(site_id)
     docs, long_ago = docs_of(site_id), (dt.date.today() - dt.timedelta(days=WAIT_DAYS)).isoformat()
     n = {"open": sum(x["state"] == "open" for x in docs), "sent": sum(x["state"] == "sent" and x["sent_at"][:10] <= long_ago for x in docs)}
     return [{"name": name, "n": n[tab], "url": url_for("checks_view", site_id=site_id, show=tab)}
@@ -209,10 +240,23 @@ def codes_in(e):
     data = P.edition_bytes(e)
     if data is None:
         return None
-    found = C.find(data)
+    found = _patient(e["sha256"], lambda: C.find(data))
     d.execute("INSERT OR REPLACE INTO plan_codes(sha256, found) VALUES (?,?)", (e["sha256"], json.dumps(found, ensure_ascii=False)))
     d.commit()
     return found
+
+
+def _patient(what, work):
+    """A file that ended for lack of memory is tried again when the server is freer, and is given up after a few times."""
+    if _heavy.get(what, 0) >= TIGHT_TRIES:
+        raise C.NotDone("too heavy for the memory that is free")
+    try:
+        return work()
+    except C.Tight as x:
+        _heavy[what] = _heavy.get(what, 0) + 1
+        if _heavy[what] >= TIGHT_TRIES:
+            raise C.NotDone(str(x)) from None
+        raise
 
 
 def _plans_beside(whole):
@@ -232,7 +276,7 @@ def _keep(site_id, item_id, e, jobs, data):
     """Cuts and keeps pictures of one edition for an item. jobs: [(page, box, caption, more)]"""
     os.makedirs(_folder(site_id), exist_ok=True)
     named = [{"name": uuid.uuid4().hex + ".jpg", "page": pg, "box": box, "caption": cap, **more} for pg, box, cap, more in jobs]
-    sizes = C.cut(data, named, _folder(site_id))
+    sizes = _patient(f"cut {e['sha256']}", lambda: C.cut(data, named, _folder(site_id)))
     P.db().executemany("INSERT INTO check_cuts(item_id, edition_id, page, box, caption, file, w, h, by_hand) VALUES (?,?,?,?,?,?,?,?,?)",
                        [(item_id, e["id"], j["page"], json.dumps(j["box"]), j["caption"], j["name"], *sizes[j["name"]], int(bool(j.get("by_hand")))) for j in named if j["name"] in sizes])
     return len(sizes)
@@ -251,11 +295,46 @@ def cut_items(check_id):
     d.commit()
     items = [i for i in items if i["cut_tries"] < MAX_TRIES]
     lst = whole["edition"]
-    pages = _try(codes_in, lst) if items and lst["ext"] == ".pdf" and lst["sha256"] else None
-    if not pages:
+    if lst["ext"] != ".pdf" or not lst["sha256"]:
         d.executemany("UPDATE check_items SET cut_state='failed' WHERE id=?", [(i["id"],) for i in items])
         d.commit()
         return
+    coded = [i for i in items if i["code"]]
+    pages = _try(codes_in, lst) if coded else None
+    if pages:
+        _by_code(whole, coded, lst, pages)
+    _by_words(whole, [i for i in items if not d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone()], lst)
+    for i in items:
+        d.execute("UPDATE check_items SET cut_state=?, found=? WHERE id=?",
+                  ("done" if d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone() else "failed", json.dumps(i["found"], ensure_ascii=False), i["id"]))
+    d.commit()
+
+
+def _by_words(whole, items, e):
+    """What has no code, or a code that the file does not show, is looked for by the names, numbers and rare words of the
+    remark. A small page where none is found is shown whole."""
+    texts = {r["key"]: r["text"] for r in P.db().execute("SELECT key, text FROM plan_issues WHERE doc_id=? ORDER BY id", (whole["doc_id"],))}
+    data = _try(P.edition_bytes, e) if items else None
+    if data is None:
+        return
+    terms = {i["id"]: C.terms_of(texts.get(i["key"]) or i["title"]) for i in items}
+    found = _try(lambda _e: _patient(f"words {e['sha256']}", lambda: C.words(data, sorted({t for a, b in terms.values() for t in a + b}))), e) or {}
+    pages = _try(codes_in, e) or []
+    for i in items:
+        jobs = []
+        for term, n, (pg, l, t, r, b) in C.places(found, *terms[i["id"]]) if pages else []:
+            page, x, y = pages[pg], (l + r) / 2, (t + b) / 2
+            wide = max(240, (r - l) * pages[pg]["w"] * 2.2, (b - t) * pages[pg]["h"] * 14)
+            where = "\u200f" + (f", עמוד {pg + 1}" if len(pages) > 1 else "") + (f", מקום אחד מתוך {n}" if n > 1 else "")
+            jobs.append((pg, C.around(page, x, y, wide, wide * .75), f"בגיליון כתוב: {term}{where}", {"rings": [[x, y]], "ring": max(min((r - l) * page["w"] * .62, (b - t) * page["h"] * 2.5), (b - t) * page["h"], 12) / page["w"]}))
+        if not jobs and pages and len(pages) == 1 and max(pages[0]["w"], pages[0]["h"]) <= WHOLE_SHEET:
+            jobs = [(0, [0, 0, 1, 1], "הגיליון כולו", {"trim": True})]
+        if jobs:
+            _try(lambda _e: _keep(whole["site_id"], i["id"], e, jobs, data), e)
+
+
+def _by_code(whole, items, lst, pages):
+    """Items of a list: the row of the table, the item's sheet, and the marks on the plans."""
     wants = {i["id"]: C.norm(i["code"]) for i in items}
     letter = next((x for x in (C.letter_of(i["code"]) for i in items) if x), "") or C.letter_in(pages, {C.norm(x["code"]) for x in P.edition_fields(lst)["items"]} | set(wants.values()))
     plans, unread = [], []
@@ -299,10 +378,6 @@ def cut_items(check_id):
         for item_id, list_ in of_items.items():
             if data is not None and list_:
                 _try(lambda _e: _keep(whole["site_id"], item_id, e, list_, data), e)
-    for i in items:
-        d.execute("UPDATE check_items SET cut_state=?, found=? WHERE id=?",
-                  ("done" if d.execute("SELECT 1 FROM check_cuts WHERE item_id=?", (i["id"],)).fetchone() else "failed", json.dumps(i["found"], ensure_ascii=False), i["id"]))
-    d.commit()
 
 
 def _try(work, e):
@@ -324,29 +399,56 @@ def _again(check_id):
     d.commit()
 
 
-def kick(check_id):
-    """Starts the cutting of a document, one document at a time."""
-    if not P.db().execute("SELECT 1 FROM check_items WHERE check_id=? AND cut_state='new'", (check_id,)).fetchone():
+def waiting(site_id):
+    """The documents with something still to cut, the one that a person waits for first."""
+    ids = [r[0] for r in P.db().execute("""SELECT DISTINCT c.id FROM check_docs c JOIN check_items i ON i.check_id=c.id
+                                           WHERE c.site_id=? AND c.sent_at IS NULL AND i.cut_state='new' ORDER BY c.id""", (site_id,))]
+    return sorted(ids, key=lambda n: (_first.index(n) if n in _first else len(_first), n))
+
+
+def cut_waiting(site_id, sleep=time.sleep):
+    """Cuts all the documents of a site, one after the other. A busy server is waited for, and not without end."""
+    pauses, broken = 0, set()
+    while True:
+        with P.core.app.app_context():
+            left = [n for n in waiting(site_id) if n not in broken]
+            if not left or pauses > MOST_PAUSES:
+                return
+            try:
+                cut_items(left[0])
+                rest = 1
+            except plan_reader.ServerBusy:
+                _again(left[0])
+                pauses, rest = pauses + 1, PAUSE
+            except Exception:
+                P.db().rollback()
+                P.core.app.logger.exception("check document %s was not cut", left[0])
+                broken.add(left[0])
+                rest = 1
+        sleep(rest)  # the site itself comes first
+
+
+def kick(site_id, check_id=None):
+    """Starts the cutting of what waits in the site, beginning with the document that a person looks at."""
+    if check_id:
+        _first[:] = [check_id] + [n for n in _first if n != check_id][:5]
+    if not waiting(site_id):
         return
     if P.core.app.config.get("TESTING"):
-        return cut_items(check_id)
+        return cut_items(check_id) if check_id in waiting(site_id) else None
     with _lock:
         if _running:
             return
-        _running.add(check_id)
+        _running.add(site_id)
 
     def work():
-        with P.core.app.app_context():
-            try:
-                cut_items(check_id)
-            except plan_reader.ServerBusy:
-                _again(check_id)
-            except Exception:
-                P.db().rollback()
-                P.core.app.logger.exception("check document %s was not cut", check_id)
-            finally:
-                with _lock:
-                    _running.discard(check_id)
+        try:
+            cut_waiting(site_id)
+        except Exception:
+            P.core.app.logger.exception("the check documents of site %s were not cut", site_id)
+        finally:
+            with _lock:
+                _running.discard(site_id)
     threading.Thread(target=work, name="check-cuts", daemon=True).start()
 
 
@@ -393,13 +495,18 @@ DOC_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('checks_view', site_id
 {% if i.answer %}<p class="ck-ok"><b>תשובה:</b> {{ i.answer }}<br><small>נרשמה {{ i.answered_at[:10]|ddmmyy }}{{ ' על ידי ' ~ i.answered_by if i.answered_by }}</small></p>{% elif i.settled %}<p class="ck-ok">{{ i.settled }}</p>{% endif %}
 {% if i.cuts %}<div class="ck-cuts">{% for x in i.cuts %}<figure><a href="{{ url_for('check_cut_image', site_id=s['id'], check_id=c.id, cut_id=x.id) }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ url_for('check_cut_image', site_id=s['id'], check_id=c.id, cut_id=x.id) }}" alt="{{ x.caption }}"></a><figcaption>{{ x.caption }}</figcaption>
 {% if edit %}<div class="ck-acts"><a href="{{ url_for('check_frame', site_id=s['id'], check_id=c.id, item_id=i.id, cut=x.id) }}">שינוי הגזירה</a><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><input type="hidden" name="cut" value="{{ x.id }}"><button class="secondary" name="action" value="drop_cut">הסרה</button></form></div>{% endif %}</figure>{% endfor %}</div>
-{% elif i.cut_state == 'failed' %}<p class="note">הפריט לא נמצא לבד בקובץ. אפשר לסמן את המקום ביד.</p>{% endif %}
-{% if edit %}<div class="ck-acts"><a class="btn" href="{{ url_for('check_frame', site_id=s['id'], check_id=c.id, item_id=i.id) }}">הוספת גזירה</a>{% if i.cut_state == 'failed' and i.code %}<form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><button class="secondary" name="action" value="again">לחפש שוב</button></form>{% endif %}</div>
+{% elif i.cut_state == 'failed' %}<p class="note">המקום לא נמצא לבד בקובץ. אפשר לסמן אותו ביד.</p>{% endif %}
+{% if edit %}<div class="ck-acts"><a class="btn" href="{{ url_for('check_frame', site_id=s['id'], check_id=c.id, item_id=i.id) }}">הוספת גזירה</a>{% if i.key[:5] != 'hand:' and (i.cut_state == 'failed' or i.found and i.found.unread) %}<form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><button class="secondary" name="action" value="again">לחפש שוב</button></form>{% endif %}</div>
 <details><summary>עריכת הנוסח</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>כותרת הסעיף<input name="title" maxlength="300" required value="{{ i.title }}"></label><label>מה לברר<textarea name="question" rows="3" maxlength="1000">{{ i.question }}</textarea></label><button class="primary" name="action" value="words">שמירה</button></form></details>
 {% elif manage and c.sent_at and i.included %}<details{{ ' open' if not i.settled }}><summary>{{ 'תיקון התשובה' if i.answer else 'רישום תשובה' }}</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>מה נענה<textarea name="answer" rows="2" maxlength="1000">{{ i.answer or '' }}</textarea></label><button class="primary" name="action" value="answer">שמירת התשובה</button></form></details>{% endif %}</section>{% endfor %}
 {% if edit %}<section class="ck-box"><h2>הוספת סעיף</h2>
 {% if notes %}<p class="note">הערות שנמצאו בתוכן הקובץ ולא נכנסו למסמך:</p>{% for n in notes %}<form class="ck-acts" method="post" action="{{ act }}"><input type="hidden" name="issue" value="{{ n['id'] }}"><span style="flex:1 1 14rem">{{ n['text'] }}</span><button name="action" value="add_note">להוסיף</button></form>{% endfor %}{% endif %}
 <details><summary>סעיף במילים שלי</summary><form method="post" action="{{ act }}"><label>כותרת הסעיף<input name="title" maxlength="300" required></label><label>מה לברר<textarea name="question" rows="3" maxlength="1000"></textarea></label><button class="primary" name="action" value="add">הוספה</button></form></details></section>{% endif %}</div>"""
+
+WAIT_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('check_view', site_id=s['id'], check_id=c.id) }}">→ למסמך</a></p>
+<section class="ck-box"><p class="ck-ask" role="status">מכינים את התגזירים מהתוכניות (<span id="n">{{ left }}</span> סעיפים). ה-PDF ייפתח כאן לבד כשיהיו מוכנים.</p>
+<div class="ck-acts"><a class="btn" href="{{ url_for('check_pdf', site_id=s['id'], check_id=c.id, now=1) }}">להפיק עכשיו, בלי התגזירים שחסרים</a></div></section>
+<script>(function(){function t(){fetch({{ url_for('check_state', site_id=s['id'], check_id=c.id)|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){document.getElementById('n').textContent=j.left;if(!j.left)location.reload();else setTimeout(t,4000)}).catch(function(){setTimeout(t,15000)})}setTimeout(t,3000)})()</script></div>"""
 
 FRAME_TPL = CSS + """<style>.fr{position:relative;height:min(68vh,44rem);border:1px solid var(--line);border-radius:12px;overflow:hidden}.fr iframe{width:100%;height:100%;border:0}
 .fr i{position:absolute;inset:18% 12%;border:3px solid #D9730D;box-shadow:0 0 0 200vmax rgba(15,43,64,.35);pointer-events:none;border-radius:4px}</style>
@@ -445,6 +552,8 @@ def _manage(site_id):
 def checks_view(site_id):
     s = P._site(site_id)
     sync(site_id)
+    if _manage(site_id):
+        kick(site_id)
     docs = docs_of(site_id)
     show = request.args.get("show") if request.args.get("show") in dict(TABS) else "open"
     more = _outside(site_id)
@@ -461,6 +570,7 @@ def checks_gather(site_id):
     if n:
         P.core.audit(site_id, "הערות נכנסו למסמכי בדיקה", f"{n} הערות")
         P.db().commit()
+        kick(site_id)
     flash("אין הערות נוספות" if not n else "הערה אחת נכנסה למסמך" if n == 1 else f"{n} הערות נכנסו למסמכים")
     return redirect(url_for("checks_view", site_id=site_id))
 
@@ -470,7 +580,7 @@ def check_view(site_id, check_id):
     s, c = _doc(site_id, check_id)
     manage = _manage(site_id)
     if any(i["cut_state"] == "new" for i in c["items"]) and manage:
-        kick(check_id)
+        kick(site_id, check_id)
         s, c = _doc(site_id, check_id)
     notes = [n for n in P.db().execute("""SELECT * FROM plan_issues i WHERE doc_id=? AND status='note' AND NOT EXISTS (SELECT 1 FROM check_items x WHERE x.doc_id=i.doc_id AND x.key=i.key)
                                           ORDER BY id""", (c["doc_id"],)) if not R.about_version(n["key"], n["text"])] if manage else []
@@ -481,7 +591,7 @@ def check_view(site_id, check_id):
 def check_state(site_id, check_id):
     _doc(site_id, check_id)
     if _manage(site_id):
-        kick(check_id)
+        kick(site_id, check_id)
     return jsonify(left=P.db().execute("SELECT COUNT(*) FROM check_items WHERE check_id=? AND cut_state='new'", (check_id,)).fetchone()[0])
 
 
@@ -512,6 +622,10 @@ def check_act(site_id, check_id):
         _drop(site_id, next((x for x in i["cuts"] if x["id"] == form.get("cut", type=int)), None) or abort(404))
     elif action == "again":
         d.execute("UPDATE check_items SET cut_state='new', cut_tries=0 WHERE id=?", (i["id"],))
+        for x in i["cuts"]:
+            if not x["by_hand"]:
+                _drop(site_id, x)  # new pictures take the place of the old
+        _heavy.clear()
     elif action == "add":
         title = words("title", 300) or abort(400)
         d.execute("INSERT INTO check_items(check_id, doc_id, key, title, question, cut_state) VALUES (?,?,?,?,?,'none')", (check_id, c["doc_id"], "hand:" + uuid.uuid4().hex[:12], title, words("question", 1000)))
@@ -582,6 +696,12 @@ def check_pdf(site_id, check_id):
     if path and os.path.exists(path):
         with open(path, "rb") as fh:
             data = fh.read()
+    elif not c["sent_at"] and not request.args.get("now") and _manage(site_id) and any(i["cut_state"] == "new" for i in c["going"]):
+        kick(site_id, check_id)
+        s, c = _doc(site_id, check_id)
+        if any(i["cut_state"] == "new" for i in c["going"]):
+            return P.core.page("מסמך בדיקה: " + c["title"], WAIT_TPL, s=s, c=c, left=sum(i["cut_state"] == "new" for i in c["items"]))
+        data = _pdf(s, c)
     else:
         data = _pdf(s, c, (c["sent_at"] or "")[:10])
     resp = Response(data, mimetype="application/pdf")
