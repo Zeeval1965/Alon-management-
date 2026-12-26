@@ -15729,6 +15729,9 @@ def chapter_schedule(site_id, hist):
             words = _SCHEDULE_TRADES.get(linked[ch][6:], ()) if linked[ch].startswith("trade:") else [linked[ch]] if linked[ch] else []
         b = _building(text)
         hit = [(st, fn) for bb, name, st, fn in acts if words and any(w in name for w in words) and (not b or bb == b)]
+        # a summary row of the schedule ('קירות ותקרה קומה 1' over its formwork, rebar and casting) holds the same work
+        # as the rows under it: counted too, it would weigh that work twice
+        hit = [a for a in hit if sum(1 for o in hit if o != a and a[0] <= o[0] and o[1] <= a[1]) < 2]
         if hit:
             out[ch] = hit
     return out
