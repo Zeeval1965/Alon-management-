@@ -2329,8 +2329,55 @@ SECTION_NAV = """<p class="subnav"><a href="{{ url_for('decisions_view', site_id
 <a href="{{ url_for('supervision_view', site_id=site_id) }}">דוחות פיקוח</a> |
 <a href="{{ url_for('plans_view', site_id=site_id) }}">תוכניות</a> |
 <a href="{{ url_for('progress_view', site_id=site_id) }}">התקדמות</a></p>"""
+# The app installs on phones and computers (Chrome/Edge offer "התקנה", an iPhone adds it to the home screen).
+# These are the name under its icon and the full name shown while installing.
+APP_NAME = "ניהול פרויקטים"
+APP_SHORT_NAME = "ניהול פרויקטים"
+# Bump when the service worker changes, so installed apps take the new one.
+SW_VERSION = "1"
+
+# The button "התקנת האפליקציה" shows only where the app can be installed and is not installed yet.
+# Chrome/Edge: it opens the browser's own install question. iPhone/iPad: it explains "שיתוף" -> "הוספה למסך הבית".
+INSTALL_SCRIPT = """<script>
+(function(){
+  if ('serviceWorker' in navigator) { window.addEventListener('load', function(){ navigator.serviceWorker.register('/sw.js').catch(function(){}); }); }
+  var installed = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  var ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var saved = null;
+  function buttons(){ return document.querySelectorAll('[data-install]'); }
+  function show(on){ buttons().forEach(function(b){ b.hidden = !on; }); }
+  function help(text){
+    var d = document.getElementById('install-help');
+    if (!d) {
+      d = document.createElement('dialog'); d.id = 'install-help'; d.setAttribute('dir', 'rtl');
+      d.style.cssText = 'max-width:22rem;border:0;border-radius:14px;padding:18px 20px;box-shadow:0 8px 30px rgba(0,0,0,.25);font-family:inherit;line-height:1.6';
+      d.innerHTML = '<h2 style="margin:0 0 8px;font-size:1.125rem">התקנת האפליקציה</h2><p id="install-help-text" style="margin:0 0 14px"></p><button type="button" onclick="this.closest(\'dialog\').close()" style="background:#0F2E46;color:#fff;border:0;border-radius:999px;padding:8px 18px;font:inherit">הבנתי</button>';
+      document.body.appendChild(d);
+    }
+    document.getElementById('install-help-text').textContent = text;
+    if (d.showModal) { d.showModal(); } else { alert(text); }
+  }
+  window.addEventListener('beforeinstallprompt', function(e){ saved = e; if (!installed) { show(true); } });
+  window.addEventListener('appinstalled', function(){ saved = null; show(false); });
+  document.addEventListener('DOMContentLoaded', function(){ if (ios && !installed) { show(true); } });
+  document.addEventListener('click', function(e){
+    var b = e.target.closest && e.target.closest('[data-install]');
+    if (!b) return;
+    if (saved) {
+      var ev = saved; saved = null;
+      try { ev.prompt(); ev.userChoice.then(function(c){ if (c && c.outcome === 'accepted') { show(false); } }); }
+      catch (err) { help('בתפריט של הדפדפן (שלוש הנקודות) בוחרים "התקנת האפליקציה" או "הוספה למסך הבית".'); }
+    } else if (ios) {
+      help('ב-Safari לוחצים על כפתור השיתוף (ריבוע עם חץ למעלה), ואז על "הוספה למסך הבית" ו"הוספה".');
+    } else {
+      help('בתפריט של הדפדפן (שלוש הנקודות) בוחרים "התקנת האפליקציה" או "הוספה למסך הבית".');
+    }
+  });
+})();
+</script>"""
+
 PAGE_CSS = """<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0F2E46"><link rel="icon" type="image/png" href="/static/icons/favicon-48.png"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="""" + APP_SHORT_NAME + """"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">""" + INSTALL_SCRIPT + """<style>
 html{font-size:125%}body{font-family:Arial;font-size:1rem;color:#222;background:#fff;direction:rtl;margin:16px}th{text-align:right}h1,h2{color:#0F2E46}
 table{border-collapse:collapse;width:100%}th{background:#F2F2F2;color:#6B6B6B}
 td,th{border:1px solid #ddd;padding:6px;vertical-align:top}
@@ -3303,7 +3350,7 @@ SECTION_OF = {
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
 PUBLIC_ENDPOINTS = {"login", "logout", "static", "task_link_view", "admin_site_delete_approve", "guest_enter", "mail_poll",
-                    "tasks_auto_merge_all"}  # both scheduled runs are protected by their own token
+                    "tasks_auto_merge_all", "pwa_manifest", "pwa_service_worker"}  # both scheduled runs are protected by their own token
 # contact import and editing: administrator and supervisors (deleting field values: administrator only)
 MANAGER_ENDPOINTS = {"contacts_import", "contacts_import_preview", "contacts_import_confirm", "contact_edit",
                      "contact_role_add", "contact_role_remove", "contact_delete", "site_contact_detach"}
@@ -8656,6 +8703,7 @@ def contacts_bulk_delete():
 PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }}</title>
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0F2E46"><link rel="icon" type="image/png" href="/static/icons/favicon-48.png"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="""" + APP_SHORT_NAME + """"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script>try{var f=localStorage.getItem("fs");if(f)document.documentElement.setAttribute("data-fs",f)}catch(e){}</script>
 <style>
 :root{--graphite:#0F2E46;--navy-2:#1A4763;--teal:#5FD3C6;--teal-ink:#06312C;--copper:#2A6F97;--brand:#0F2E46;--brand-dark:#1F5F8B;--brand-light:#DCEBF8;--accent:#5FD3C6;--accent-ink:#06312C;--accent-light:#DDF6F2;--bg:#EEF5FA;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#0F2233;--white:#FFFFFF;--gray:#55667A;--gray-light:#EEF3F8;--gray-line:#CFDBE6;--line:#DCE6EF;--btn:#0F2E46;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
@@ -8683,6 +8731,7 @@ header.top .who b,header.top .who small{overflow:hidden;text-overflow:ellipsis;w
 .side a{display:flex;align-items:center;padding:0 14px;color:#3D4550;text-decoration:none;font-size:0.9375rem;border-bottom:3px solid transparent;min-height:56px}
 .side a:hover{color:var(--ink);background:var(--gray-light)}
 .side a.on{color:var(--red);border-bottom-color:var(--red);font-weight:700}
+header.top .inst{background:var(--teal);color:var(--teal-ink);border:0;border-radius:999px;padding:4px 14px;min-height:36px;font-weight:700;font-size:.875rem;font-family:inherit;cursor:pointer}header.top .inst[hidden]{display:none}
 .navcnt{display:inline-block;min-width:22px;text-align:center;background:var(--accent);color:var(--accent-ink);border-radius:11px;font-size:0.8125rem;font-weight:700;padding:0 6px;margin-inline-start:6px;line-height:20px}
 .newsbox{background:#fff;border:2px solid #D92D20;border-radius:14px;padding:.8rem 1rem;margin:0 0 1rem}.newsbox h2{margin:0 0 .4rem;font-size:1.125rem}.newsbox ul{list-style:none;margin:0;padding:0}.newsbox li{padding:.5rem 0;border-top:1px solid #EEF0F3;overflow-wrap:anywhere}.newsbox li:first-child{border-top:0}.newsbox small{color:#4A5260}.newsbox .nw{background:#FEE4E2;color:#912018;border-radius:99px;padding:.1rem .6rem;font-size:.8125rem;font-weight:700;white-space:nowrap}.newsbox summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
 .navcnt.news{background:#D92D20;color:#fff;box-shadow:0 0 0 2px #fff}
@@ -8846,6 +8895,7 @@ header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;bord
 {% else %}<b class="site-name">{{ brand }}</b>{% endif %}
 {% if side or app_admin_url %}<nav class="side" aria-label="תפריט האתר">{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt{{ ' news' if it['news'] }}"{% if it['news'] %} role="img" aria-label="יש עדכון, {{ it['count'] }}" title="יש עדכון"{% endif %}>{{ it['count'] if it['count'] < 100 else '99+' }}</span>{% endif %}</a>{% endfor %}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
+<button type="button" class="inst" data-install hidden>התקנת האפליקציה</button>
 <div class="fsz" role="group" aria-label="גודל טקסט"><button type="button" onclick="fsStep(-1)" title="הקטנת טקסט" aria-label="הקטנת טקסט">א-</button><button type="button" class="big" onclick="fsStep(1)" title="הגדלת טקסט" aria-label="הגדלת טקסט">א+</button></div>
 <script>function fsStep(d){var h=document.documentElement,c=parseInt(h.getAttribute("data-fs")||(matchMedia("(max-width:640px)").matches?"2":"3"),10),n=Math.max(1,Math.min(5,c+d));h.setAttribute("data-fs",n);try{localStorage.setItem("fs",n)}catch(e){}}</script>
 <div class="meout">{% if me_name %}<div class="who" title="מחובר כעת: {{ me_name }}{% if me_role %} · {{ me_role }}{% endif %}"><b>{{ me_name }}</b>{% if me_role %}<small>{{ me_role }}</small>{% endif %}</div>{% endif %}
@@ -8949,6 +8999,7 @@ document.addEventListener("click",function(e){var a=e.target.closest&&e.target.c
 if(!a||a.dataset.busy)return;a.dataset.busy="1";var was=a.textContent;a.textContent="מכין את הקובץ, כמה שניות...";a.setAttribute("aria-busy","true");
 setTimeout(function(){a.textContent=was;a.removeAttribute("aria-busy");delete a.dataset.busy;},6000);});
 </script>
+""" + INSTALL_SCRIPT + """
 </body></html>"""
 
 
@@ -9329,6 +9380,50 @@ def dedupe_strip(site_id):
 .dtabs a .n{font-weight:700}.dtabs a.zero .n{color:var(--gray);font-weight:400}
 </style><nav class="dtabs" aria-label="כפילויות ואיחוד"><b class="t">כפילויות ואיחוד</b>{% for t in tabs %}<a href="{{ t.url }}"{% if t.ep == current %} aria-current="page"{% endif %}{% if t.n == 0 %} class="zero"{% endif %}>{{ t.label }}{% if t.n is not none %} <span class="n">{{ t.n }}</span>{% endif %}</a>{% endfor %}</nav>""",
                                   tabs=tabs, current=current)
+
+
+OFFLINE_HTML = ('<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1"><title>אין חיבור לאינטרנט</title>'
+                '<body style="font-family:system-ui,Arial,sans-serif;background:#EEF5FA;color:#0F2233;margin:0;'
+                'display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center">'
+                '<div style="padding:24px"><h1 style="color:#0F2E46">אין חיבור לאינטרנט</h1>'
+                '<p>האפליקציה צריכה חיבור כדי להציג את הנתונים. כשהחיבור יחזור, לוחצים על "נסו שוב".</p>'
+                '<p><button onclick="location.reload()" style="background:#0F2E46;color:#fff;border:0;'
+                'border-radius:999px;padding:10px 22px;font-size:1rem">נסו שוב</button></p></div></body></html>')
+
+
+@app.route("/manifest.webmanifest")
+def pwa_manifest():
+    """What the phone or computer needs to install the site as an app: name, icon, colours, opening page."""
+    icons = [{"src": f"/static/icons/{n}", "sizes": f"{px}x{px}", "type": "image/png", "purpose": purpose}
+             for n, px, purpose in (("icon-192.png", 192, "any"), ("icon-512.png", 512, "any"),
+                                    ("maskable-192.png", 192, "maskable"), ("maskable-512.png", 512, "maskable"))]
+    body = json.dumps({"id": "/", "name": APP_NAME, "short_name": APP_SHORT_NAME, "lang": "he", "dir": "rtl",
+                       "start_url": "/", "scope": "/", "display": "standalone",
+                       "background_color": "#EEF5FA", "theme_color": "#0F2E46", "icons": icons},
+                      ensure_ascii=False)
+    resp = app.response_class(body, mimetype="application/manifest+json")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/sw.js")
+def pwa_service_worker():
+    """The installed app's helper in the browser. It keeps nothing of the site's data: every page still comes from
+    the server. Only when there is no connection at all does a page open show a short "אין חיבור" notice."""
+    js = ("const VERSION = " + json.dumps(SW_VERSION) + ";\n"
+          "const OFFLINE = " + json.dumps(OFFLINE_HTML, ensure_ascii=False) + ";\n"
+          "self.addEventListener('install', () => self.skipWaiting());\n"
+          "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\n"
+          "self.addEventListener('fetch', (e) => {\n"
+          "  if (e.request.mode !== 'navigate') return;\n"
+          "  e.respondWith(fetch(e.request).catch(() => new Response(OFFLINE, "
+          "{headers: {'Content-Type': 'text/html; charset=utf-8'}})));\n"
+          "});\n")
+    resp = app.response_class(js, mimetype="text/javascript")
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["Service-Worker-Allowed"] = "/"
+    return resp
 
 
 def page(title, body, **ctx):
