@@ -17302,8 +17302,8 @@ TODAY_TPL = """
 .td .tr .no{flex:none;font-weight:700;color:var(--brand,#1D4E89);font-size:0.875rem;min-width:4.5rem}
 .td .tr .mt{display:block;color:var(--gray);font-size:.875rem;margin-top:2px;overflow-wrap:anywhere}.td .tr .mt .hot{color:#A61B1B;font-weight:600}.td .tr .mt .warm{color:#8A3F00;font-weight:600}
 .td .tr .mt .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-inline-end:4px}
-.td .tr .wh{flex:0 0 9rem;min-width:0;font-size:.9375rem;overflow-wrap:anywhere}.td .tr .wh small{display:block;color:var(--gray);font-size:.875rem}.td .tr .tx p{font-weight:600}
-@container (max-width:27rem){.td .tr{flex-wrap:wrap;gap:2px 10px}.td .tr .tx{flex-basis:100%}.td .tr .wh{flex:1 1 100%}.td .tr .wh small{display:inline;margin-inline-start:6px}}
+.td .tr .wh{flex:0 0 9rem;min-width:0;font-size:.9375rem;overflow-wrap:anywhere}.td .tr .wh small{display:block;color:var(--gray);font-size:.875rem}.td .tr .wh small .sep{display:none}.td .tr .tx p{font-weight:600}
+@container (max-width:27rem){.td .tr{flex-wrap:wrap;gap:2px 10px}.td .tr .tx{flex-basis:100%}.td .tr .wh{flex:1 1 100%}.td .tr .wh small{display:inline;margin-inline-start:0}.td .tr .wh small .sep{display:inline}}
 .td .tg{container-type:inline-size}
 .td ul.quiet{list-style:none;margin:0;padding:0;color:var(--gray);font-size:.9375rem}.td ul.quiet li{padding:4px 0}.td ul.quiet li::before{content:"✓";color:#1E7A46;font-weight:700;margin-inline-end:8px}
 .td .tr .tx{flex:1;min-width:0}
@@ -17330,7 +17330,7 @@ TODAY_TPL = """
 {% for x in g.links or [] %}<a class="lk"{% if x.url %} href="{{ x.url }}"{% endif %}><span>{{ x.name }}</span>{% if x.hot %}<span class="c hot">{{ x.hot }}</span>{% endif %}{% if x.n is defined %}<b>{{ x.n }}</b>{% endif %}</a>{% endfor %}
 {% for r in g.rows[:shown] %}<a class="tr" href="{{ r.url }}"><span class="tx"><p>{{ r.title or r.t['text'] }}</p>
 <span class="mt">{% if r.block == 'yes' %}<span class="pill blk">עלולה לעכב</span> {% elif r.block %}<span class="pill blk-q">אולי מעכבת</span> {% endif %}{{ r.t|pubno }}{% if r.note %} · <span class="{{ 'hot' if g.key in ('late','untreated') else ('warm' if g.key in ('approve','returned','reminders') else '') }}">{{ r.note }}</span>{% endif %}{% if r.site %} · <i class="dot" style="background:{{ r.color }}"></i>{{ r.site }}{% endif %}{% if r.t['topic'] %} · {{ r.t['topic']|ctopic }}{% endif %}{% if r.seen >= 3 %} · {{ r.seen }} פרוטוקולים{% endif %}</span></span>
-{% if r.who %}<span class="wh">{{ r.who }}{% if r.held and r.who != noone %}<small>{{ r.held }} ימים אצלו</small>{% endif %}</span>{% endif %}</a>
+{% if r.who %}<span class="wh"><bdi>{{ r.who }}</bdi>{% if r.held and r.who != noone %}<small><span class="sep" aria-hidden="true"> · </span><bdi>{{ r.held }} ימים אצלו</bdi></small>{% endif %}</span>{% endif %}</a>
 {% if r.block == 'suggest' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_blocks', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-blocks"><button name="value" value="1">כן, עלולה לעכב</button><button class="secondary" name="value" value="0">לא מעכבת</button></form>{% endif %}
 {% if g.key == 'reminders' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_reminder', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-reminders"><button name="action" value="clear">טופל, להסיר</button><a class="btn" href="{{ url_for('task_reminder', task_id=r.t['id'], next=request.path) }}">תזכורת חדשה</a></form>{% endif %}{% endfor %}
 {% if g.rows|length > shown and not g.waiting and g.more_url %}<a class="more" href="{{ g.more_url }}">ועוד {{ g.rows|length - shown }} ←</a>{% endif %}
