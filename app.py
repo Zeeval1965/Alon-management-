@@ -4420,21 +4420,25 @@ def task_recipients(site_id):
 # Main topics of a building site (the trades): each task of the decision index falls under one, by its topic first and
 # its wording second. A task none of them fits stays under its own (cleaned) topic name.
 MAIN_TOPICS = [
-    ("אלומיניום", ("אלומיניום", "חלון", "חלונות", "ויטרינ", "קיר מסך", "תריס", "זיגוג", "זכוכית")),  # not 'פרופיל': steel profiles (UPN, RHS) are skeleton
-    ("חשמל ותקשורת", ("חשמל", "תאורה", "לוח חשמל", "תקשורת", "אינטרקום", "מתח נמוך", "גופי תאורה", "שקעים")),
-    ("אינסטלציה", ("אינסטלציה", "אינסטלצ", "אנסטלצ", "ביוב", "צנרת", "ניקוז", "מרזב", "סניטרי", "מים חמים", "ברזים", "כיור", "אסלה")),
-    ("מיזוג ואוורור", ("מיזוג", "מזגן", "מזגנים", "vrf", "אוורור", "יניקה", "נידוף")),
-    ("כיבוי אש ובטיחות", ("ספרינקלר", "גילוי אש", "כיבוי", "בטיחות", "מטפים", "עשן")),
+    ("אלומיניום", ("אלומיניום", "אלומניום", "אלמניום", "חלון", "חלונות", "חלוננ", "ויטרינ", "קיר מסך", "תריס", "זיגוג", "זכוכית", "זגגות", "סקילייט", "סקיילייט", "רפפה", "צאלונ")),  # not 'פרופיל': steel profiles (UPN, RHS) are skeleton
+    ("חשמל ותקשורת", ("חשמל", "תאורה", "תאורת", "לוח חשמל", "תקשורת", "אינטרקום", "מתח נמוך", "גופי תאורה", "שקעים", "מתגים", "קודן", "פילר")),
+    ("אינסטלציה", ("אינסטלציה", "אינסטלצ", "אינסטצל", "אנסטלצ", "ביוב", "צנרת", "ניקוז", "מרזב", "סניטרי", "מים חמים", "ברזים", "כיור", "אסלה", "מפריד שומן", "קולטנים", "קוזי", "גקוזי", "משאבות חום", "חדרים רטובים")),
+    ("מיזוג ואוורור", ("מיזוג", "מזגן", "מזגנים", "vrf", "אוורור", "יניקה", "נידוף", "מפוח", "גדלי תעלות", "מעבים")),
+    ("כיבוי אש ובטיחות", ("ספרינקלר", "גילוי אש", "כיבוי", "בטיחות", "מטפים", "עשן", "מתזים", "דלת אש", "דלתות אש")),
     ("איטום", ("איטום", "רטיבות", "יריעות", "ביטומן", "הצפה")),
-    ("נגרות ודלתות", ("נגרות", "דלת", "דלתות", "ארון", "ארונות", "מטבח", "משקופ")),
-    ("מסגרות ומעקות", ("מסגרות", "מעקה", "מעקות", "פרגולה", "סורג")),
+    ("נגרות ודלתות", ("נגרות", "דלת", "דלתות", "ארון", "ארונות", "מטבח", "משקופ", "פירזול", "פרזול")),
+    ("מסגרות ומעקות", ("מסגרות", "מעקה", "מעקות", "פרגולה", "סורג", "גגונים", "מדרגות פנים", "מדרגות ספירליות")),
     ("מעליות", ("מעלית", "מעליות")),
-    ("שלד ובטון", ("שלד", "בטון", "יציקה", "יציקות", "ברזל", "תקרה", "תקרות", "קורה", "קורות", "רפסודה", "כלונס", "ממ\"ד", "ממד", "קירות", "פלדה", "rhs", "קונסטרוק")),
-    ("ריצוף וחיפוי", ("ריצוף", "אריח", "אריחים", "חיפוי", "אבן", "שיש", "קרמיקה")),
-    ("טיח, צבע וגבס", ("טיח", "צבע", "צביעה", "שפכטל", "גבס")),
-    ("פיתוח וחניה", ("פיתוח", "גינון", "חניה", "חניון", "כביש", "גדר", "מדרכה", "השקיה")),
+    ("שלד ובטון", ("שלד", "בטון", "יציקה", "יציקות", "ברזל", "תקרה", "תקרות", "קורה", "קורות", "רפסודה", "כלונס", "ממ\"ד", "ממד", "קירות", "פלדה", "rhs", "upn", "קונסטרוק", "קונסטרוצ", "קונסרוק", "קונסט", "סדק", "ריפים", "חפירה", "דיפון", "יועץ קרקע", "עגורן")),
+    ("ריצוף וחיפוי", ("ריצוף", "אריח", "אריחים", "חיפוי", "אבן", "שיש", "קרמיקה", "דקטון", "מפתן", "מפתנים", "פריסות", "פריסת", "פנל", "פאנל")),
+    ("טיח, צבע וגבס", ("טיח", "צבע", "צביעה", "שפכטל", "גבס", "גווני", "גוונים")),
+    ("פיתוח וחניה", ("פיתוח", "גינון", "חניה", "חניון", "כביש", "גדר", "מדרכה", "השקיה", "הסדרי תנועה", "עטלפים", "אגרונום")),
     ("שינויי דיירים", ("שינויי דיירים", "שינוי דיירים", "שינויים לדייר", "דייר", "דיירים")),
-    ("היתרים ורשויות", ("היתר", "עירייה", "עיריה", "טופס 4", "רשות", "תב\"ע", "מכון בקרה", "אכלוס")),
+    ("היתרים ורשויות", ("היתר", "עירייה", "עיריה", "טופס 4", "רשות", "תב\"ע", "מכון בקרה", "אכלוס", "רישוי")),
+    ("מיגון", ("מיגון", "מקלט", "פקע\"ר", "בורות קליטה")),
+    ("נגישות", ("נגישות", "מעלונ")),
+    ("לוחות זמנים והתארגנות", ("לוחות זמנים", "לוח זמנים", "לוח הזמנים", "בלוחות הזמנים", "גנט", "התארגנות")),
+    ("חריגים ותשלומים", ("חריג", "חריגים", "תקורות", "הצעת מחיר", "חשבון חלקי")),
 ]
 
 
@@ -4447,14 +4451,63 @@ def _topic_hits(text, words):
     return sum(1 for w in words if re.search(r"\s[והבלמשכ]{0,2}" + re.escape(w), t))
 
 
+def _lead_words(text, n=4):
+    """The first words of a task, past a number or a building's name: they usually say what it is about."""
+    text = re.sub(r"בית העמודים|התבור \d+|תבור \d+", " ", text or "")
+    return " ".join(re.findall(r"[A-Za-zא-ת][A-Za-zא-ת\"'״]*", text)[:n])
+
+
+def main_topic_scores(topic, text):
+    """[(points, main topic)], best first; a tie goes to the earlier in MAIN_TOPICS. A word in the topic, or one
+    that opens the task, counts three times; a word further on counts once."""
+    lead = _lead_words(text)
+    out = [(3 * _topic_hits(topic, words) + _topic_hits(text, words) + 2 * _topic_hits(lead, words), name)
+           for name, words in MAIN_TOPICS]
+    return sorted((x for x in out if x[0]), key=lambda x: -x[0])
+
+
 def main_topic_guess(topic, text):
-    """The main topic whose words the topic (counted three times) and the wording name most, or None when no word fits."""
-    best, score = None, 0
-    for name, words in MAIN_TOPICS:
-        n = 3 * _topic_hits(topic, words) + _topic_hits(text, words)
-        if n > score:
-            best, score = name, n
-    return best
+    """The main topic whose words the topic and the wording name most, or None when no word fits."""
+    scores = main_topic_scores(topic, text)
+    return scores[0][1] if scores else None
+
+
+# A row that is only a heading of the protocol ("שינויי דיירים", "היתר שינויים") and not a task: no topic of its own,
+# and every word is a heading's word.
+_HEADING_WORDS = set("שינוי שינויי דיירים היתר שינויים אדריכלות אדריכל תכנון ניהול חריגים לא מאושרים עבודות נוספות "
+                     "הגשה סעיפים היסטורים היסטוריים".split())
+
+
+def is_heading_task(t):
+    words = re.findall(r"[א-תA-Za-z0-9]+", t["text"] or "")
+    return not clean_topic(t["topic"] or "") and bool(words) and set(words) <= _HEADING_WORDS
+
+
+SAME_TOPICS = {"ביצוע": "קבלן"}  # one topic under two names, on every site (the user, 2026-12-26)
+TRADE_VIEW = "תחום "  # the site page's topic filter reads "תחום X" as the trade X
+
+
+def site_trades(site_id, tasks):
+    """task id -> the name it is forecast under: its trade once a manager approved one, else its topic. Rows that are
+    only a heading are left out: they come back in every protocol and are nothing that can get stuck."""
+    topic_of = site_topics(site_id, tasks)
+    return {t["id"]: t["main_topic_set"] if t["main_topic_set"] in MAIN_TOPIC_NAMES else topic_of[t["id"]]
+            for t in tasks if not is_heading_task(t)}
+
+
+def trades_waiting(site_id):
+    """The tasks no trade was approved for, each with the proposal from its wording: [{"t", "trade", "sure", "open"}].
+    Open tasks first, then the latest. sure = one trade leads the others; a tie, or no word at all, is for a person."""
+    open_names = set(task_status_names("open"))
+    out = []
+    for t in db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND COALESCE(status,'') != 'בוטלה' "
+                          "AND main_topic_set IS NULL ORDER BY id DESC", (site_id,)).fetchall():
+        if is_heading_task(t):
+            continue
+        scores = main_topic_scores(t["topic"], t["text"])
+        out.append({"t": t, "trade": scores[0][1] if scores else "", "open": t["status"] in open_names,
+                    "sure": bool(scores) and (len(scores) == 1 or scores[0][0] > scores[1][0])})
+    return sorted(out, key=lambda x: not x["open"])
 
 
 def task_main_topic(t, fallback=None):
@@ -6051,6 +6104,8 @@ TASK_CARD_TPL = """
 <form method="post" action="{{ url_for('task_blocks', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
 {% if c.block != 'yes' %}<button class="{{ 'primary' if c.block else 'secondary' }}" name="value" value="1">{{ 'כן, עלולה לעכב' if c.block else 'סמן: עלולה לעכב' }}</button>{% endif %}
 {% if c.block %}<button class="secondary" name="value" value="0">{{ 'הסר את הסימון' if c.block == 'yes' else 'לא מעכבת' }}</button>{% endif %}</form>{% endif %}
+{% if manage %}<h2 class="tk-h">תחום</h2>
+<form method="post" class="tk-row" action="{{ url_for('task_main_topic_set', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ here }}"><select name="main" aria-label="תחום" required><option value="">לא נקבע</option>{% for n in trade_names %}<option value="{{ n }}"{% if n == t['main_topic_set'] %} selected{% endif %}>{{ n }}</option>{% endfor %}</select> <button class="secondary">שמירה</button></form>{% endif %}
 {% if c.floors %}<h2 class="tk-h">בניין וקומה</h2>
 <form method="post" action="{{ url_for('task_place', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
 {% if c.floors|length > 1 %}<select name="building" aria-label="בניין"><option value="">בלי בניין</option>{% for b, x in c.floors.items() %}<option value="{{ b }}"{% if b == c.place.building %} selected{% endif %}>{{ x.label }}</option>{% endfor %}</select>{% endif %}
@@ -6107,7 +6162,7 @@ def task_view(task_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (t["site_id"],)).fetchone()
     back = _card_back(t)
     here = url_for("task_view", task_id=task_id, next=back)  # what is saved on the card keeps the way back
-    return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, s=s, c=task_card_data(t, me),
+    return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, s=s, c=task_card_data(t, me), trade_names=[n for n, _ in MAIN_TOPICS],
                 manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
                 live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(),
                 sclass=STATUS_CLASS, here=here, back=back, defer_status=DEFERRED_STATUS, defer_label=defer_label,
@@ -9090,7 +9145,7 @@ SITE_HUB = [
     ("מעקב ורצף לאורך פרוטוקולים", [
         ("הכנה לישיבה הבאה", "next_meeting_view", "סדר יום לפי נושא, מהדחוף ביותר, להדפסה", None),
         ("לוח התקדמות לפי נושא", "progress_board", "חדשות, ממשיכות ונסגרו מול הפרוטוקול הקודם", None),
-        ("זיהוי נושאים", "topic_model_view", "הצעות: פירוק נושאים גדולים, נושא למשימות בלי נושא, משימות חדשות", None),
+        ("זיהוי נושאים", "topic_model_view", "תחום לכל משימה, פירוק נושאים גדולים, משימות חדשות", None),
         ("סיכומי נושא", "topic_summaries_view", "סעיפים שנשמרו כמסמך עם כותרת, להורדה כ-PDF", None),
         ("חוטי נושא", "topic_threads_view", "כל ההיסטוריה של נושא אחד", None),
     ]),
@@ -10830,6 +10885,9 @@ def site_view(site_id):
     for t in tasks:
         mentions[topic_of[t["id"]]] += seen_n.get(t["id"], 1)
     topic = (request.args.get("topic") or "").strip()
+    picked = topic_of  # what the topic filter compares with: the topics, or the trades for a link from the forecast
+    if topic.startswith(TRADE_VIEW):
+        picked = {tid: TRADE_VIEW + n for tid, n in site_trades(site_id, tasks).items()}
     topic_cards = [{"name": n, "mentions": c, "open": topic_open.get(n, 0), "on": n == topic,
                     "url": url_for("site_view", site_id=site_id, f=f, topic=n, sort=sort or None) + "#open-h"}
                    for n, c in sorted(mentions.items(), key=lambda x: (-x[1], x[0]))]
@@ -10842,7 +10900,7 @@ def site_view(site_id):
     for c in ball_cards:
         c["on"] = c["key"] == who
     keep = dict((k, ids) for k, _, ids in filters)[f]
-    shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or topic_of[t["id"]] == topic)
+    shown_t = [t for t in open_t if (keep is None or t["id"] in keep) and (not topic or picked.get(t["id"]) == topic)
                and (not who or holders[t["id"]]["key"] == who)]
     # Tenant changes are never merged; inside the topic they are split by building and apartment.
     unit, unit_links = (request.args.get("unit") or "").strip(), []
@@ -10856,7 +10914,7 @@ def site_view(site_id):
         if unit:
             shown_t = [t for t in shown_t if tenant_unit(t["text"]) == ("" if unit == "-" else unit)]
     # the counts are of the topic being looked at, so a chip never promises tasks the list will not show
-    in_topic = [t for t in open_t if not topic or topic_of[t["id"]] == topic]
+    in_topic = [t for t in open_t if not topic or picked.get(t["id"]) == topic]
     filter_links = [{"key": k, "label": lbl, "on": k == f,
                      "n": len(in_topic) if ids is None else sum(1 for t in in_topic if t["id"] in ids),
                      "url": url_for("site_view", site_id=site_id, f=k, topic=topic or None, sort=sort or None)} for k, lbl, ids in filters]
@@ -11272,7 +11330,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         open_attachable={t["id"] for t in open_t if _can_edit_task_files(current_contact(), t)},
         can_manage=can_manage, week=week_targets(site_id) if can_manage else [], worker_first=worker_first, awaiting=awaiting, invoice_wanted=invoice_wanted, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, topic_open_n=len(in_topic),
-        topic_rest=sorted((t for t in tasks if topic and topic_of.get(t["id"]) == topic and t["id"] not in {o["id"] for o in open_t}),
+        topic_rest=sorted((t for t in tasks if topic and picked.get(t["id"]) == topic and t["id"] not in {o["id"] for o in open_t}),
                           key=lambda t: (t["closed_at"] or t["created_at"] or "", t["id"]), reverse=True),
         f_label=next(lbl for k, lbl, _ in filters if k == f), all_url=url_for("site_view", site_id=site_id, f="all", topic=topic or None, sort=sort or None) + "#open-h", page_t=page_t, page_no=page_no, pages=pages, shown_n=len(shown_t), shown_sub_n=sum(len(sub_of.get(t["id"], [])) for t in shown_t),
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
@@ -12120,9 +12178,10 @@ def site_topics(site_id, tasks):
     reads = [{"id": t["id"], "topic": (t["topic_set"] if "topic_set" in t.keys() and t["topic_set"] else t["topic"]) or "",
               "text": t["text"] or ""} for t in tasks]
     apply_topic_pairs(site_id, reads)
-    return {r["id"]: _topic_label(r) for r in reads}
+    return {r["id"]: SAME_TOPICS.get(_topic_label(r), _topic_label(r)) for r in reads}
 
 
+TRADE_ROWS = 40  # tasks shown at once for a trade
 TOPIC_MODEL_RECENT = 4  # "keeps coming back" = mentioned in at least 2 of the latest 4 protocols
 
 
@@ -12168,6 +12227,20 @@ def topic_model_view(site_id):
                     done += db().execute("UPDATE tasks SET topic_set=? WHERE id=? AND site_id=?", (topic, int(raw), site_id)).rowcount
             _log_intake(site_id, "סידור נושאים", f"נושא נקבע ל-{done} משימות ללא נושא, על ידי {who}")
             flash(f"נקבע נושא ל-{done} משימות")
+        elif action == "set_trades":
+            done = 0
+            for raw in request.form.getlist("task"):
+                trade = request.form.get(f"trade_{raw}")
+                if raw.isdigit() and trade in MAIN_TOPIC_NAMES:
+                    done += db().execute("UPDATE tasks SET main_topic_set=? WHERE id=? AND site_id=?", (trade, int(raw), site_id)).rowcount
+            _log_intake(site_id, "תחום למשימות", f"תחום אושר ל-{done} משימות, על ידי {who}")
+            flash(f"אושר תחום ל-{done} משימות" if done else "לא נשמר: צריך לסמן משימה ולבחור לה תחום.")
+        elif action == "sure_trades":
+            sure = [x for x in trades_waiting(site_id) if x["sure"]]
+            for x in sure:
+                db().execute("UPDATE tasks SET main_topic_set=? WHERE id=?", (x["trade"], x["t"]["id"]))
+            _log_intake(site_id, "תחום למשימות", f"תחום אושר ל-{len(sure)} משימות לפי ההצעה הברורה, על ידי {who}")
+            flash(f"אושר תחום ל-{len(sure)} משימות. אפשר לשנות תחום בכרטיס המשימה.")
         elif action == "pair":
             variant, canonical = (request.form.get("variant") or "").strip(), (request.form.get("canonical") or "").strip()
             if not variant or not canonical or variant == canonical:
@@ -12238,7 +12311,7 @@ def topic_model_view(site_id):
         occ.append((r["meeting_id"], name, r["text"]))
     open_by_topic = Counter(topic_of[t["id"]] for t in rows if t["status"] in open_names)
     splits = model.split_proposals()
-    untopiced = model.untopiced_proposals()
+    trades = trades_waiting(site_id)
     spelling = model.spelling_proposals(known)
     new_tasks = topic_model.new_task_proposals(occ, open_by_topic, recent)
     all_topics = sorted(model.topic_words)
@@ -12255,11 +12328,25 @@ def topic_model_view(site_id):
 <p class="note">ההצעות מחושבות מכל הפרוטוקולים של האתר, לפי מילים וצירופים שחוזרים בנוסח המשימות. שום דבר לא משתנה בלי אישור שלך.
 נושא שנקבע כאן נשמר ליד הנושא שבפרוטוקול: הוא קובע את כרטיסי הנושאים והסינון, והנושא המקורי ממשיך לזהות את המשימה בפרוטוקולים הבאים.</p>
 <nav class="waiting tmnav">
+<a href="#trades"><b class="warm">{{ trades|length }}</b><span>משימות שמחכות לתחום</span></a>
 <a href="#split"><b class="warm">{{ splits|length }}</b><span>נושאים גדולים לפירוק</span></a>
-<a href="#none"><b class="warm">{{ untopiced|length }}</b><span>משימות בלי נושא עם הצעה</span></a>
 <a href="#spell"><b class="warm">{{ spelling|length }}</b><span>נושאים שנכתבו אחרת</span></a>
 <a href="#new"><b class="warm">{{ new_tasks|length }}</b><span>הצעות למשימות חדשות</span></a>
 <a href="#loose"><b class="hot">{{ loose|length }}</b><span>תתי-משימות שחוברו בלי קשר</span></a></nav>
+
+<h2 id="trades">תחום לכל משימה</h2>
+{% if trades %}{% set n_sure = trades|selectattr('sure')|list|length %}
+<p class="note">התחום אומר במה מדובר (אינסטלציה, אלומיניום...), והניבוי משתמש בו במקום "קבלן" או "אדריכל". הנושא שבפרוטוקול לא משתנה. {% if trades|length > trade_rows %}מוצגות {{ trade_rows }} הראשונות מתוך {{ trades|length }}, {% endif %}הפתוחות קודם.</p>
+{% if n_sure %}<form method="post"><input type="hidden" name="action" value="sure_trades"><input type="hidden" name="back" value="trades">
+<p><button class="primary" onclick="return confirm('לאשר את התחום המוצע ל-{{ n_sure }} משימות, גם אלה שלא מוצגות כאן? אפשר לשנות אחר כך בכרטיס של כל משימה.')">אישור כל {{ n_sure }} ההצעות הברורות</button></p></form>{% endif %}
+<form method="post"><input type="hidden" name="action" value="set_trades"><input type="hidden" name="back" value="trades">
+<table class="cards"><tr><th>אישור</th><th>משימה</th><th>נושא בפרוטוקול</th><th>תחום</th></tr>
+{% for x in trades[:trade_rows] %}<tr><td data-label="אישור"><input type="checkbox" name="task" value="{{ x.t['id'] }}"{% if x.sure %} checked{% endif %} aria-label="אישור"></td>
+<td data-label="משימה"><a href="{{ url_for('task_view', task_id=x.t['id'], next=url_for('topic_model_view', site_id=s['id'])) }}">{{ x.t['public_no']|pubno }}</a> · {{ (x.t['text'] or '')|truncate(160) }}{% if x.open %} <span class="pill s-open">{{ x.t['status'] }}</span>{% endif %}</td>
+<td data-label="נושא בפרוטוקול">{{ x.t['topic'] or 'אין' }}</td>
+<td data-label="תחום"><select name="trade_{{ x.t['id'] }}" aria-label="תחום"><option value="">לבחור…</option>{% for n in trade_names %}<option value="{{ n }}"{% if n == x.trade %} selected{% endif %}>{{ n }}</option>{% endfor %}</select>{% if x.trade and not x.sure %}<br><span class="note">לא בטוח, כדאי לבדוק</span>{% endif %}</td></tr>{% endfor %}</table>
+<p><button class="primary">שמירת התחומים למסומנות</button></p></form>
+{% else %}<p class="note">לכל המשימות אושר תחום.</p>{% endif %}
 
 <h2 id="loose">תתי-משימות שחוברו בלי קשר</h2>
 <p class="note">משימות שחוברו אוטומטית כתת-משימה רק כי הנושא שלהן זהה (למשל "קבלן"), בלי קשר בנוסח. שחרור הופך אותן למשימות עצמאיות; הסטטוס, האחראי וההיסטוריה נשמרים, והן לא יחוברו שוב אוטומטית.</p>
@@ -12282,16 +12369,6 @@ def topic_model_view(site_id):
 <p class="tmact"><button class="danger" name="merge" value="1" onclick="return confirm('לאחד את כל המשימות המסומנות למשימה אחת? הוותיקה נשארת, והאחרות מצטרפות אליה עם כל ההיסטוריה. אין כפתור לביטול.')">איחוד המסומנות למשימה אחת</button> <span class="note">הוותיקה נשארת, האחרות מצטרפות אליה עם ההיסטוריה</span></p></form></details>{% endfor %}
 </div>{% else %}<p class="note">אין נושא גדול שאפשר לפרק.</p>{% endfor %}
 
-<h2 id="none">משימות בלי נושא</h2>
-{% if untopiced %}<form method="post"><input type="hidden" name="action" value="set_each"><input type="hidden" name="back" value="none">
-<table class="cards"><tr><th>אישור</th><th>משימה</th><th>נושא מוצע</th><th>למה</th></tr>
-{% for u in untopiced %}<tr><td data-label="אישור"><input type="checkbox" name="task" value="{{ u.id }}"{% if u.strong %} checked{% endif %} aria-label="אישור"></td>
-<td data-label="משימה">{{ by_id[u.id]['public_no']|pubno }} · {{ by_id[u.id]['text'] }}</td>
-<td data-label="נושא מוצע"><input name="topic_{{ u.id }}" value="{{ u.topic }}" list="tm-topics" aria-label="נושא">{% if u.alt %}<br><span class="note">או: {{ u.alt }}</span>{% endif %}</td>
-<td data-label="למה"><span class="note">{{ u.why|join(', ') }}</span></td></tr>{% endfor %}</table>
-<p><button class="primary">שמירת הנושאים למסומנות</button></p></form>
-{% else %}<p class="note">אין משימות בלי נושא שיש להן הצעה.</p>{% endif %}
-
 <h2 id="spell">אותו נושא בכתיב אחר</h2>
 {% for p in spelling %}<div class="tmpair"><span><b>{{ p.canonical }}</b> ({{ p.n_canonical }} משימות) · <b>{{ p.variant }}</b> ({{ p.n_variant }} משימות)</span>
 <span class="tmbtns"><form method="post"><input type="hidden" name="back" value="spell"><input type="hidden" name="action" value="pair"><input type="hidden" name="variant" value="{{ p.variant }}"><input type="hidden" name="canonical" value="{{ p.canonical }}"><button class="primary">לחבר בשם "{{ p.canonical }}"</button></form>
@@ -12311,7 +12388,7 @@ def topic_model_view(site_id):
 <style>.tmnav{margin-top:10px}.tmrow{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--gray-light)}
 .tmact{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.tmact label{display:flex;flex-direction:column;gap:4px}
 .tmpair{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:8px 0}.tmpair form{margin:0}.tmbtns{display:flex;flex-wrap:wrap;gap:6px}</style>
-""", s=s, splits=splits, untopiced=untopiced, spelling=spelling, new_tasks=new_tasks, by_id=by_id,
+""", s=s, splits=splits, trades=trades, trade_rows=TRADE_ROWS, trade_names=[n for n, _ in MAIN_TOPICS], spelling=spelling, new_tasks=new_tasks, by_id=by_id,
         all_topics=all_topics, recent_n=len(recent), loose=loose)
 
 
@@ -15885,10 +15962,10 @@ def next_processes(site_id, pvp=None, fc=None):
     the schedule not yet paid, earliest in the contract order first."""
     tasks = db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall()
     if fc is None:
-        topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+        topic_of = site_trades(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
         fc = topic_forecast(site_id, tasks, topic_of)
     else:
-        topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+        topic_of = site_trades(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
     hist = approved_history(site_id)
     if not hist:
         return []
@@ -16981,10 +17058,10 @@ def supervisor_board(site_id):
     parties = Counter(holders[t["id"]]["key"] for t in open_t)
     party_links = [{"key": k, "n": n, "url": sv(f="all", who=k)}
                    for k, n in sorted(parties.items(), key=lambda x: (x[0] == BALL_NOONE, -x[1], x[0]))]
-    topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+    topic_of = site_trades(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
     fc = topic_forecast(site_id, tasks, topic_of)
     for t in fc["now"]:
-        t["url"] = sv(f="all", topic=t["name"])
+        t["url"] = sv(f="all", topic=TRADE_VIEW + t["name"])
     watch = {"gone": [], "paid_open": []}
     if fc["topic_codes"]:
         pending = {r[0] for r in db().execute(
@@ -17023,6 +17100,7 @@ def supervisor_board(site_id):
 {% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
 <div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
 
+{% if trades_n %}<a href="{{ url_for('topic_model_view', site_id=s['id']) }}#trades" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin:10px 0">{{ 'משימה אחת מחכה' if trades_n == 1 else trades_n ~ ' משימות מחכות' }} לאישור תחום, כדי שהניבוי יאמר במה מדובר<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 <h2 id="fc-h">נושאים שצפויים להיתקע בישיבה הבאה <span class="note">{% if fc.kind %}פרוטוקולי {{ fc.kind }}{% endif %}</span></h2>
 {% if fc.now %}<div class="panel">{% for t in fc.now %}<div class="crow"><div class="ct"><a href="{{ t.url }}"><b>{{ t.name }}</b></a><div class="chips2">{% for r in t.reasons %}<span class="c2 hot">{{ r }}</span>{% endfor %}</div></div><span class="cd" title="ציון">{{ t.score }}</span></div>{% endfor %}</div>
 <p class="note">הציון: כל משימה פתוחה שוקלת את מספר הפרוטוקולים שעברה, ועוד 2 אם היעד שלה נדחה בפרוטוקול האחרון ו-1 אם היעד עבר. משימה חדשה עוד לא נחשבת תקועה.{% if fc.topic_codes %} לפי החשבונות ששולמו: עוד 2 לנושא שהסעיף שלו הבא בתור (לפי סדר לוח הזמנים), ו-1 לנושא שהעבודה בו משולמת עכשיו או שהפסיקה להתקדם. התאריכים של לוח הזמנים לא משמשים, רק הסדר.{% endif %}</p>
@@ -17054,7 +17132,7 @@ def supervisor_board(site_id):
 {% if c.missed %}<div class="chips2"><small class="note">נתקעו ולא נצפו:</small>{% for t in c.missed[:6] %}<span class="c2 hot">{{ t }}</span>{% endfor %}{% if c.missed|length > 6 %}<small class="note">ועוד {{ c.missed|length - 6 }}</small>{% endif %}</div>{% endif %}</div></div>{% endfor %}</div>
 {% else %}<p class="note">צריך לפחות {{ min_hist + 1 }} פרוטוקולים מאותו סוג כדי לבדוק.</p>{% endif %}
 </div>""", s=s, tiles=tiles, crit=crit, crit_shown=BOARD_CRITICAL_SHOWN, crit_seen=CRITICAL_SEEN,
-                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, awaiting=awaiting, watch=watch, chapters_wait=chapters_wait, due=invoice_due(site_id),
+                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, trades_n=len(trades_waiting(site_id)), awaiting=awaiting, watch=watch, chapters_wait=chapters_wait, due=invoice_due(site_id),
                 min_hist=BOARD_MIN_HISTORY)
 
 
@@ -17277,10 +17355,10 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    "rows": [row(t, f"לא הוזכרה {untreated[t['id']]} פרוטוקולים") for t in unt], "n": len(unt),
                    "more_url": sv("untreated")})
     if with_forecast:
-        topic_of = site_topics(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+        topic_of = site_trades(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
         fc = topic_forecast(site_id, tasks, topic_of)
         topics = [{"name": x["name"], "reasons": x["reasons"], "score": x["score"],
-                   "url": url_for("site_view", site_id=site_id, f="all", topic=x["name"]) + "#open-h"} for x in fc["now"]]
+                   "url": url_for("site_view", site_id=site_id, f="all", topic=TRADE_VIEW + x["name"]) + "#open-h"} for x in fc["now"]]
         n_who = Counter(holders[t["id"]]["key"] for t in open_t if t["id"] not in parked)
         late_who = Counter(holders[t["id"]]["key"] for t in late)
         groups.append({"key": "ball", "title": "אצל מי הכדור", "why": "מי צריך לפעול עכשיו במשימות הפתוחות", "rows": [],

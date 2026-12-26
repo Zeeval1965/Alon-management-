@@ -325,13 +325,13 @@ class MainTopicTests(InboxSeed):
         self.assertEqual(A.main_topic_guess("ביצוע", "איטום : פרט איטום לרפסודה אושרה על ידי הפיקוח"), "איטום")
         self.assertEqual(A.main_topic_guess("ביצוע", "RHS : הקונסטרוקטור אישר שינוי פרופיל RHS 250 בקומת מרתף"), "שלד ובטון")
         self.assertEqual(A.main_topic_guess("מעלית", "09.03.26 - אושר חריג תעליות"), "מעליות")
-        self.assertIsNone(A.main_topic_guess("ביצוע", "אושר לוח הזמנים המעודכן"))
+        self.assertIsNone(A.main_topic_guess("ביצוע", "אושר הנוסח המעודכן"))
 
     def test_chosen_main_topic_is_kept_and_used_by_the_index(self):
         with A.app.app_context():
             qid = A.db().execute(
                 "INSERT INTO admin_queue(site_id, meeting_id, reason, item_json, status) VALUES (1,?,'x',?,'פתוח')",
-                (self.m, json.dumps({"task": "אושר לוח הזמנים המעודכן של הקבלן", "topic": "ביצוע", "number": "9"},
+                (self.m, json.dumps({"task": "אושר הנוסח המעודכן של הקבלן", "topic": "ביצוע", "number": "9"},
                                     ensure_ascii=False))).lastrowid
             A.db().commit()
         c = self.login("sup@test")
@@ -352,7 +352,7 @@ class IndexUnsureTests(InboxSeed):
     def test_unsure_main_topic_is_marked_in_the_index_and_fixed_there(self):
         with A.app.app_context():
             tid = A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status, assignee_text) "
-                                 "VALUES (1,'2026-05-24#9','ביצוע','אושר לוח הזמנים המעודכן של הקבלן','החלטה','קבלן')").lastrowid
+                                 "VALUES (1,'2026-05-24#9','ביצוע','אושר הנוסח המעודכן של הקבלן','החלטה','קבלן')").lastrowid
             A.db().commit()
         c = self.login("sup@test")
         h = c.get("/sites/1/recipients?who=" + "קבלן").get_data(as_text=True)
