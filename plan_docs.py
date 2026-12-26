@@ -96,7 +96,7 @@ OLD_FOLDERS = ("old", "ישן", "ארכיון", "archive")
 ENDPOINTS = ("plans_view", "plan_file", "plan_upload", "plan_doc_view", "plan_doc_action", "plan_review", "plan_decide", "plan_note_approve", "plans_approve",
              "plan_edition_file", "plan_settings", "plan_scan", "plans_reading", "plan_intake_view", "plan_retry", "plan_stop",
              "plan_list", "plan_list_file", "plan_open", "plan_sheet", "plan_beside", "plan_sheet_state", "plan_tile", "drive_connect", "drive_disconnect",
-             "checks_view", "check_view", "check_act", "check_pdf", "check_cut_image", "check_state", "check_frame")
+             "checks_view", "checks_gather", "check_view", "check_act", "check_pdf", "check_cut_image", "check_state", "check_frame")
 MANAGER_PAGES = ("plan_review", "plan_settings", "plan_intake_view", "checks_view", "check_view", "check_pdf", "check_cut_image", "check_state", "check_frame")
 READERS = 1            # files read at the same time; the site runs on the same small server
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again

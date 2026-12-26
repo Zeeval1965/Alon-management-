@@ -38,7 +38,6 @@ CREATE TABLE IF NOT EXISTS plan_codes (  -- where each code stands in a file, fo
   sha256 TEXT PRIMARY KEY, found TEXT NOT NULL
 );
 """
-ENDPOINTS = ("checks_view", "check_view", "check_act", "check_pdf", "check_cut_image", "check_state", "check_frame")
 TABS = (("open", "לטיפול"), ("sent", "נשלחו"), ("closed", "נסגרו"))
 WAIT_DAYS = 7      # a document that was sent this long ago with no answer is shown on "היום" again
 MOST_PLANS = 12    # plans of the building that are looked at for one document
@@ -106,21 +105,30 @@ def _open_doc(site_id, doc_id, edition):
     return row["id"]
 
 
-def sync(site_id):
-    """Every question about a plan that waits in an open task is in a document."""
-    d, closed = P.db(), P.core.CLOSED_STATUSES
-    rows = d.execute("""SELECT i.* FROM plan_issues i JOIN plan_docs p ON p.id=i.doc_id WHERE i.site_id=? AND i.status='open' AND p.cancelled_at IS NULL
+def _outside(site_id):
+    """[(remark, its edition)]: what was found in the site's plans, still waits, and is in no document. What a supervisor
+    approved, what a later edition corrected and what a closed task asked does not wait."""
+    d, closed, out = P.db(), P.core.CLOSED_STATUSES, []
+    rows = d.execute("""SELECT i.* FROM plan_issues i JOIN plan_docs p ON p.id=i.doc_id WHERE i.site_id=? AND i.status IN ('open','note') AND p.cancelled_at IS NULL
                         AND NOT EXISTS (SELECT 1 FROM check_items c WHERE c.doc_id=i.doc_id AND c.key=i.key) ORDER BY i.id""", (site_id,)).fetchall()
     for r in rows:
-        if R.about_version(r["key"], r["text"]):
-            continue
         t = P._task_of(r["task_id"]) if r["task_id"] else None
-        e = _edition_now(r["doc_id"]) or d.execute("SELECT * FROM plan_editions WHERE id=?", (r["edition_id"],)).fetchone()
-        if t is None or t["status"] in closed or e is None:
-            continue
-        own = d.execute("SELECT * FROM plan_editions WHERE id=?", (r["edition_id"],)).fetchone() or e
-        _add(_open_doc(site_id, r["doc_id"], e), r, P.edition_fields(own))
-    d.commit()
+        own = d.execute("SELECT * FROM plan_editions WHERE id=?", (r["edition_id"],)).fetchone()
+        if own is not None and (r["status"] == "note" or t is not None and t["status"] not in closed):
+            out.append((r, own))
+    return out
+
+
+def sync(site_id, everything=False):
+    """Every question about a plan that waits in an open task is in a document. everything = also the remarks on versions and
+    those that wait for the supervisor's approval, which a person asks for. How many entered."""
+    n = 0
+    for r, own in _outside(site_id):
+        if everything or r["status"] == "open" and not R.about_version(r["key"], r["text"]):
+            _add(_open_doc(site_id, r["doc_id"], _edition_now(r["doc_id"]) or own), r, P.edition_fields(own))
+            n += 1
+    P.db().commit()
+    return n
 
 
 def _edition_now(doc_id):
@@ -360,6 +368,8 @@ CSS = """<style>
 LIST_TPL = CSS + """<div class="ck"><p><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a></p>
 <p class="note">מה שלא תואם בין רשימות לתוכניות, מרוכז לפי רשימה או תוכנית, לשליחה לאחראי. האפליקציה לא שולחת דבר לבד.</p>
 <nav class="ck-seg" aria-label="מצב הטיפול">{% for key, name in tabs %}<a href="{{ url_for('checks_view', site_id=s['id'], show=key) }}"{% if key == show %} aria-current="page"{% endif %}>{{ name }} <small>{{ counts[key] }}</small></a>{% endfor %}</nav>
+{% if manage and more and show == 'open' %}<form class="ck-box" method="post" action="{{ url_for('checks_gather', site_id=s['id']) }}"><b>{{ 'הערה אחת נוספת עוד לא במסמך' if more == 1 else more ~ ' הערות נוספות עוד לא במסמכים' }}{% if more_docs > 1 %}, ב-{{ more_docs }} תוכניות ורשימות{% endif %}</b>
+<p class="note">הערות על תוכן השרטוט ועל מהדורות ותאריכים. אפשר להכניס את כולן, ואז להוציא מכל מסמך מה שלא צריך לשלוח. ההערות עצמן נשארות על התוכניות.</p><button class="primary">להכניס את כולן למסמכים</button></form>{% endif %}
 {% for c in docs if c.state == show %}<section class="ck-box"><span class="pill {{ c.state }}">{{ said[c.state] }}</span><h2>{{ c.title }}</h2>
 <p class="note">{{ [c.about, 'סעיף אחד' if c.going|length == 1 else c.going|length ~ ' סעיפים', 'אחראי: ' ~ c.to_name if c.to_name else 'אחראי לא ידוע', 'נשלח ' ~ c.sent_at[:10]|ddmmyy if c.sent_at]|select|join(' · ') }}{% if c.state == 'sent' and c.left < c.going|length %} · נותרו {{ c.left }} בלי תשובה{% endif %}</p>
 <div class="ck-acts"><a class="btn primary" href="{{ url_for('check_view', site_id=s['id'], check_id=c.id) }}">{{ 'רישום תשובה' if c.state == 'sent' and manage else 'פתיחה' }}</a>{% if c.going %}<a class="btn" href="{{ url_for('check_pdf', site_id=s['id'], check_id=c.id) }}" target="_blank" rel="noopener">{{ 'ה-PDF שנשלח' if c.sent_file else 'הפקת PDF' }}</a>{% endif %}</div></section>
@@ -437,8 +447,22 @@ def checks_view(site_id):
     sync(site_id)
     docs = docs_of(site_id)
     show = request.args.get("show") if request.args.get("show") in dict(TABS) else "open"
-    return P.core.page("מסמכי בדיקה - " + s["name"], LIST_TPL, s=s, docs=docs, show=show, tabs=TABS, said=SAID, manage=_manage(site_id),
+    more = _outside(site_id)
+    return P.core.page("מסמכי בדיקה - " + s["name"], LIST_TPL, s=s, more=len(more), more_docs=len({r["doc_id"] for r, _ in more}), docs=docs, show=show, tabs=TABS, said=SAID, manage=_manage(site_id),
                        counts={k: sum(c["state"] == k for c in docs) for k, _ in TABS})
+
+
+def checks_gather(site_id):
+    """Puts every remark that still waits into the documents, for the supervisor to choose from."""
+    P._site(site_id)
+    if not _manage(site_id):
+        abort(403)
+    n = sync(site_id, everything=True)
+    if n:
+        P.core.audit(site_id, "הערות נכנסו למסמכי בדיקה", f"{n} הערות")
+        P.db().commit()
+    flash("אין הערות נוספות" if not n else "הערה אחת נכנסה למסמך" if n == 1 else f"{n} הערות נכנסו למסמכים")
+    return redirect(url_for("checks_view", site_id=site_id))
 
 
 def check_view(site_id, check_id):
@@ -620,7 +644,7 @@ def check_frame(site_id, check_id, item_id):
 
 def add_routes(app):
     base = "/sites/<int:site_id>/checks"
-    for rule, view, methods in ((base, checks_view, ["GET"]), (base + "/<int:check_id>", check_view, ["GET"]), (base + "/<int:check_id>/act", check_act, ["POST"]),
+    for rule, view, methods in ((base, checks_view, ["GET"]), (base + "/gather", checks_gather, ["POST"]), (base + "/<int:check_id>", check_view, ["GET"]), (base + "/<int:check_id>/act", check_act, ["POST"]),
                                 (base + "/<int:check_id>/state", check_state, ["GET"]), (base + "/<int:check_id>/file.pdf", check_pdf, ["GET"]),
                                 (base + "/<int:check_id>/cuts/<int:cut_id>", check_cut_image, ["GET"]), (base + "/<int:check_id>/items/<int:item_id>/frame", check_frame, ["GET", "POST"])):
         app.add_url_rule(rule, view.__name__, view, methods=methods)

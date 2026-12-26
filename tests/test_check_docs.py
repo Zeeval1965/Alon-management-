@@ -196,6 +196,25 @@ class Documents(AppTestCase):
         self.assertIn("אין מסמכים לטיפול", self.html("/sites/1/checks"))
         self.assertEqual(0, self.db_val("SELECT COUNT(*) FROM check_items"))
 
+    def test_every_remark_that_waits_is_gathered_on_request(self):
+        with A.app.app_context():
+            d = A.db()
+            P.open_issues(self.lst, R.find_issues(P.edition_fields(d.execute("SELECT * FROM plan_editions WHERE id=?", (self.lst,)).fetchone())) + [{"key": "edition_row:1", "text": "מהדורה 26 לא רשומה בטבלת השינויים", "order": False}])
+            P.open_issues(self.plan, [{"key": f"read:{n}", "text": f"הערה {n} בשרטוט", "order": True} for n in (1, 2, 3)])
+            d.execute("UPDATE plan_issues SET status='fine', decided_at='2026-12-26' WHERE key='read:2'")
+            d.execute("UPDATE plan_issues SET status='fixed' WHERE key='read:3'")
+            d.commit()
+        self.assertIn("2 הערות נוספות עוד לא במסמכים, ב-2 תוכניות ורשימות", self.html("/sites/1/checks"))
+        self.assertEqual(403, self.login("cons@test").post("/sites/1/checks/gather").status_code)
+        for _ in range(2):  # a second press adds nothing
+            self.assertEqual(302, self.c.post("/sites/1/checks/gather").status_code)
+            self.assertEqual({"מהדורה 26 לא רשומה בטבלת השינויים", "הערה 1 בשרטוט"}, {t for t, in self.rows("SELECT title FROM check_items WHERE code=''")})
+        page = self.html("/sites/1/checks")
+        self.assertIn("תוכנית קומת מרתף", page)
+        self.assertNotIn("עוד לא במסמכים", page)
+        self.assertEqual([("note",)], self.rows("SELECT status FROM plan_issues WHERE key='read:1'"))  # it still waits for the supervisor on the plan
+        self.assertEqual(200, self.c.get("/sites/1/checks/2/file.pdf").status_code)
+
     def test_a_remark_and_own_words_are_added(self):
         with A.app.app_context():
             P.open_issues(self.lst, [{"key": "read:1", "text": "פריט 05B: כתוב עץ וגם פלדה", "order": True}])
