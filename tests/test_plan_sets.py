@@ -213,6 +213,7 @@ class Sets(T.AppTestCase):
             d.execute("UPDATE plan_editions SET state='current' WHERE edition='26'")
             first, last = [r[0] for r in d.execute("SELECT id FROM tasks WHERE topic='תוכניות' ORDER BY id")]
             d.execute("UPDATE tasks SET status='בוטלה', merged_into=? WHERE id=?", (last, first))
+            d.execute("INSERT INTO plan_issues(site_id, edition_id, task_id, key, text, status) VALUES (1,2,?,'read:n','הערה שיצאה מהמשימה','note')", (last,))
             d.execute("UPDATE plan_issues SET doc_id=NULL")  # asked while the files waited for their details
             other = d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, merged_into) VALUES (1,'x','תוכניות','לברר ברשימה אחרת','בוטלה','2026-01-01',?)", (last,)).lastrowid
             alien = d.execute("INSERT INTO plan_editions(site_id, state, title, fields) VALUES (1,'current','רשימה אחרת','{}')").lastrowid
