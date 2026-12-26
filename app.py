@@ -8706,7 +8706,7 @@ def contacts_bulk_delete():
 PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }}</title>
-<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="{{ '#0A4A43' if app_admin_url else '#0F2E46' }}"><link rel="icon" type="image/png" href="/static/icons/favicon-48.png"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="""" + APP_SHORT_NAME + """"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="{{ '#4B5563' if app_admin_url else '#2C6AA0' }}"><link rel="icon" type="image/png" href="/static/icons/favicon-48.png"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="""" + APP_SHORT_NAME + """"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script>try{var f=localStorage.getItem("fs");if(f)document.documentElement.setAttribute("data-fs",f)}catch(e){}</script>
 <style>
 :root{--graphite:#0F2E46;--navy-2:#1A4763;--teal:#5FD3C6;--teal-ink:#06312C;--copper:#2A6F97;--brand:#0F2E46;--brand-dark:#1F5F8B;--brand-light:#DCEBF8;--accent:#5FD3C6;--accent-ink:#06312C;--accent-light:#DDF6F2;--bg:#EEF5FA;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#0F2233;--white:#FFFFFF;--gray:#55667A;--gray-light:#EEF3F8;--gray-line:#CFDBE6;--line:#DCE6EF;--btn:#0F2E46;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
@@ -8891,25 +8891,34 @@ header.top .side{grid-area:2/1/3/-1;border-top:1px solid #3A617A;margin-inline-e
 header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;border-top:1px solid #3A617A}header.top .side{border-top:0;margin-inline-start:-14px}}
 @media (min-width:1000px) and (max-width:1199px){header.top .sbar{grid-area:3/1/4/-1;justify-content:flex-start;border-top:1px solid #3A617A}}
 @media (max-width:640px){header.top{border-radius:0 0 18px 18px}.side{border-top:0;padding:6px 0 10px}.side a{min-height:44px}}
-/* general administration, outside any site: a green bar, while a site's bar is navy (26.12.2026) */
-header.top.gen{background:linear-gradient(135deg,#0F6B60,#0A4A43);--teal:#A5F0E6}
-header.top.gen .side a.on{color:#0A4A43}
-header.top.gen .side,header.top.gen::after{border-color:#3C8A80!important}
-/* light, low top bar for a site; the site's position stands below it as its own card (26.12.2026) */
-header.top:not(.gen){background:#fff;border-bottom:1px solid var(--line);box-shadow:0 2px 10px rgba(15,46,70,.06);border-radius:0 0 18px 18px}
-header.top:not(.gen) .site-name,header.top:not(.gen) form.switch select,header.top:not(.gen) .who{color:var(--graphite)}
-header.top:not(.gen) form.switch label,header.top:not(.gen) .who small{color:#0E7C72}
-header.top:not(.gen) .out{color:var(--gray)}header.top:not(.gen) .out:hover{color:var(--graphite)}
-header.top:not(.gen) .mark{background:var(--graphite);color:#fff}
-header.top:not(.gen) .fsz button{color:var(--graphite);border-color:var(--gray-line)}header.top:not(.gen) .fsz button:hover{background:var(--gray-light)}
-header.top:not(.gen) .side a{color:#33475B}header.top:not(.gen) .side a:hover{background:var(--gray-light);color:var(--graphite)}
-header.top:not(.gen) .side a.on{background:var(--graphite);color:#fff}
-header.top:not(.gen) .side,header.top:not(.gen)::after{border-color:var(--line)!important}
+/* the site's position stands below the top bar as its own card (26.12.2026); the bar colours are in the LIGHT BLUE block at the end */
 .sbar{display:flex;flex-wrap:wrap;gap:10px;padding:0;border:0;margin:0 0 14px}.sbar .sb{flex:1 1 9rem}.sbar .sb:first-child{flex:2 1 18rem}
 .sbar .sb{flex-direction:column;align-items:flex-start;gap:2px;background:#fff;border-radius:14px;padding:10px 14px;box-shadow:var(--shadow);color:var(--ink)}
 .sbar b{font-size:1.25rem;color:var(--ink)}.sbar span{font-size:.8125rem;color:var(--gray)}
 .sbar .ok{background:#E3F3E7}.sbar .ok b,.sbar .ok span{color:#1D6B33}.sbar .bad{background:#FDE8E7}.sbar .bad b,.sbar .bad span{color:#B42318}
-@media (max-width:640px){.sbar .sb{flex-basis:40%}.sbar .sb:first-child{flex-basis:100%}}
+@media (max-width:640px){
+header.top{display:flex!important;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 10px 4px!important;border-radius:0 0 16px 16px}header.top .bar{display:contents}
+header.top .brand{order:1}header.top .mark{width:30px;height:30px;font-size:.9375rem}
+header.top form.switch,header.top .site-name{order:2;flex:1 1 0;min-width:0}header.top form.switch label{flex-direction:row}header.top form.switch .lbl{display:none}
+header.top form.switch select{max-width:100%;width:100%;font-size:.9375rem;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;min-height:36px}
+header.top .who{display:none}header.top .meout{order:4;margin:0;gap:6px}header.top .fsz{order:3;margin:0}header.top .fsz button{min-height:44px;min-width:44px;padding:2px 8px}header.top .out{min-height:44px;display:inline-flex;align-items:center;padding:0 6px}
+header.top .side{order:6;width:100%;margin:0!important;padding:2px 0 6px}header.top .side a{min-height:38px;padding:0 12px}header.top::after{display:none}
+.sbar{flex-wrap:wrap;gap:6px;margin:0 0 10px}.sbar .sb,.sbar .sb:first-child{flex:0 0 auto;padding:6px 12px;border-radius:999px;flex-direction:row;align-items:baseline;gap:6px;box-shadow:none}
+.sbar b{font-size:1rem}.sbar span{font-size:.8125rem;white-space:nowrap}.sbar .sb:first-child span{display:none}}
+
+/* LIGHT BLUE (26.12.2026, the user's pick, option 1): a site's bar is a medium blue, general administration
+   outside any site is gray, white and light gray around them. Every text pair passes WCAG AA (4.5:1). */
+:root{--graphite:#2C6AA0;--navy-2:#3A7DB8;--brand:#2C6AA0;--btn:#2C6AA0;--brand-dark:#21557F;--brand-light:#E3EEF8;--bg:#F4F6F8;--accent:#FFFFFF;--accent-ink:#21557F;--teal:#FFFFFF;--ink:#1F2328;--gray:#5B6068;--line:#E3E4E7;--gray-light:#EEEFF1}
+body{background:var(--bg)}
+header.top{background:linear-gradient(135deg,#3A7DB8,#2C6AA0)!important;border-bottom:0;box-shadow:0 3px 12px rgba(0,0,0,.15)}
+header.top.gen{background:linear-gradient(135deg,#5E6875,#4B5563)!important}
+header.top .site-name,header.top form.switch select,header.top .who,header.top .who b,header.top .out{color:#fff!important}
+header.top form.switch label,header.top .who small{color:#DCEBF8!important}header.top.gen form.switch label,header.top.gen .who small{color:#E2E6EB!important}
+header.top .fsz button{color:#fff!important;border-color:#ffffff66!important;background:transparent}
+header.top .side a{color:#fff!important;background:transparent!important}
+header.top .side a.on{background:#fff!important;color:#21557F!important}header.top.gen .side a.on{color:#3F4752!important}
+header.top .side,header.top::after,header.top .sbar{border-color:#ffffff33!important}
+header.top .mark{background:#fff!important;color:#21557F!important}header.top.gen .mark{color:#3F4752!important}
 </style></head><body>
 <header class="top{{ ' gen' if app_admin_url }}"><div class="bar">
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
