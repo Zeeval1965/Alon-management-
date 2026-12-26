@@ -177,7 +177,7 @@ def _settled(item):
     """Why an item asks nothing more, or ''."""
     if item["answer"]:
         return "נענה"
-    i = P.db().execute("""SELECT i.*, e.edition FROM plan_issues i LEFT JOIN plan_editions e ON e.id=i.fixed_by WHERE i.doc_id=? AND i.key=?
+    i = P.db().execute("""SELECT i.*, e.edition FROM plan_issues i LEFT JOIN plan_editions e ON e.id=i.fixed_by WHERE i.doc_id=? AND i.key=? AND i.status<>'same'
                           ORDER BY (i.status IN ('open','note')) DESC, i.id DESC LIMIT 1""", (item["doc_id"], item["key"])).fetchone()
     if i is None:
         return ""

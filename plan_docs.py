@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS plan_files (  -- the same edition in another format (
 );
 CREATE TABLE IF NOT EXISTS plan_issues (
   id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, edition_id INTEGER NOT NULL, doc_id INTEGER, task_id INTEGER, key TEXT NOT NULL,
-  text TEXT NOT NULL, for_order INTEGER DEFAULT 0, status TEXT DEFAULT 'open', fixed_by INTEGER
+  text TEXT NOT NULL, for_order INTEGER DEFAULT 0, status TEXT DEFAULT 'open', fixed_by INTEGER  -- open, note, fine, fixed, or same: asked by another row of its task
 );
 CREATE INDEX IF NOT EXISTS ix_plan_issues_site ON plan_issues(site_id, status);
 CREATE TABLE IF NOT EXISTS plan_offices (  -- an office whose sheets a supervisor confirmed once on this site
@@ -1420,7 +1420,7 @@ def ask_by_the_valid_edition(e):
     extra = (height_question(e["site_id"], bid, f, e["doc_id"]), sheet_question(e["site_id"], bid, f, e["id"]))
     now = {i["key"] for i in R.find_issues(f, e["original_name"] or "") + [x for x in extra if x]}
     closed = lambda t: t is None or t["status"] in core.CLOSED_STATUSES
-    asked, tasks = {r["key"] for r in rows if r["status"] != "fixed"}, {}
+    asked, tasks = {r["key"] for r in rows if r["status"] not in ("fixed", "same")}, {}
     for r in rows:
         t = _task_of(r["task_id"]) if r["task_id"] else None
         if t is not None and not closed(t):
@@ -1466,7 +1466,14 @@ def _one_task(e, f, tasks):
         core.log_task_status(t["id"], "בוטלה", f"אוחדה למשימה אחת לתוכנית, {head['id']}")
     ids = [i["id"] for k in (head["id"], *tasks) for i in mine[k] if i["edition_id"] in valid]  # a task of another plan may have been merged into it by hand
     d.execute(f"UPDATE plan_issues SET task_id=? WHERE id IN ({','.join('?' * len(ids))})", (head["id"], *ids))
-    left = d.execute("SELECT * FROM plan_issues WHERE task_id=? AND status='open' ORDER BY id", (head["id"],)).fetchall()
+    left, seen = [], set()
+    for i in d.execute("SELECT * FROM plan_issues WHERE task_id=? AND status='open' ORDER BY edition_id<>?, id", (head["id"], e["id"])).fetchall():
+        same = {i["key"], re.sub(r"\W", "", i["text"])}  # each of the merged tasks may have asked it, once with a comma and once without
+        if same & seen:
+            d.execute("UPDATE plan_issues SET status='same' WHERE id=?", (i["id"],))
+        else:
+            left.append(i)
+        seen |= same
     if not left:
         d.execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,NULL,?)", (head["id"], _now()))
         return
@@ -2436,7 +2443,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-08"  # changes when the rules of placing a file do
+RULES = "2027-01-09"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
