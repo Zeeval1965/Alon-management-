@@ -1448,10 +1448,12 @@ def _one_task(e, f, tasks):
             mine.setdefault(t["id"], []).append(r)
 
     def as_opened(t):
-        """Whether the task still says only what the system wrote in it."""
-        own = [i for i in mine[t["id"]] if i["task_id"] == t["id"]]
-        ways = ([i for i in own if i["status"] != "note" and not i["decided_at"]], [i for i in own if i["status"] == "open"], own)
-        return t["text"].startswith("לברר ב\"") and any(x and t["text"].endswith(": " + _task_lines([(i["text"], i["for_order"]) for i in x])[1]) for x in ways)
+        """Whether the task still says only what the system wrote in it: its head and questions of this plan, whichever of them
+        were taken out of it since."""
+        rest, n = re.subn(r'^לברר ב".*?"(?: מהדורה [^:]{1,20})?: ', "", t["text"])
+        for x in sorted(_task_lines([(i["text"], i["for_order"]) for i in mine[t["id"]]])[0], key=len, reverse=True):
+            rest = rest.replace(x, "")
+        return n == 1 and not re.sub(r"\d+\.|[\s.]", "", rest)
 
     valid = {r[0] for r in d.execute("SELECT id FROM plan_editions WHERE doc_id=? AND state IN ('current','replaced')", (e["doc_id"],))}
     tasks = {k: t for k, t in tasks.items() if all(i["edition_id"] in valid for i in mine[k] if i["task_id"] == k) and as_opened(t)}
@@ -2434,7 +2436,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-07"  # changes when the rules of placing a file do
+RULES = "2027-01-08"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
