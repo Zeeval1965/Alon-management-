@@ -8706,7 +8706,7 @@ def contacts_bulk_delete():
 PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }}</title>
-<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0F2E46"><link rel="icon" type="image/png" href="/static/icons/favicon-48.png"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="""" + APP_SHORT_NAME + """"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="{{ '#0A4A43' if app_admin_url else '#0F2E46' }}"><link rel="icon" type="image/png" href="/static/icons/favicon-48.png"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="""" + APP_SHORT_NAME + """"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script>try{var f=localStorage.getItem("fs");if(f)document.documentElement.setAttribute("data-fs",f)}catch(e){}</script>
 <style>
 :root{--graphite:#0F2E46;--navy-2:#1A4763;--teal:#5FD3C6;--teal-ink:#06312C;--copper:#2A6F97;--brand:#0F2E46;--brand-dark:#1F5F8B;--brand-light:#DCEBF8;--accent:#5FD3C6;--accent-ink:#06312C;--accent-light:#DDF6F2;--bg:#EEF5FA;--red:#B42318;--red-dark:#912018;--red-light:#FDECEA;--ink:#0F2233;--white:#FFFFFF;--gray:#55667A;--gray-light:#EEF3F8;--gray-line:#CFDBE6;--line:#DCE6EF;--btn:#0F2E46;--radius:14px;--shadow:0 2px 10px rgba(20,30,60,.07)}
@@ -8891,11 +8891,15 @@ header.top .side{grid-area:2/1/3/-1;border-top:1px solid #3A617A;margin-inline-e
 header.top:has(.side)::after{content:"";grid-area:2/1/3/-1;align-self:start;border-top:1px solid #3A617A}header.top .side{border-top:0;margin-inline-start:-14px}}
 @media (min-width:1000px) and (max-width:1199px){header.top .sbar{grid-area:3/1/4/-1;justify-content:flex-start;border-top:1px solid #3A617A}}
 @media (max-width:640px){header.top{border-radius:0 0 18px 18px}.side{border-top:0;padding:6px 0 10px}.side a{min-height:44px}}
+/* general administration, outside any site: a green bar, while a site's bar is navy (26.12.2026) */
+header.top.gen{background:linear-gradient(135deg,#0F6B60,#0A4A43);--teal:#A5F0E6}
+header.top.gen .side a.on{color:#0A4A43}
+header.top.gen .side,header.top.gen::after{border-color:#3C8A80!important}
 </style></head><body>
-<header class="top"><div class="bar">
+<header class="top{{ ' gen' if app_admin_url }}"><div class="bar">
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
-{% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">אתר</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% elif all_sites_choice %}<option value="all">כל האתרים · ניהול כללי</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
-{% else %}<b class="site-name">{{ brand }}</b>{% endif %}
+{% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">{% if app_admin_url %}לא בתוך אתר{% elif all_sites_choice and on_site %}בתוך אתר{% else %}אתר{% endif %}</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% elif all_sites_choice %}<option value="all">כל האתרים · ניהול כללי</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
+{% else %}<b class="site-name">{{ 'כל האתרים · ניהול כללי' if app_admin_url else brand }}</b>{% endif %}
 {% if side or app_admin_url %}<nav class="side" aria-label="תפריט האתר">{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt{{ ' news' if it['news'] }}"{% if it['news'] %} role="img" aria-label="יש עדכון, {{ it['count'] }}" title="יש עדכון"{% endif %}>{{ it['count'] if it['count'] < 100 else '99+' }}</span>{% endif %}</a>{% endfor %}
 {% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
 <button type="button" class="inst" data-install hidden>התקנת האפליקציה</button>
@@ -9519,6 +9523,8 @@ def sites():
     calm = [a for a in attention if not (a["n"] and not a.get("calm"))]
     groups = admin_today_groups(current_contact())
     act = sum(g["n"] for g in groups if g["key"] != "week")
+    for r in rows:  # each site's position stands in its own row; the top bar here names no single site
+        r["pos"] = schedule_position(r["id"])
     return page("היום", """
 """ + TODAY_TPL + """<div class="cw">
 <div class="td-head"><span class="sum">{{ summary }}</span></div>
@@ -9528,11 +9534,12 @@ def sites():
 {{ quiet(empty, calm) }}<a href="{{ url_for('admin_overview') }}">ניהול כללי</a></div></div>
 <h2 id="sites-h">אתרים במבט אחד</h2>
 <p class="note">פרוטוקול אחרון שפורסם לפני יותר מ-3 שבועות מסומן באדום. <a href="{{ url_for('site_new') }}">אתר חדש</a></p>
-<table class="cards"><tr><th>אתר</th><th>פרוטוקול אחרון</th><th>ממתינים לאישור</th><th>פתוחות</th><th>באיחור או מיידי</th><th>עלייה לקרקע</th><th>מסירה</th><th></th></tr>
+<table class="cards"><tr><th>אתר</th><th>פרוטוקול אחרון</th><th>ממתינים לאישור</th><th>פתוחות</th><th>באיחור או מיידי</th><th>לוח זמנים</th><th>עלייה לקרקע</th><th>מסירה</th><th></th></tr>
 {% for s in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=s['id']) }}"><b>{{ s['name'] }}</b></a></td>
 <td data-label="פרוטוקול אחרון"{% if s.stale %} style="color:#A61B1B;font-weight:700"{% endif %}>{% if s['last'] %}{{ s['last']|ddmmyy }} <small>(לפני {{ s.days }} ימים)</small>{% else %}עדיין לא פורסם{% endif %}</td>
 <td data-label="ממתינים לאישור">{% if s.waiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="color:#A61B1B;font-weight:700">{{ s.waiting }}</a>{% else %}0{% endif %}</td>
 <td data-label="פתוחות">{{ s.open }}</td><td data-label="באיחור או מיידי">{% if s.late %}<b style="color:#A61B1B">{{ s.late }}</b>{% else %}0{% endif %}</td>
+<td data-label="לוח זמנים">{% if s.pos %}<b style="color:{{ '#0F6B60' if s.pos.ahead >= 0 else '#A61B1B' }}">{{ s.pos.words }}</b> <small>(לפי חשבון {{ s.pos.month }})</small>{% else %}—{% endif %}</td>
 <td data-label="עלייה לקרקע">{{ s['land_shown'] or '—' }}</td><td data-label="מסירה">{{ s['delivery_shown'] or '—' }}</td>
 <td><a href="{{ url_for('site_manage', site_id=s['id']) }}">ניהול אתר</a></td></tr>{% endfor %}</table>
 </div>
@@ -17097,7 +17104,7 @@ def near_items(site_id):
 def site_bar(me, site_id):
     """The narrow bar under the menu, on every page of a site: the position against the schedule for everyone who signs
     in, and for the supervisor and the developer's project manager also the late tasks and the coming decisions."""
-    if site_id is None and request.endpoint in ("desk", "sites"):  # a home over several sites: each one's position
+    if site_id is None and request.endpoint == "desk":  # a home over several sites: each one's position
         out = []
         for x in my_sites(me):
             pos = schedule_position(x["id"])
