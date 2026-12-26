@@ -703,6 +703,8 @@ def place(eid, f, how="", trouble=""):
     f["kind"] = f["kind"] or hints.get("folder_kind", "") or ("תוכנית" if hints.get("title") else "")
     f["discipline"] = f["discipline"] or hints.get("folder_discipline", "")
     f["track"] = f["track"] or hints.get("folder_track", "")
+    if how == "claude" and not f["title"] and not hints.get("kind"):
+        f["title"] = _title_not_written(e, f)
     if not hints.get("kind"):
         f["kind"] = R.drawing_kind(f["kind"], f["title"], f["sheet_no"], f["discipline"], _level_of(f))
         if R.one_item(f, e["original_name"]):
@@ -854,6 +856,17 @@ def _index_rows(rows, index):
                              | {i for i, words in called.items() if words & set(R.norm_title(x["title"]).split())}))) for x in sheets]
 
 
+def _title_not_written(e, f):
+    """The name of a file that carries none: a planner's index is called what it is, as a table of numbers and names often has
+    no heading, and a sheet is called as the planner's index calls its number. '' when neither tells."""
+    named = R.drawing_kind("רשימה", os.path.splitext(e["original_name"] or "")[0]) == R.INDEX
+    if f["discipline"] and f.get("sheets") and (f["kind"] == R.INDEX or named):
+        return f"רשימת תוכניות {f['discipline']}"
+    rows = [x["title"] for _id, disc, index in _indexes(e["site_id"]) if disc == f["discipline"] for x in index["sheets"]
+            if f["sheet_no"] and x["title"] and R.same_sheet(x["key"], f["sheet_no"])]
+    return rows[0] if len(set(rows)) == 1 else ""
+
+
 def index_building(site_id, f, filename):
     """The building of a file that does not say it, by its row in the planner's index; (None, False) when no row fits. A row
     that names no building, among rows that name several, is a plan of the whole site."""
@@ -964,6 +977,22 @@ def _order_reasons(doc_id, eid, f):
         elif order == 0:
             out.append(["same_no", f"כבר יש מהדורה {c['edition'] or R._heb(c['edition_date'] or '')} של התוכנית הזאת, עם תוכן אחר"])
     return out[:1]
+
+
+def one_in_force():
+    """A plan with two editions in force, both issued for execution: the later was approved with no mark of its stage on the
+    sheet, and its table of changes says it. The earlier goes to the history."""
+    d = db()
+    for (doc_id,) in d.execute("SELECT doc_id FROM plan_editions WHERE state='current' AND doc_id IS NOT NULL GROUP BY doc_id HAVING COUNT(*)>1").fetchall():
+        rows = [(e, edition_fields(e)) for e in d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND state='current'", (doc_id,))]
+        rows = [(e, f) for e, f in rows if R.for_work(f)]
+        last = next(((e, f) for e, f in rows if all(x["id"] == e["id"] or R.edition_order(f, g) == 1 for x, g in rows)), None)
+        if last and len(rows) > 1:
+            for e, _f in rows:
+                if e["id"] != last[0]["id"]:
+                    d.execute("UPDATE plan_editions SET state='replaced', replaced_by=? WHERE id=?", (last[0]["id"], e["id"]))
+                    core.audit(e["site_id"], "מהדורה ישנה נשמרה בהיסטוריה", f"{e['title']} מהדורה {e['edition'] or ''}, אוטומטית")
+            _update_doc(doc_id, last[1], last[1].get("building_id"))
 
 
 def dates_of_unnumbered():
@@ -1290,6 +1319,8 @@ def reconsider(site_id, root=None):
     looked at again too. Returns how many files no longer wait for a check."""
     d, n = db(), 0
     for e in d.execute("SELECT * FROM plan_editions WHERE site_id=? AND state IN ('review','pending') AND read_how='claude' ORDER BY id", (site_id,)).fetchall():
+        if d.execute("SELECT state FROM plan_editions WHERE id=?", (e["id"],)).fetchone()[0] != e["state"]:
+            continue  # an index that found its place in this round has already placed it
         hints, was = json.loads(e["hints"] or "{}"), json.loads(e["fields"] or "{}")
         old = hints.get("folder_discipline", "")
         if root is not None and e["source"] == "drive":
@@ -1355,7 +1386,7 @@ def approve(e, by=""):
     d, f = db(), edition_fields(e)
     now, who = _now(), by or _who(core.current_contact())
     peers = [c for c in d.execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"])).fetchall()
-             if (c["stage"] or "לא מוגדר") in (e["stage"] or "לא מוגדר", "לא מוגדר")]
+             if (c["stage"] or "לא מוגדר") in (e["stage"] or "לא מוגדר", "לא מוגדר") or R.for_work(f) and R.for_work(edition_fields(c))]
     newer = next((c for c in peers if R.edition_order(f, edition_fields(c)) == -1), None)
     if newer is not None:
         d.execute("UPDATE plan_editions SET state='replaced', replaced_by=?, decided_at=?, decided_by=? WHERE id=?", (newer["id"], now, who, e["id"]))
@@ -1368,7 +1399,7 @@ def approve(e, by=""):
         if c["read_how"] == "claude" and not json.loads(c["hints"] or "{}").get("not_old") and _surely_older(edition_fields(c), f):
             to_history(c, e, c["doc_id"])
     others = [c for c in d.execute("SELECT stage FROM plan_editions WHERE doc_id=? AND id<>? AND state='current'", (e["doc_id"], e["id"]))]
-    if e["stage"] == R.EXECUTION or not any(c["stage"] == R.EXECUTION for c in others):
+    if R.for_work(f) or not any(c["stage"] == R.EXECUTION for c in others):
         _update_doc(e["doc_id"], f, f.get("building_id"))
     if peers:
         d.execute("UPDATE plan_docs SET recheck=NULL WHERE id=?", (e["doc_id"],))
@@ -2149,7 +2180,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-01"  # changes when the rules of placing a file do
+RULES = "2027-01-02"  # changes when the rules of placing a file do
 
 
 def again_by_new_rules():
@@ -2162,6 +2193,7 @@ def again_by_new_rules():
         details_out_of_lists()
         missing_dates()
         dates_of_unnumbered()
+        one_in_force()
         d.commit()
         for (site_id,) in d.execute("SELECT DISTINCT site_id FROM plan_editions WHERE state IN ('review','pending','current')").fetchall():
             reconsider(site_id)
