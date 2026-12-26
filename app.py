@@ -30,6 +30,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
 import bar_news
+import check_docs
 import plan_docs
 import plan_reader
 import plan_view
@@ -671,6 +672,7 @@ def init_db():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA)
     c.executescript(plan_docs.SCHEMA)
+    c.executescript(check_docs.SCHEMA)
     c.executescript(bar_news.SCHEMA)
     _seed_topic_equivalences(c)
     _drop_site_copies_of_general_pending(c)
@@ -9163,6 +9165,7 @@ SITE_HUB = [
         ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
         ("פיקוח", "supervision_view", "", None),
         ("תוכניות", "plans_view", "", None),
+        ("מסמכי בדיקה", "checks_view", "מה שלא תואם בין רשימות לתוכניות, עם גזירות, לשליחה לאחראי", None),
         ("התקדמות לפי קומה ושלב", "progress_view", "רישום ידני. מצב הקומות במסך היום ובמפת הבניינים נלקח מהחשבונות", None),
         ("תמונות לפי נושא", "site_images", "", None),
         ("הדפסה", "site_print", "", None),
