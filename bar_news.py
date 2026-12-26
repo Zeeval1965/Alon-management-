@@ -48,21 +48,23 @@ def _task_filter(site_id, me):
 
 
 def _task_rows(site_id, me, mark, indexed):
-    """New tasks, statuses that someone changed and comments that someone wrote, one line for each task."""
+    """New tasks, statuses that someone changed and comments that someone wrote, one line for each task. A task that is done or
+    cancelled asks for nothing more and leaves the list, whoever closed it (a rule of the user)."""
     where, args = _task_filter(site_id, me)
-    kind = f"COALESCE(t.status,'') {'IN' if indexed else 'NOT IN'} ({','.join('?' * len(INDEXED))})"
+    names = INDEXED if indexed else (*INDEXED, *core.CLOSED_STATUSES)
+    kind = f"COALESCE(t.status,'') {'IN' if indexed else 'NOT IN'} ({','.join('?' * len(names))})"
     d, mine, out = P.db(), _name(me), {}
     for t in d.execute(f"""SELECT t.*, (SELECT l.changed_by FROM task_status_log l WHERE l.task_id=t.id ORDER BY l.id LIMIT 1) opener
-                           FROM tasks t WHERE t.id>? AND {where} AND {kind}""", (mark["tasks"], *args, *INDEXED)):
+                           FROM tasks t WHERE t.id>? AND {where} AND {kind}""", (mark["tasks"], *args, *names)):
         if t["opener"] != mine:
             out[t["id"]] = (t, "חדש" if indexed else "משימה חדשה")
     for t in d.execute(f"""SELECT t.* FROM tasks t WHERE t.id<=? AND {where} AND {kind} AND EXISTS
                            (SELECT 1 FROM task_status_log l WHERE l.task_id=t.id AND l.id>? AND COALESCE(l.changed_by,'')<>?)""",
-                       (mark["tasks"], *args, *INDEXED, mark["task_status_log"], mine)):
+                       (mark["tasks"], *args, *names, mark["task_status_log"], mine)):
         out[t["id"]] = (t, t["status"] or "")
     for t in d.execute(f"""SELECT t.* FROM tasks t WHERE {where} AND {kind} AND EXISTS
                            (SELECT 1 FROM task_comments c WHERE c.task_id=t.id AND c.id>? AND c.contact_id IS NOT ?)""",
-                       (*args, *INDEXED, mark["task_comments"], me["id"])):
+                       (*args, *names, mark["task_comments"], me["id"])):
         out.setdefault(t["id"], (t, "הערה חדשה"))
     return [_task_row(t, what) for _i, (t, what) in sorted(out.items(), reverse=True)]
 
