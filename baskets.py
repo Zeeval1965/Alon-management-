@@ -150,12 +150,18 @@ def site_baskets(site_id):
             days = {x["iso"]: x for t in b["tasks"] for x in dates.get(t["id"], [])}
             b["dates"] = [days[k] for k in sorted(days, reverse=True)]
         n_open = sum(t["status"] not in over for t in ts)
-        out.append({"name": name, "branches": branches, "open": n_open, "closed": len(ts) - n_open, "n": len(ts),
+        live = [(b["t"], b) for b in branches if b["t"]["status"] not in over]
+        out.append({"name": name, "newest": latest(live), "branches": branches, "open": n_open, "closed": len(ts) - n_open, "n": len(ts),
                     "closed_on": {i: s[1] for i, s in spans.items() if s[1] not in ("", "0")}})
     out.sort(key=lambda b: (-b["open"], b["name"]))
     if has_request_context():
         g.setdefault("_baskets", {})[site_id] = out
     return out
+
+
+def latest(pairs):
+    """The task that came up last, of (task, its branch): by the last protocol its branch stood in, then by number."""
+    return max(pairs, key=lambda x: (x[1]["dates"][0]["iso"] if x[1]["dates"] else (x[0]["created_at"] or "")[:10], x[0]["id"]))[0]
 
 
 def branch_of(site_id):
@@ -200,8 +206,9 @@ def pack(group):
                 last = b
             for (r, b), nxt in zip(p["rows"], [x[1] for x in p["rows"][1:]] + [None]):
                 r["under"] = None if nxt is b else dict(b, others=[t for t in b["tasks"] if t["id"] not in here])
-            p["rows"][0][0]["starts"] = k
-            p["rows"][-1][0]["ends"] = dict(k, others=[b for b in k["branches"] if not any(t["id"] in here for t in b["tasks"])])
+            newest = latest([(r["t"], b) for r, b in p["rows"]])
+            p["rows"][0][0]["starts"] = dict(k, here=len(p["rows"]), last=next(r for r, _ in p["rows"] if r["t"] is newest))
+            p["rows"][-1][0]["ends"] = dict(p["rows"][0][0]["starts"], others=[b for b in k["branches"] if not any(t["id"] in here for t in b["tasks"])])
         for r, _ in p["rows"]:
             r["pos"] = pos
             rows.append(r)
@@ -210,7 +217,12 @@ def pack(group):
 
 CSS = """<style>
 .bk{border:1px solid #9CC9C6;border-radius:12px;margin:10px 0;padding:0 12px 8px;background:#F7FCFB;min-width:0}
-.bk .bh{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center;min-height:44px;color:#0B5F5A;text-decoration:none}.bk .bh b{font-size:1.125rem}.bk .bh small{color:#4A5260;font-size:.875rem}
+.bk{padding-bottom:0}.bk .bh{display:flex;gap:2px 10px;align-items:center;min-height:44px;color:#0B5F5A;cursor:pointer;list-style:none}.bk .bh::-webkit-details-marker{display:none}
+.bk .bh>span{min-width:0;flex:1}.bk .op{flex:none;font-size:.9375rem;font-weight:700;border:1px solid #14A39A;border-radius:999px;padding:3px 12px;background:#fff}.bk .op::after{content:"פתח ▾"}.bk details[open]>.bh .op::after{content:"סגור ▴"}
+.bk .last{display:block;color:var(--ink);text-decoration:none;padding:0 0 10px;overflow-wrap:anywhere}.bk details[open]+.last{display:none}
+.bk .last span{font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.bk .last small{display:block;color:#4A5260;font-size:.875rem}.bk .last .hot{color:#A61B1B;font-weight:600}
+.bk .all{display:flex;align-items:center;min-height:44px;font-size:.9375rem}
+.bk .bh b{font-size:1.125rem}.bk .bh small{color:#4A5260;font-size:.875rem}
 .bk .bl{border-inline-start:3px solid #14A39A;margin-inline-start:5px}
 .bk .br{position:relative;padding-inline-start:16px;min-width:0}
 .bk .br::before{content:"";position:absolute;inset-inline-start:-8px;top:15px;width:13px;height:13px;box-sizing:border-box;border-radius:50%;background:#14A39A;border:2px solid #F7FCFB}
@@ -225,7 +237,9 @@ CSS = """<style>
 
 # go(url, t): the address, through the site switch when the list is of several sites. state(t, k): "פתוחה" or "נסגרה 27.12.26".
 MACROS = """
-{% macro bk_n(k) %}{{ 'משימה פתוחה אחת' if k.open == 1 else k.open ~ ' משימות פתוחות' }}{% if k.closed %} · {{ 'אחת נסגרה' if k.closed == 1 else k.closed ~ ' נסגרו' }}{% endif %}{% endmacro %}
+{% macro bk_n(k) %}{{ 'פתוחה אחת' if k.open == 1 else k.open ~ ' פתוחות' }}{% if k.closed %} · {{ 'נסגרה אחת' if k.closed == 1 else k.closed ~ ' נסגרו' }}{% endif %}{% endmacro %}
+{% macro bk_head(k, late=0) %}<summary class="bh"><span><b>{{ k.name }}</b> <small>{% if late > 1 %}{{ late }} באיחור · {% endif %}{{ bk_n(k) }}</small></span><i class="op" style="font-style:normal"></i></summary>{% endmacro %}
+{% macro bk_last(t, url, who, note='', hot=false) %}<a class="last" href="{{ url }}"><span>{{ t['text'] }}</span><small>אחרונה · {{ t|pubno }}{% if note %} · <span class="{{ 'hot' if hot }}" style="display:inline;white-space:nowrap">{{ note }}</span>{% endif %}{% if who %} · <bdi>{{ who }}</bdi>{% endif %}</small></a>{% endmacro %}
 {% macro bk_state(t, k) %}{% if t['status'] in over %}{{ 'לידיעה' if t['status'] == 'לידיעה' else 'נסגרה' }}{% if k.closed_on.get(t['id']) %} {{ k.closed_on[t['id']]|ddmmyy }}{% endif %}{% else %}{{ t['status'] }}{% endif %}{% endmacro %}
 {% macro bk_same(b, k, others, multi, open=false) %}{% if b.dates|length > 1 or others %}<details class="same"{% if open %} open{% endif %}><summary>{% if b.dates %}{{ 'פרוטוקול אחד, ' if b.dates|length == 1 else b.dates|length ~ ' פרוטוקולים, האחרון ' }}{{ b.dates[0].iso|ddmmyy }}{% endif %}{% if others %}{% if b.dates %} · {% endif %}{{ 'עוד משימה באותו נוסח' if others|length == 1 else 'עוד ' ~ others|length ~ ' משימות באותו נוסח' }}{% endif %}</summary>
 <ul>{% for t in others %}<li><a href="{{ bk_go(url_for('task_view', task_id=t['id']), t, multi) }}">{{ t|pubno }}</a> <small>{{ bk_state(t, k) }}</small> · {{ t['text']|truncate(90) }}</li>{% endfor %}
@@ -235,8 +249,8 @@ MACROS = """
 
 PAGE_TPL = CSS + MACROS + """
 <p class="note">משימות שעוסקות באותו דבר, תחת כותרת אחת. לכל ענף נשארים האחראי, היעד והסטטוס שלו. הסל נשאר עד שכל המשימות שבו נסגרות.</p>
-{% for k in found %}<section class="bk" id="b{{ loop.index }}"><div class="bh"><b>{{ k.name }}</b><small>{{ bk_n(k) }}</small></div><div class="bl">
-{% for b in k.branches %}{{ bk_other(b, k, false) }}{% if b.dates|length > 1 or b.tasks|length > 1 %}<div class="br again">{{ bk_same(b, k, b.tasks[1:], false, one) }}</div>{% endif %}{% endfor %}</div></section>
+{% for k in found %}<section class="bk" id="b{{ loop.index }}"><details{% if one %} open{% endif %}>{{ bk_head(k) }}<div class="bl">
+{% for b in k.branches %}{{ bk_other(b, k, false) }}{% if b.dates|length > 1 or b.tasks|length > 1 %}<div class="br again">{{ bk_same(b, k, b.tasks[1:], false, one) }}</div>{% endif %}{% endfor %}</div></details>{{ bk_last(k.newest, url_for('task_view', task_id=k.newest['id']), k.newest['assignee_text']) }}</section>
 {% else %}<p class="note">{{ 'אין כרגע סל בשם הזה: כל המשימות שלו נסגרו.' if one else 'אין כרגע סלים. סל נפתח כששתי משימות מזכירות אותו דבר.' }}</p>{% endfor %}
 {% if one %}<p><a href="{{ url_for('baskets_view', site_id=s['id']) }}">כל הסלים באתר</a></p>{% endif %}
 {% if manage %}<p class="note">משימה בסל הלא נכון, או סל חדש: בכרטיס המשימה, תחת "סל".</p>{% endif %}
