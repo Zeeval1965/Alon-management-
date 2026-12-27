@@ -22,6 +22,10 @@ CSS = """<style>
 .pl-seg a{padding:.6rem 1rem;min-height:44px;box-sizing:border-box;color:var(--ink);text-decoration:none}.pl-seg a[aria-current]{background:var(--graphite);color:#fff}
 .pl-tabs{width:fit-content;margin-bottom:1rem}.pl-tabs[hidden],.pl-tab[hidden]{display:none}.pill.just{background:#D92D20;color:#fff}.pl-p.just{background:#FFF1EF}
 .pl-box.pl-ask{background:#FFF6E5;border:2px solid #D9730D}.pl-ask h2{color:#6E3900}
+.pl-parts{margin-bottom:1rem}.pl-parts a{flex:1;text-align:center;font-weight:700;white-space:nowrap}
+.pl-pick{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1rem}.pl-pick a{display:inline-flex;gap:.4rem;align-items:center;min-height:44px;box-sizing:border-box;padding:.3rem .9rem;border:1px solid var(--gray-line);border-radius:99px;background:#fff;color:var(--ink);text-decoration:none}.pl-pick a[aria-current]{background:#E1EDF8;border-color:var(--graphite);font-weight:700}
+.pl-card{display:flex;gap:.8rem;align-items:center;margin-bottom:.7rem}.pl-card .g{flex:1;min-width:0;overflow-wrap:anywhere}.pl-card .why{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.45rem}.pl-card .btn{white-space:nowrap}
+.pl-links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.7rem}.pl-links a{text-decoration:none;color:var(--ink);margin:0}.pl-links small{display:block;color:#4A5260}.pl-links{margin-bottom:1rem}
 .pl-do{display:flex;flex-wrap:wrap;gap:.7rem;margin-bottom:1rem}
 .pl-do a{flex:1 1 13rem;border-radius:14px;padding:.75rem 1rem;text-decoration:none;color:var(--ink);background:#fff;border:1px solid var(--line);display:flex;align-items:baseline;gap:.6rem;min-height:44px;box-sizing:border-box}
 .pl-do strong{font-size:1.625rem;line-height:1}.pl-do a[aria-current]{outline:3px solid var(--graphite)}
@@ -72,19 +76,20 @@ MACROS = """
 """
 
 PLANS_TPL = CSS + MACROS + """<div class="pl">
-<div class="pl-top">{% if views|length > 1 %}<nav class="pl-seg" aria-label="בניין">{% for x in ([every] if show else []) + views %}<a href="{{ url_for('plans_view', site_id=s['id'], b=x['id'], show=show or None) }}"{% if x['id'] == b['id'] %} aria-current="page"{% endif %}>{{ x['name'] }}</a>{% endfor %}</nav>{% endif %}
-<span class="sp"><a class="btn" href="{{ url_for('plan_list', site_id=s['id'], b=b['id'] or None if views|length > 1 else None, d=trade or None) }}">רשימת תוכניות</a>{% if manage %} &nbsp; <a href="{{ url_for('plans_view', site_id=s['id'], show='ask') }}">שאלות ותשובות</a> &nbsp; {% if intake %}<a href="{{ url_for('plan_intake_view', site_id=s['id']) }}">קצב הקליטה</a> &nbsp; {% endif %}<a href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a>{% endif %}</span></div>
-{% if intake and intake.left %}<a class="pl-box in-mini" href="{{ url_for('plan_intake_view', site_id=s['id']) }}"><b>{{ intake.done }} מתוך {{ intake.total }} קבצים עברו קליטה</b>{% if intake.left_words %} <span>נשארו {{ intake.left_words }}</span>{% endif %}<span class="in-bar"><i style="width:{{ intake.pct }}%"></i></span></a>{% endif %}
+{% macro keys_and_index() %}{% for x in index_notes %}<a class="pl-box in-mini" href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}"><b>אינדקס {{ x.discipline }}: {{ x.have }} מתוך {{ x.n }} תוכניות נמצאות כאן</b>{% if x.missing or x.old %}<br>{% if x.missing %}{{ 'אחת חסרה' if x.missing == 1 else x.missing ~ ' חסרות' }}{% endif %}{% if x.old %}{{ ', ' if x.missing }}{{ 'אחת לא מעודכנת' if x.old == 1 else x.old ~ ' לא מעודכנות' }}{% endif %}{% endif %}</a>{% endfor %}
+{% for x in keys %}{{ key_of(x, trade == x.discipline) }}{% endfor %}
+{% endmacro %}
+{% if parts %}<nav class="pl-seg pl-parts" aria-label="חלקי הדף">{% for k, name in parts %}<a href="{{ url_for('plans_view', site_id=s['id'], part=k) }}"{% if k == part %} aria-current="page"{% endif %}>{{ name }}{% if k == 'do' and todo %} <span class="navcnt">{{ todo }}</span>{% endif %}</a>{% endfor %}</nav>{% endif %}
 {% if reading and not (intake and intake.left > 5) %}<p class="pl-box" role="status" id="pl-read">{{ 'קובץ אחד בקריאה' if reading == 1 else reading ~ ' קבצים בקריאה' }}. הדף יתעדכן לבד.{% if intake and intake.paused %}<br><small>{{ 'הקריאה נעצרה כי נגמרה היתרה בחשבון Anthropic' if intake.paused_why == 'credit' else 'הקריאה נעצרה כי המפתח של שירות הקריאה לא מתקבל' if intake.paused_why == 'key' else 'הקריאה בהפסקה' }}. ננסה שוב אחרי {{ intake.paused.strftime('%H:%M') }}</small>{% endif %}{% for x in (intake.slow if intake else []) %}<br><small><bdi>{{ x.name }}</bdi>: {{ x.why }}</small>{% endfor %}</p>
 <script>(function(){function t(){fetch({{ url_for('plans_reading', site_id=s['id'])|tojson }},{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.n<{{ reading }}||d.slow>{{ intake.slow|length if intake else 0 }}&&{{ 'true' if manage else 'false' }})location.reload();else setTimeout(t,6000)}).catch(function(){setTimeout(t,20000)})}setTimeout(t,5000)})();</script>{% endif %}
-{% if trades|length > 1 %}<nav class="pl-seg" style="margin-bottom:1rem;width:fit-content" aria-label="תחום">{% for t, n in [('', trades.values()|sum)] + trades.items()|list %}<a href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=t or None, show=show or None) }}"{% if t == trade %} aria-current="page"{% endif %}>{{ t or 'הכל' }} <small>{{ n }}</small></a>{% endfor %}</nav>{% endif %}
-{% if trades %}<p class="note">{{ total }} תוכניות, רשימות וקבצים {{ 'בכל האתר' if not b['id'] else 'ב' ~ b['name'] if views|length > 1 else 'באתר' }}{% if shared and b['id'] %}. {{ 'אחד מהם לא שייך לבניין אחד, ולכן נספר' if shared == 1 else shared ~ ' מהם לא שייכים לבניין אחד, ולכן נספרים' }} בכל הבניינים{% endif %}.</p>{% endif %}
-{% if manage and scan.kind != 'none' %}<form class="note" style="margin:0 0 1rem" method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}">הדרייב נסרק לאחרונה: {{ scan.at or 'עוד לא נסרק' }}{% if scan.kind == 'running' %} · מתבצעת סריקה עכשיו{% elif scan.words %} · {{ scan.words }}{% endif %} &nbsp; <button class="secondary">סריקה עכשיו</button></form>{% endif %}
-{% if counts.values()|sum %}<div class="pl-do">
-{% for k, name in (('check', 'קבצים לבדיקת פרטים'), ('ask', 'תוכניות עם שאלות לבירור'), ('wait', 'מחכות לאישור'), ('note', 'תוכניות עם הערות לאישור מפקח'), ('gone', 'הקובץ ירד מהתיקייה'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=trade or None, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
 {% macro waits(rows, on) %}<form method="post" action="{{ url_for('plans_approve', site_id=s['id']) }}">
 {% for e in rows %}<div class="pl-row">{% if manage %}<input type="checkbox" name="edition" value="{{ e.id }}"{{ ' checked' if on }} aria-label="{{ e.title }}">{% endif %}<span class="g"><a href="{{ e.url }}"><b>{{ e.title }}</b></a>{% if e.id in new_ids %} <span class="pill just">חדש</span>{% endif %}<br><small class="note">{{ e.sub }}</small>{% if manage and e.doubts %}<br><small><b>{{ e.doubts|join(' · ') }}</b></small>{% endif %}{% for x in e.asks %}<br><small><span class="pill check">סוגיה לבדיקה</span> {{ x }}</small>{% endfor %}</span><a href="{{ e.file }}" target="_blank" rel="noopener">פתיחת התוכנית</a>{% if manage and not on %}<a class="btn" href="{{ url_for('plan_review', edition_id=e.id) }}">תיקון פרטים</a>{% endif %}</div>{% endfor %}
 {% if manage %}<div class="pl-acts"><button class="{{ 'primary' if on }}">אישור המסומנות</button></div>{% endif %}</form>{% endmacro %}
+{% if part == 'do' %}
+<div class="pl-top">{% if views|length > 1 %}<nav class="pl-seg" aria-label="בניין">{% for x in ([every] if part == 'do' else []) + views %}<a href="{{ url_for('plans_view', site_id=s['id'], b=x['id'], show=show or None, part=part if parts else None) }}"{% if x['id'] == b['id'] %} aria-current="page"{% endif %}>{{ x['name'] }}</a>{% endfor %}</nav>{% endif %}</div>
+<nav class="pl-pick" aria-label="מה לטפל">{% for k, name in (('', 'הכול'), ('ask', 'שאלות לבירור'), ('note', 'הערות לאישור מפקח'), ('wait', 'מחכות לאישור'), ('check', 'קבצים לבדיקת פרטים'), ('gone', 'הקובץ ירד מהתיקייה')) if not k or counts[k] or k == show or k == 'ask' and asked_ever %}<a href="{{ url_for('plans_view', site_id=s['id'], b=b['id'] or None, show=k or None, part='do') }}"{% if show == k %} aria-current="true"{% endif %}>{{ name }} <b>{{ counts[k] if k else cards|length }}</b></a>{% endfor %}</nav>
+{% if not show %}{% for c in cards %}<div class="pl-box pl-card"><span class="g"><a href="{{ c.url }}"><b>{{ c.title }}</b></a><br><small class="note">{{ c.sub }}</small><span class="why">{% for css, words in c.why %}<span class="pill {{ css }}">{{ words }}</span>{% endfor %}</span></span><a class="btn" href="{{ c.url }}">{{ 'לטיפול' if manage else 'פתיחה' }}</a></div>{% else %}<p class="pl-box">אין כרגע מה לטפל בתוכניות{{ ' של ' ~ b['name'] if b['id'] and views|length > 1 }}.</p>{% endfor %}
+{% if counts.new or index_notes %}<h2>לידיעה</h2>{% if counts.new %}<a class="pl-box in-mini" href="{{ url_for('plans_view', site_id=s['id'], b=b['id'] or None, show='new', part='do') }}"><b>{{ 'תוכנית אחת התחלפה' if counts.new == 1 else counts.new ~ ' תוכניות התחלפו' }} השבוע</b></a>{% endif %}{% for x in index_notes %}<a class="pl-box in-mini" href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}"><b>אינדקס {{ x.discipline }}: {{ x.have }} מתוך {{ x.n }} תוכניות נמצאות כאן</b>{% if x.missing or x.old %}<br>{% if x.missing %}{{ 'אחת חסרה' if x.missing == 1 else x.missing ~ ' חסרות' }}{% endif %}{% if x.old %}{{ ', ' if x.missing }}{{ 'אחת לא מעודכנת' if x.old == 1 else x.old ~ ' לא מעודכנות' }}{% endif %}{% endif %}</a>{% endfor %}{% endif %}{% endif %}
 {% if show == 'wait' %}{% if not manage %}{% if clear or unsure %}<section class="pl-box"><h2>מחכות לאישור מפקח</h2>{{ waits(clear + unsure, False) }}</section>{% endif %}{% else %}
 {% if clear %}<section class="pl-box"><h2>הכול ברור: {{ clear|length }}</h2><p class="note">הפרטים נקראו. אפשר לאשר את כולן יחד, או להוריד סימון ממה שלא. סוגיה לבדיקה לא עוצרת את האישור: היא מופיעה על התוכנית לכל מי שפותח אותה.</p>{{ waits(clear, True) }}</section>{% endif %}
 {% if unsure %}<section class="pl-box"><h2>כדאי לבדוק לפני אישור: {{ unsure|length }}</h2><p class="note">ליד כל תוכנית כתוב מה לבדוק. אפשר לאשר אותה גם כך.</p>{{ waits(unsure, False) }}</section>{% endif %}{% endif %}{% endif %}
@@ -96,17 +101,13 @@ PLANS_TPL = CSS + MACROS + """<div class="pl">
 {% for p in rest %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.kind, place(p.building_id), p.sub]|select|join(' · ') }}</small>{% for i in p.issues %}<br><small>{{ i['text'] }}</small>{% endfor %}{% if p.recheck %}<br><small>לבדוק התאמה: {{ p.recheck }}</small>{% endif %}</span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}{% endif %}
 {% if show == 'note' %}<section class="pl-box"><h2>הערות לאישור מפקח</h2><p class="note">דברים שנמצאו בתוך התוכניות. התוכניות עצמן כבר כאן ולא מחכות לזה. האישור נרשם על התוכנית עם שם ותאריך, והערה לא נמחקת.</p>
 {% for p in plans if p.to_approve %}<h3><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener">{{ p.title }}</a></h3><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small>{{ notes_of(p.to_approve) }}{% else %}<p>אין הערות שמחכות לאישור.</p>{% endfor %}</section>{% endif %}
-{% if manage and not show and not_kept %}<p class="in-warn">{{ 'קובץ אחד שהועלה באתר עוד לא נמצא' if not_kept == 1 else not_kept ~ ' קבצים שהועלו באתר עוד לא נמצאים' }} בדרייב.{% if keep_said %} {{ keep_said }}.{% endif %} <a href="{{ url_for('plan_settings', site_id=s['id']) }}#drive">חיבור לדרייב</a></p>{% endif %}
 {% if show == 'new' %}<section class="pl-box"><h2>התחלפו השבוע</h2>{% for p in plans if p.fresh %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small></span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}
-{% for x in keys %}{{ key_of(x, trade == x.discipline) }}{% endfor %}
-{% for x in index_notes %}<a class="pl-box in-mini" href="{{ url_for('plan_doc_view', doc_id=x.doc_id) }}"><b>אינדקס {{ x.discipline }}: {{ x.have }} מתוך {{ x.n }} תוכניות נמצאות כאן</b>{% if x.missing or x.old %}<br>{% if x.missing %}{{ 'אחת חסרה' if x.missing == 1 else x.missing ~ ' חסרות' }}{% endif %}{% if x.old %}{{ ', ' if x.missing }}{{ 'אחת לא מעודכנת' if x.old == 1 else x.old ~ ' לא מעודכנות' }}{% endif %}{% endif %}</a>{% endfor %}
-{% if v and v.n %}
-{% if v.up %}<div class="pl-air">{% for r in v.up %}{% set loop_no = loop.index %}{{ floor(r) }}{% endfor %}</div>{% endif %}
-{% if v.low %}<div class="pl-soil">{% for r in v.low %}{% set loop_no = loop.index + 100 %}{{ floor(r) }}{% endfor %}</div>{% endif %}
-{% for name, list in v.groups %}<h2>{{ name }}{{ ' · ' ~ b['name'] if views|length > 1 }}</h2><div class="pl-set pl-rows">{% for p in list %}{{ chip(p) }}{% endfor %}</div>{% endfor %}
-{% for m in v.missing %}<p class="note">רשימת {{ m.trade }} חסרה ל: {{ m.floors|join(', ') }}</p>{% endfor %}
-{% elif b['id'] and not reading and not review %}<p class="pl-box">עדיין אין תוכניות{{ ' לבניין הזה' if views|length > 1 }}.</p>{% endif %}
-{% if discs is none or discs %}<section class="pl-box" id="upload" style="margin-top:1.4rem"><h2>העלאת קבצים</h2>
+{% elif part == 'admin' %}
+{% if intake and intake.left %}<a class="pl-box in-mini" href="{{ url_for('plan_intake_view', site_id=s['id']) }}"><b>{{ intake.done }} מתוך {{ intake.total }} קבצים עברו קליטה</b>{% if intake.left_words %} <span>נשארו {{ intake.left_words }}</span>{% endif %}<span class="in-bar"><i style="width:{{ intake.pct }}%"></i></span></a>{% endif %}
+{% if manage and scan.kind != 'none' %}<form class="note" style="margin:0 0 1rem" method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}">הדרייב נסרק לאחרונה: {{ scan.at or 'עוד לא נסרק' }}{% if scan.kind == 'running' %} · מתבצעת סריקה עכשיו{% elif scan.words %} · {{ scan.words }}{% endif %} &nbsp; <button class="secondary">סריקה עכשיו</button></form>{% endif %}
+{% if manage and not_kept %}<p class="in-warn">{{ 'קובץ אחד שהועלה באתר עוד לא נמצא' if not_kept == 1 else not_kept ~ ' קבצים שהועלו באתר עוד לא נמצאים' }} בדרייב.{% if keep_said %} {{ keep_said }}.{% endif %} <a href="{{ url_for('plan_settings', site_id=s['id']) }}#drive">חיבור לדרייב</a></p>{% endif %}
+<nav class="pl-links">{% if intake %}<a class="pl-box" href="{{ url_for('plan_intake_view', site_id=s['id']) }}"><b>קצב הקליטה</b><small>מה נקלט, מה עוד בקריאה ומה לא נקרא</small></a>{% endif %}<a class="pl-box" href="{{ url_for('plan_settings', site_id=s['id']) }}"><b>הגדרות תוכניות</b><small>בניינים, קומות, מתכננים והתיקייה בדרייב</small></a></nav>
+{% if discs is none or discs %}<section class="pl-box" id="upload" ><h2>העלאת קבצים</h2>
 <form method="post" enctype="multipart/form-data" id="pl-up" data-next="{{ url_for('plan_intake_view', site_id=s['id']) if manage else url_for('plans_view', site_id=s['id']) }}" action="{{ url_for('plan_upload', site_id=s['id']) }}">
 <div class="pl-form"><label>קבצים (PDF, DWG, DXF, Excel, Word, עד 50MB לקובץ)<input type="file" name="file" multiple required accept=".pdf,.dwg,.dxf,.xlsx,.xls,.docx,.doc"></label>
 <label>תחום<select name="discipline">{% if discs is none %}<option value="">לפי מה שכתוב בקובץ</option>{% endif %}{% for x in (all_discs if discs is none else discs) %}<option>{{ x }}</option>{% endfor %}</select></label></div>
@@ -118,8 +119,46 @@ function one(){if(k>=files.length)return end();p.textContent='עולה קובץ 
 var d=new FormData(),x=files[k];[].forEach.call(f.elements,function(e){if(e.name&&e.type!='file')d.append(e.name,e.value)});d.append('part','1');if(k==files.length-1)d.append('sent',ok+1);d.append('file',x);
 fetch(f.action,{method:'POST',body:d,credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw 0;return r.json()}).then(function(j){if(j.ok)ok++;else bad.push(j.words[0]||x.name)}).catch(function(){bad.push(x.name)}).then(function(){k++;one()})}one()})})();</script>
 <p class="note">הפרטים נקראים מתוך הקובץ. מהדורה חדשה נכנסת לתוקף רק אחרי אישור מפקח, והקודמת נשמרת.{% if keep_to == 'on' %} הקובץ נשמר גם בתיקייה שלו בדרייב.{% endif %}</p>{% if keep_to == 'off' %}<p class="in-warn"><b>קובץ שמועלה כאן לא נשמר בדרייב.</b> כדי שיהיה בשני המקומות, יש להעלות אותו <a href="https://drive.google.com/drive/folders/{{ folder }}" target="_blank" rel="noopener">לתיקייה בדרייב</a>, ומשם הוא נקלט לבד.</p>{% endif %}</section>{% endif %}
-{% if mine %}<section class="pl-box"><h2>קבצים שהעליתי</h2>{% for e in mine %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b><br><small class="note">{{ e.sub }}{% if e.note %} · {{ e.note }}{% endif %}</small></span><span class="pill {{ e.css }}">{{ e.state }}</span></div>{% endfor %}</section>{% endif %}
 {% if cancelled %}<details><summary>תוכניות שבוטלו ({{ cancelled|length }})</summary><div class="pl-set pl-rows">{% for p in cancelled %}{{ chip(p) }}{% endfor %}</div></details>{% endif %}
+{% else %}
+<div class="pl-top">{% if views|length > 1 %}<nav class="pl-seg" aria-label="בניין">{% for x in ([every] if part == 'do' else []) + views %}<a href="{{ url_for('plans_view', site_id=s['id'], b=x['id'], show=show or None, part=part if parts else None) }}"{% if x['id'] == b['id'] %} aria-current="page"{% endif %}>{{ x['name'] }}</a>{% endfor %}</nav>{% endif %}<span class="sp"><a class="btn" href="{{ url_for('plan_list', site_id=s['id'], b=b['id'] or None if views|length > 1 else None, d=trade or None) }}">רשימת תוכניות</a></span></div>
+{% if trades|length > 1 %}<nav class="pl-seg" style="margin-bottom:1rem;width:fit-content" aria-label="תחום">{% for t, n in [('', trades.values()|sum)] + trades.items()|list %}<a href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=t or None, part=part if parts else None) }}"{% if t == trade %} aria-current="page"{% endif %}>{{ t or 'הכל' }} <small>{{ n }}</small></a>{% endfor %}</nav>{% endif %}
+{% if trades %}<p class="note">{{ total }} תוכניות, רשימות וקבצים {{ 'בכל האתר' if not b['id'] else 'ב' ~ b['name'] if views|length > 1 else 'באתר' }}{% if shared and b['id'] %}. {{ 'אחד מהם לא שייך לבניין אחד, ולכן נספר' if shared == 1 else shared ~ ' מהם לא שייכים לבניין אחד, ולכן נספרים' }} בכל הבניינים{% endif %}.</p>{% endif %}
+{% if not parts %}{% if counts.wait or counts.new or counts.ask %}<div class="pl-do">{% for k, name in (('ask', 'תוכניות עם שאלות לבירור'), ('wait', 'מחכות לאישור'), ('new', 'התחלפו השבוע')) if counts[k] %}<a class="{{ k }}" href="{{ url_for('plans_view', site_id=s['id'], b=b['id'], d=trade or None, show=None if show == k else k) }}"{% if show == k %} aria-current="true"{% endif %}><strong>{{ counts[k] }}</strong>{{ name }}</a>{% endfor %}</div>{% endif %}
+{% if show == 'wait' %}{% if not manage %}{% if clear or unsure %}<section class="pl-box"><h2>מחכות לאישור מפקח</h2>{{ waits(clear + unsure, False) }}</section>{% endif %}{% else %}
+{% if clear %}<section class="pl-box"><h2>הכול ברור: {{ clear|length }}</h2><p class="note">הפרטים נקראו. אפשר לאשר את כולן יחד, או להוריד סימון ממה שלא. סוגיה לבדיקה לא עוצרת את האישור: היא מופיעה על התוכנית לכל מי שפותח אותה.</p>{{ waits(clear, True) }}</section>{% endif %}
+{% if unsure %}<section class="pl-box"><h2>כדאי לבדוק לפני אישור: {{ unsure|length }}</h2><p class="note">ליד כל תוכנית כתוב מה לבדוק. אפשר לאשר אותה גם כך.</p>{{ waits(unsure, False) }}</section>{% endif %}{% endif %}{% endif %}
+{% if show == 'gone' %}<section class="pl-box"><h2>הקובץ ירד מהתיקייה</h2><p class="note">תוכניות בתוקף שהקובץ שלהן כבר לא בתיקייה בדרייב, ואין מהדורה חדשה במקומו. העותק שנקלט נשמר כאן.</p>
+{% for p in gone %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small><br><small><b>{{ gone_words[p.current['gone']] }}</b></small></span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a><form method="post" action="{{ url_for('plan_decide', edition_id=p.current['id']) }}"><button name="action" value="kept">עדיין בתוקף</button></form><form method="post" action="{{ url_for('plan_doc_action', doc_id=p.id) }}"><button class="secondary" name="action" value="cancel">כבר לא בתוקף</button></form></div>{% else %}<p>אין תוכניות כאלה.</p>{% endfor %}</section>{% endif %}
+{% if show == 'check' %}<section class="pl-box"><h2>קבצים לבדיקת פרטים</h2><p class="note">קבצים שנקראו, וצריך להשלים או לאשר בהם פרט לפני שהם נכנסים לתוכניות.</p>
+{% for e in review %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b>{% if e.id in new_ids %} <span class="pill just">חדש</span>{% endif %}<br><small class="note">{{ e.sub }}</small>{% if e.why %}<br><small>{{ e.why }}</small>{% endif %}</span><a href="{{ e.file }}" target="_blank" rel="noopener">פתיחת התוכנית</a>{% if manage %}<a class="btn" href="{{ url_for('plan_review', edition_id=e.id) }}">בדיקת הפרטים</a>{% endif %}</div>{% endfor %}</section>{% endif %}
+{% if show == 'ask' %}{{ checks or '' }}{% if not checks or rest %}<section class="pl-box"><h2>{{ 'עוד דברים לברר' if checks else 'תוכניות עם שאלות לבירור' }}</h2><p class="note">המסמכים האלה כבר כאן. בתוך כל אחד נמצא דבר שצריך לברר מול מי שהוציא אותו.</p>
+{% for p in rest %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.kind, place(p.building_id), p.sub]|select|join(' · ') }}</small>{% for i in p.issues %}<br><small>{{ i['text'] }}</small>{% endfor %}{% if p.recheck %}<br><small>לבדוק התאמה: {{ p.recheck }}</small>{% endif %}</span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}{% endif %}
+{% if show == 'note' %}<section class="pl-box"><h2>הערות לאישור מפקח</h2><p class="note">דברים שנמצאו בתוך התוכניות. התוכניות עצמן כבר כאן ולא מחכות לזה. האישור נרשם על התוכנית עם שם ותאריך, והערה לא נמחקת.</p>
+{% for p in plans if p.to_approve %}<h3><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener">{{ p.title }}</a></h3><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small>{{ notes_of(p.to_approve) }}{% else %}<p>אין הערות שמחכות לאישור.</p>{% endfor %}</section>{% endif %}
+{% if show == 'new' %}<section class="pl-box"><h2>התחלפו השבוע</h2>{% for p in plans if p.fresh %}<div class="pl-row"><span class="g"><a href="{{ url_for('plan_open', edition_id=p.show['id']) }}" target="_blank" rel="noopener"><b>{{ p.title }}</b></a><br><small class="note">{{ [p.sub, place(p.building_id)]|select|join(' · ') }}</small></span><a href="{{ url_for('plan_doc_view', doc_id=p.id) }}">פרטים וגרסאות</a></div>{% endfor %}</section>{% endif %}
+{% endif %}{% if trade %}{{ keys_and_index() }}{% endif %}
+{% if v and v.n %}
+{% if v.up %}<div class="pl-air">{% for r in v.up %}{% set loop_no = loop.index %}{{ floor(r) }}{% endfor %}</div>{% endif %}
+{% if v.low %}<div class="pl-soil">{% for r in v.low %}{% set loop_no = loop.index + 100 %}{{ floor(r) }}{% endfor %}</div>{% endif %}
+{% for name, list in v.groups %}<h2>{{ name }}{{ ' · ' ~ b['name'] if views|length > 1 }}</h2><div class="pl-set pl-rows">{% for p in list %}{{ chip(p) }}{% endfor %}</div>{% endfor %}
+{% for m in v.missing %}<p class="note">רשימת {{ m.trade }} חסרה ל: {{ m.floors|join(', ') }}</p>{% endfor %}
+{% elif b['id'] and not reading and not review %}<p class="pl-box">עדיין אין תוכניות{{ ' לבניין הזה' if views|length > 1 }}.</p>{% endif %}
+{% if not trade %}{{ keys_and_index() }}{% endif %}
+{% if not manage %}{% if discs is none or discs %}<section class="pl-box" id="upload" ><h2>העלאת קבצים</h2>
+<form method="post" enctype="multipart/form-data" id="pl-up" data-next="{{ url_for('plan_intake_view', site_id=s['id']) if manage else url_for('plans_view', site_id=s['id']) }}" action="{{ url_for('plan_upload', site_id=s['id']) }}">
+<div class="pl-form"><label>קבצים (PDF, DWG, DXF, Excel, Word, עד 50MB לקובץ)<input type="file" name="file" multiple required accept=".pdf,.dwg,.dxf,.xlsx,.xls,.docx,.doc"></label>
+<label>תחום<select name="discipline">{% if discs is none %}<option value="">לפי מה שכתוב בקובץ</option>{% endif %}{% for x in (all_discs if discs is none else discs) %}<option>{{ x }}</option>{% endfor %}</select></label></div>
+<div class="pl-acts"><button class="primary">העלאה</button></div><div id="pl-upst" role="status" hidden><p></p><span class="in-bar big"><i style="width:0"></i></span></div></form>
+<script>(function(){var f=document.getElementById('pl-up');f.addEventListener('submit',function(ev){var files=[].slice.call(f.elements.file.files);if(files.length<2)return;ev.preventDefault();
+var box=document.getElementById('pl-upst'),p=box.firstElementChild,bar=box.querySelector('i'),bad=[],k=0,ok=0;box.hidden=false;f.querySelector('button').disabled=true;window.onbeforeunload=function(){return ''};
+function end(){window.onbeforeunload=null;bar.style.width='100%';if(!bad.length){location.href=f.dataset.next;return}p.textContent='עלו '+ok+' מתוך '+files.length+'. לא עלו: '+bad.join(' · ');var a=document.createElement('a');a.href=f.dataset.next;a.textContent='המשך';box.appendChild(a)}
+function one(){if(k>=files.length)return end();p.textContent='עולה קובץ '+(k+1)+' מתוך '+files.length+'. לא לסגור את הדף.';bar.style.width=(100*k/files.length)+'%';
+var d=new FormData(),x=files[k];[].forEach.call(f.elements,function(e){if(e.name&&e.type!='file')d.append(e.name,e.value)});d.append('part','1');if(k==files.length-1)d.append('sent',ok+1);d.append('file',x);
+fetch(f.action,{method:'POST',body:d,credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw 0;return r.json()}).then(function(j){if(j.ok)ok++;else bad.push(j.words[0]||x.name)}).catch(function(){bad.push(x.name)}).then(function(){k++;one()})}one()})})();</script>
+<p class="note">הפרטים נקראים מתוך הקובץ. מהדורה חדשה נכנסת לתוקף רק אחרי אישור מפקח, והקודמת נשמרת.{% if keep_to == 'on' %} הקובץ נשמר גם בתיקייה שלו בדרייב.{% endif %}</p>{% if keep_to == 'off' %}<p class="in-warn"><b>קובץ שמועלה כאן לא נשמר בדרייב.</b> כדי שיהיה בשני המקומות, יש להעלות אותו <a href="https://drive.google.com/drive/folders/{{ folder }}" target="_blank" rel="noopener">לתיקייה בדרייב</a>, ומשם הוא נקלט לבד.</p>{% endif %}</section>{% endif %}
+{% endif %}{% if mine %}<section class="pl-box"><h2>קבצים שהעליתי</h2>{% for e in mine %}<div class="pl-row"><span class="g"><b>{{ e.title }}</b><br><small class="note">{{ e.sub }}{% if e.note %} · {{ e.note }}{% endif %}</small></span><span class="pill {{ e.css }}">{{ e.state }}</span></div>{% endfor %}</section>{% endif %}
+{% endif %}
 </div>""" + FINE_JS
 
 # one part of the page at a time: the one that the address names, or that holds what it names. With no script all are shown.
@@ -128,7 +167,7 @@ function show(){var at=location.hash.length>1&&document.getElementById(location.
 parts.forEach(function(p){p.hidden=(p.dataset.with||p.id)!=id});links.forEach(function(a){if(a.hash=='#'+id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});if(at&&at!=own)at.scrollIntoView()}
 nav.addEventListener('click',function(ev){var a=ev.target.closest('a');if(!a)return;ev.preventDefault();history.replaceState(null,'',a.hash);show()});addEventListener('hashchange',show);show()})()</script>"""
 
-DOC_TPL = CSS + MACROS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id'], b=p['building_id']) }}">→ לכל התוכניות</a></p>
+DOC_TPL = CSS + MACROS + """<div class="pl"><p>{% if manage %}<a href="{{ url_for('plans_view', site_id=s['id'], part='do') }}">→ חזרה לטיפול</a> &nbsp; {% endif %}<a href="{{ url_for('plans_view', site_id=s['id'], b=p['building_id']) }}">→ לכל התוכניות</a></p>
 {% if issues or remarks %}<section class="pl-box pl-ask" role="note"><h2>יש לבדוק לפני שימוש</h2><ul>{% for i in issues %}<li>{{ i['text'] }}{% if i['for_order'] %} <span class="pill check">לברר לפני הזמנה</span>{% endif %}{% if may_task %} · <a href="{{ url_for('task_view', task_id=i['task_id']) }}">למשימה</a>{% endif %}</li>{% endfor %}{% for x in remarks %}<li>{{ x }}</li>{% endfor %}</ul>{% if manage and x and asks(x) %}<form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form>{% endif %}</section>{% endif %}
 {% if fine %}<section class="pl-box"><p><b>אושר כתקין{{ ' על ידי ' ~ fine.by if fine.by }}:</b> {{ fine.texts|join('; ') }}</p>{% if manage %}<form method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button class="secondary" name="action" value="not_fine">החזרת הסימון</button></form>{% endif %}</section>{% endif %}
 {% for k in keys %}{{ key_of(k, True) }}{% endfor %}
@@ -181,7 +220,7 @@ REVIEW_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_
 <div class="pl-acts"><form method="post" action="{{ url_for('plan_decide', edition_id=e['id']) }}"><button class="secondary" name="action" value="reread">קריאה חוזרת של הקובץ</button><button class="secondary" name="action" value="reject">דחייה</button></form></div>
 {% if f['changes'] %}<h3>טבלת השינויים שבתוכנית</h3><ul>{% for c in f['changes'] %}<li>{{ c.no }} · {{ c.date|ddmmyy }} · {{ c.text }}</li>{% endfor %}</ul>{% endif %}</section></div>"""
 
-SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a></p>
+SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', site_id=s['id'], part='admin') }}">→ חזרה לניהול</a></p>
 <section class="pl-box"><h2>בניינים</h2><form method="post"><input type="hidden" name="action" value="buildings">
 {% for b in blds %}<div class="pl-row"><label class="g">שם<br><input name="name-{{ b['id'] }}" value="{{ b['name'] }}" required></label><label class="g">שמות נוספים בתיקיות ובקבצים, עם פסיק ביניהם<br><input name="aka-{{ b['id'] }}" value="{{ aka(b) }}"></label><span class="note">{% for z in zeros[b['id']] %}<bdi dir="ltr">±0.00 = {{ z.abs }}</bdi>, כתוב {{ 'בתוכנית אחת' if z.n == 1 else 'ב-' ~ z.n ~ ' תוכניות' }}{{ '; ' if not loop.last }}{% else %}גובה ±0.00 לא נמצא בתוכניות שבתוקף{% endfor %}</span></div>{% endfor %}
 <div class="pl-row"><label class="g">בניין נוסף<br><input name="new" placeholder="שם הבניין"></label></div><button>שמירה</button></form></section>
@@ -211,7 +250,7 @@ SETTINGS_TPL = CSS + """<div class="pl"><p><a href="{{ url_for('plans_view', sit
 {% if not reader_ok %}<p class="note">קריאת תוכניות אוטומטית לא מופעלת בשרת. יש למלא את פרטי הקבצים ידנית.</p>{% endif %}</section></div>"""
 
 INTAKE_TPL = CSS + """<div class="pl" id="intake" data-left="{{ 0 if stopped else (i.left if i else 0) or (1 if scanning else 0) }}">
-<div class="pl-top"><a href="{{ url_for('plans_view', site_id=s['id']) }}">→ לכל התוכניות</a><a class="sp" href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a></div>
+<div class="pl-top"><a href="{{ url_for('plans_view', site_id=s['id'], part='admin') }}">→ חזרה לניהול</a><a class="sp" href="{{ url_for('plan_settings', site_id=s['id']) }}">הגדרות תוכניות</a></div>
 {% if stopped %}<section class="pl-box"><p class="pl-warn"><b>הקליטה נעצרה.</b> קבצים שמחכים נשארים בתור.</p>{% if manage %}<form method="post" action="{{ url_for('plan_stop', site_id=s['id']) }}"><button name="on" value="0">המשך הקליטה</button></form>{% endif %}</section>
 {% elif manage and (scanning or (i and i.left)) %}<form method="post" action="{{ url_for('plan_stop', site_id=s['id']) }}"><button class="secondary" name="on" value="1">עצירת הקליטה</button></form>{% endif %}
 {% set again %}<form method="post" action="{{ url_for('plan_scan', site_id=s['id']) }}"><button>סרוק עכשיו</button></form>{% endset %}
@@ -367,18 +406,45 @@ pg.onclick=function(e){var n=page+(+e.target.dataset.p||0);if(n==page||n<0||n>=+
 addEventListener('resize',function(){if(S)home()});ask()})()</script>""" + FINE_JS + """</body></html>"""
 
 
+def _cards(plans, review, asked, left, gone, place):
+    """One card for each plan that waits for something, with all that it waits for; the most questions first. Files whose
+    details are missing are not plans yet, and each has a card of its own."""
+    many = lambda n, one, more: one if n == 1 else f"{n} {more}"
+    out = []
+    for p in plans:
+        n, notes = left.get(p["id"], 0) if p["id"] in asked else 0, len(p["to_approve"])
+        old = [i for i in p["issues"] if not n]
+        why = [("wait", many(n, "שאלה אחת לבירור", "שאלות לבירור"))] if n else [("wait", many(len(old), "דבר אחד לברר", "דברים לברר"))] if old else []
+        why += [("just", "לבדוק התאמה")] if p["recheck"] else []
+        why += [("new", many(notes, "הערה אחת לאישור", "הערות לאישור"))] if notes else []
+        why += [("wait", "מהדורה מחכה לאישור")] if p["wait"] else []
+        why += [("check", "הקובץ ירד מהתיקייה")] if p["id"] in gone else []
+        if why:
+            out.append({"title": p["title"], "sub": " · ".join(x for x in (place(p["building_id"]), p["sub"]) if x), "why": why, "n": n + notes, "url": url_for("plan_doc_view", doc_id=p["id"])})
+    out.sort(key=lambda c: -c["n"])
+    return out + [{"title": e["title"], "sub": e["sub"], "why": [("check", "חסרים פרטים")], "url": url_for("plan_review", edition_id=e["id"])} for e in review]
+
+
 def plans_view(site_id):
     s, me = P._site(site_id), P.core.current_contact()
     if request.method == "POST":
-        return _take_in(site_id, me) or redirect(url_for("plans_view", site_id=site_id))
+        return _take_in(site_id, me) or redirect(url_for("plans_view", site_id=site_id, part="plans"))
     P.kick_reader()
     manage = P.can_manage(me, site_id)
     blds = P.buildings(site_id)
     news = bar_news.fresh("plans_view", site_id, me)
     new_ids = {x["id"] for x in news}
     show = request.args.get("show") if request.args.get("show") in ("check", "ask", "wait", "note", "new", "gone") else ""
+    # what is to be treated, the plans themselves and the managing are three parts of the page (the user's pick, 2026-12-26);
+    # whoever only reads the plans has the plans alone
+    parts = [("do", "לטיפול"), ("plans", "תוכניות"), ("admin", "ניהול")] if manage else [("do", "שאלות"), ("plans", "תוכניות")] if P.check_docs.sees(site_id) else []
+    part, todo = request.args.get("part"), P.to_treat(site_id) if parts else 0
+    if part not in dict(parts):
+        part = "plans" if not parts or not show and (request.args.get("b") or request.args.get("d") or not todo) else "do"
+    if part != "do" and parts:
+        show = ""
     every = {"id": 0, "name": "כל הבניינים"}  # a list of what is to be done is of the whole site until one building is asked for
-    b = next((x for x in blds if x["id"] == request.args.get("b", type=int)), every if show and len(blds) > 1 else None)
+    b = next((x for x in blds if x["id"] == request.args.get("b", type=int)), every if (show or part == "do") and len(blds) > 1 else None)
     if b is None:  # nobody chose a building: the one that all the new plans are of, so that what was just added is on the page
         fresh_in = {x["building_id"] for x in news}
         b = next((x for x in blds if fresh_in == {x["id"]}), blds[0])
@@ -415,8 +481,10 @@ def plans_view(site_id):
     ids = {p["id"] for p in plans}
     docs = [c for c in P.check_docs.ready(site_id) if c["doc_id"] in ids] if P.check_docs.sees(site_id) else []
     left = P.check_docs.left_in_plans(docs)
-    counts["ask"] = len({p["id"] for p in plans if p["issues"] or p["recheck"]} | set(left))
+    asked = P.check_docs.unanswered(site_id) if P.check_docs.sees(site_id) else set()
+    counts["ask"] = sum(1 for p in plans if p["issues"] or p["recheck"] or p["id"] in asked)
     counts["gone"] = len(gone)
+    cards = _cards(plans, review, asked, left, {p["id"] for p in gone}, place) if part == "do" else []
     discs = P.upload_disciplines(me, site_id)
     mine = [] if manage or not discs else [
         {"title": e["title"], "state": P.STATE_LABEL[e["state"]], "css": STATE_CSS[e["state"]], "note": e["decide_note"] or "",
@@ -425,9 +493,9 @@ def plans_view(site_id):
     reading = P.db().execute("SELECT COUNT(*) FROM plan_editions WHERE site_id=? AND state='reading'", (site_id,)).fetchone()[0]
     folder = P.db().execute("SELECT folder_id FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()
     folder = folder["folder_id"] if folder else ""
-    return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, folder=folder, keep_to=("on" if drive_keep.connected() else "off" if manage else "") if folder else "",
+    return P.core.page("תוכניות וגרסאות - " + s["name"], PLANS_TPL, parts=parts, part=part, cards=cards, todo=todo, asked_ever=bool(docs), folder=folder, keep_to=("on" if drive_keep.connected() else "off" if manage else "") if folder else "",
                        not_kept=len(drive_keep.waiting(site_id)) if manage else 0, keep_said=drive_keep.state()["said"], s=s, first_trades=R.FIRST_TRADES, scan=P.scan_state(P.db().execute("SELECT * FROM plan_drive WHERE site_id=?", (site_id,)).fetchone()) if manage and drive_storage.can_read() else {"kind": "none"}, views=blds, b=b, every=every, place=place, shared=shared, total=sum(trades.values()), trades=trades, trade=trade, v=P.building_view(site_id, b, plans, len(blds) > 1) if b["id"] else None, plans=plans,
-                       keys=P.legends(site_id, trade) if not show else [], index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], asks=_asks, manage=manage, new_ids=new_ids, new_docs={x["doc_id"] for x in news if x["doc_id"]}, intake=I.progress(site_id) if manage else None, counts=counts, show=show, clear=[x for x in waiting if not x["doubts"]], unsure=[x for x in waiting if x["doubts"]], gone=gone, left=left, checks=P.check_docs.listing(s, docs, b["id"], trade) if show == "ask" and P.check_docs.sees(site_id) else "", rest=[p for p in plans if (p["issues"] or p["recheck"]) and (p["recheck"] or p["id"] not in left)], gone_words=P.GONE, review=review, reading=reading, discs=discs,
+                       keys=P.legends(site_id, trade) if part == "plans" and not show else [], index_notes=[P.index_note(c, b["id"]) for c in P.index_checks(site_id) if trade in ("", c["discipline"])] if not show else [], asks=_asks, manage=manage, new_ids=new_ids, new_docs={x["doc_id"] for x in news if x["doc_id"]}, intake=I.progress(site_id) if manage else None, counts=counts, show=show, clear=[x for x in waiting if not x["doubts"]], unsure=[x for x in waiting if x["doubts"]], gone=gone, left=left, checks=P.check_docs.listing(s, docs, b["id"], trade) if show == "ask" and P.check_docs.sees(site_id) else "", rest=[p for p in plans if (p["issues"] or p["recheck"]) and (p["recheck"] or p["id"] not in left)], gone_words=P.GONE, review=review, reading=reading, discs=discs,
                        all_discs=P.core.PLAN_DISCIPLINES, mine=mine, cancelled=[p for p in everything if p["cancelled"]] if manage else [])
 
 
@@ -439,7 +507,7 @@ def plans_reading(site_id):
 
 def plan_upload(site_id):
     P._site(site_id)
-    return _take_in(site_id, P.core.current_contact()) or redirect(url_for("plans_view", site_id=site_id))
+    return _take_in(site_id, P.core.current_contact()) or redirect(url_for("plans_view", site_id=site_id, part="plans"))
 
 
 def plan_file(plan_id):

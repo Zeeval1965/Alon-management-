@@ -80,7 +80,7 @@ class Keep(T.Register):
         c = self.login("sup@test")
         self.link(c)
         self.send(c, self.facades(), name="AVD04A.pdf")
-        page = c.get("/sites/1/plans").get_data(as_text=True)
+        page = c.get("/sites/1/plans?part=admin").get_data(as_text=True)
         self.assertIn("קובץ שמועלה כאן לא נשמר בדרייב", page)
         self.assertIn("קובץ אחד שהועלה באתר עוד לא נמצא", page)
         data = next(d for d in self.sheets if b"AVD04A" in d)
@@ -97,11 +97,11 @@ class Keep(T.Register):
         self.connect()
         with mock.patch.object(K.drive_storage, "add_file", side_effect=K.RefreshError("x")):
             self.send(c, self.facades(), name="AVD04A.pdf")
-            self.assertIn(K.LOST, c.get("/sites/1/plans").get_data(as_text=True))
+            self.assertIn(K.LOST, c.get("/sites/1/plans?part=admin").get_data(as_text=True))
             self.assertIn(K.LOST, c.get("/sites/1/plans/settings").get_data(as_text=True))
         c.post("/sites/1/plans/scan")
         self.assertEqual([(f"{ROOT}/אדריכל/התבור 46", "AVD04A.pdf")], self.added)
-        self.assertNotIn(K.LOST, c.get("/sites/1/plans").get_data(as_text=True))
+        self.assertNotIn(K.LOST, c.get("/sites/1/plans?part=admin").get_data(as_text=True))
 
     def test_the_drive_api_is_off_in_the_project_of_the_client(self):
         off = K.HttpError(mock.Mock(status=403, reason="x"), b'{"error": {"errors": [{"reason": "accessNotConfigured"}]}}')
@@ -148,7 +148,7 @@ class Keep(T.Register):
         with A.app.app_context():
             A.db().execute("UPDATE bar_visits SET mark=json_set(mark,'$.at','2999-01-01'), prev=json_set(prev,'$.at','2999-01-01')")
             A.db().commit()
-        self.assertIn("חזיתות וחתכים · התבור 44", c.get("/sites/1/plans").get_data(as_text=True))
+        self.assertIn("חזיתות וחתכים · התבור 44", c.get("/sites/1/plans?part=plans").get_data(as_text=True))
         with A.app.app_context():
             A.db().execute("UPDATE plan_editions SET uploaded_at='2020-01-01T00:00:00'")
             A.db().execute("UPDATE plan_intake SET done_at='2020-01-01T00:00:00'")
@@ -156,7 +156,7 @@ class Keep(T.Register):
             A.db().commit()
         self.send(c, self.facades(), name="AVD04A.pdf")
         doc = self.rows("SELECT id FROM plan_docs WHERE sheet_no='AVD04A'")[0][0]
-        html = c.get("/sites/1/plans").get_data(as_text=True)
+        html = c.get("/sites/1/plans?part=plans").get_data(as_text=True)
         self.assertIn("חזיתות וחתכים · התבור 46", html)
         self.assertIn(f'id="p-{doc}"', html)
         self.assertIn(f"/sites/1/plans?b=2#p-{doc}", html)

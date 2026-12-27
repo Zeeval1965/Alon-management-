@@ -144,7 +144,7 @@ BOX = """{% macro row(x) %}<li><a href="{{ x.url }}"><b>{{ x.title|truncate(140)
 
 def box():
     """The list at the top of an opened page of the bar, or nothing. A page opened on a filter or a search shows only that."""
-    if not has_request_context() or request.method != "GET" or request.endpoint not in PAGES or request.args:
+    if not has_request_context() or request.method != "GET" or request.endpoint not in PAGES or request.args.to_dict() not in ({}, {"part": "plans"}):
         return ""
     rows = fresh(request.endpoint, (request.view_args or {}).get("site_id"), core.current_contact())
     return render_template_string(BOX, rows=rows) if rows else ""

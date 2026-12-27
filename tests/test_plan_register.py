@@ -1035,7 +1035,7 @@ class Register(AppTestCase):
         with A.app.app_context():
             ids = [r[0] for r in A.db().execute("SELECT id FROM plan_buildings WHERE site_id=1 AND name LIKE 'התבור 4%' ORDER BY name")]
         self.assertEqual(2, len(self.rows("SELECT 1 FROM plan_editions WHERE state='review'")))
-        tile = lambda html: re.search(r"<strong>(\d+)</strong>קבצים לבדיקת פרטים", html).group(1)
+        tile = lambda html: re.search(r"קבצים לבדיקת פרטים <b>(\d+)</b>", html).group(1)
         page = lambda q: c.get("/sites/1/plans?" + q).get_data(as_text=True)
         whole = page("show=check")  # as the intake screen and the home page link to it
         self.assertEqual("2", tile(whole))
@@ -1424,7 +1424,7 @@ class Register(AppTestCase):
             {"text": "הכיתוב ליד הציר לא ברור", "before_order": False}, {"text": "במהדורה 3 כתובים שני תאריכים", "before_order": False},
             {"text": "רוחב הדלת 80 בתוכנית ו-90 בטבלה", "before_order": True}]), "a.pdf")
         self.confirm(c, 1)
-        plan, floors = c.get("/plan-docs/1").get_data(as_text=True), c.get("/sites/1/plans").get_data(as_text=True)
+        plan, floors = c.get("/plan-docs/1").get_data(as_text=True), c.get("/sites/1/plans?part=plans").get_data(as_text=True)
         self.assertIn("במהדורה 3 כתובים שני תאריכים", plan)
         self.assertIn("סוגיה אחת לבדיקה", floors)
         for words in ("לא קריא", "ליד הציר"):
@@ -1439,7 +1439,7 @@ class Register(AppTestCase):
             A.db().execute("INSERT INTO plan_drive (site_id,folder_id,last_scan,last_result) VALUES (1,'x','2026-12-25T06:00','2 קבצים חדשים')")
             A.db().commit()
         with mock.patch.object(P.drive_storage, "can_read", return_value=True):
-            self.assertRegex(c.get("/sites/1/plans").get_data(as_text=True), r"הדרייב נסרק לאחרונה: 25\.12\.26 \d\d:00 · 2 קבצים חדשים")
+            self.assertRegex(c.get("/sites/1/plans?part=admin").get_data(as_text=True), r"הדרייב נסרק לאחרונה: 25\.12\.26 \d\d:00 · 2 קבצים חדשים")
 
     def test_a_date_with_a_months_name_is_found_also_in_plans_already_here(self):
         c = self.login("sup@test")
@@ -1462,7 +1462,7 @@ class Register(AppTestCase):
         self.confirm(c, 1)
         self.send(c, sheet("תקרה +7.80", "+7.80", "06", "1"), "b.pdf")  # no date in it
         page = lambda url: c.get(url).get_data(as_text=True)
-        marked = lambda: [page(u).count("סוגיה אחת לבדיקה") for u in ("/sites/1/plans", "/sites/1/plans/list")]
+        marked = lambda: [page(u).count("סוגיה אחת לבדיקה") for u in ("/sites/1/plans?part=plans", "/sites/1/plans/list")]
         self.assertEqual([2, 2], marked())
         self.assertTrue(c.get("/plan-editions/2/open").headers["Location"].endswith("/sheet"))
         self.assertEqual({"ok": True}, c.post("/plan-editions/1/decide", data={"action": "fine", "quiet": "1"}).get_json())
