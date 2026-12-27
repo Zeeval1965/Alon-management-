@@ -30,6 +30,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
 import bar_news
+import remind
 import check_docs
 import plan_docs
 import plan_reader
@@ -674,6 +675,7 @@ def init_db():
     c.executescript(plan_docs.SCHEMA)
     c.executescript(check_docs.SCHEMA)
     c.executescript(bar_news.SCHEMA)
+    c.executescript(remind.SCHEMA)
     _seed_topic_equivalences(c)
     _drop_site_copies_of_general_pending(c)
     c.execute("UPDATE tasks SET status='בוטלה' WHERE status='לא רלוונטי'")
@@ -3344,7 +3346,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
-    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -3707,7 +3709,7 @@ def log_task_status(task_id, status, handled_by=""):
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
-                 "task_edit", "task_reminder", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
+                 "task_edit", "task_reminder", "remind_view", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view", *plan_docs.MANAGER_PAGES}
 
 
@@ -6113,6 +6115,7 @@ TASK_CARD_TPL = """
 <label class="sr" for="tk-st">סטטוס</label><select id="tk-st" name="status">{% for o in statuses %}<option {% if o == t['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select><button>שנה סטטוס</button></form>
 <p class="tk-row"><a class="btn" href="{{ url_for('task_edit', task_id=t['id'], next=here) }}">עריכת נוסח, יעד ואחראי</a></p>
 <p class="tk-row"><a class="btn" href="{{ url_for('task_reminder', task_id=t['id'], next=here) }}">{{ 'עדכון תזכורת' if c.rem.set else 'קביעת תזכורת' }}</a></p>
+{% if manage and live %}<p class="tk-row"><a class="btn" href="{{ url_for('remind_view', site_id=t['site_id'], task=t['id']) }}">להזכיר לאחראי</a></p>{% endif %}
 {% if live %}<h2 class="tk-h">עלולה לעכב את העבודה?</h2>
 {% if c.block == 'suggest' %}<p class="note">המשימה פתוחה וקשורה לקומה שבעבודה או לבאה אחריה. כדאי לבדוק.</p>{% endif %}
 <form method="post" action="{{ url_for('task_blocks', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
@@ -9170,6 +9173,7 @@ SITE_HUB = [
         ("לוח טיפול במשימות", "task_desk", "המשימות הפתוחות לעבודה", None),
         ("יומן פעולות", "audit_log_view", "מי מחק, מיזג, שחרר, פרסם או הכריע, ומתי (נשמר שנה)", None),
         ("שיוך משימות", "assignments", "אחראים ומכותבים", None),
+        ("להזכיר לאחראים", "remind_view", "הודעה מוכנה לכל אחראי על מה שבאיחור או השבוע, בוואטסאפ או באימייל", None),
         ("אנשי קשר", "site_contacts", "", None),
         ("אחראים שחסרים באנשי הקשר", "missing_people_view", "שמות מעמודת \"לטיפול\" שאינם ברשימה: הוספה פעם אחת ושיוך המשימות", None),
         ("דוח CC", "cc_report", "", None),
@@ -17358,6 +17362,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
 
     sv = lambda f: url_for("site_view", site_id=site_id, f=f) + "#open-h"
     groups = []
+    remind_url = url_for("remind_view", site_id=site_id) if is_task_manager(me, site_id) else ""
     floors = site_floors(site_id)
     marked = [(t, block_state(t, task_place_of(t, floors), floors), place_label(task_place_of(t, floors), floors)) for t in open_t]
     blk = [(t, b, pl) for want in ("yes", "suggest") for t, b, pl in marked if b == want]
@@ -17376,7 +17381,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
     if not plan_docs.can_manage(me, site_id):  # who manages the plans has all of it on the plans page, and its number in the bar
         groups.append(plan_docs.today_group(site_id, me, row, by_id))
     groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
-                   "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
+                   "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late"), "remind_url": remind_url})
     rems = due_reminders(site_id, today)
     groups.append({"key": "reminders", "title": "תזכורות", "why": "הגיע התאריך, או שנסגרו המשימות שהתזכורת חיכתה להן",
                    "rows": [dict(row(r["t"], r["why"]), title=r["title"]) for r in rems], "n": len(rems),
@@ -17404,7 +17409,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                        "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h" if is_task_manager(me, site_id) else ""})
     groups.append({"key": "week", "title": "השבוע", "why": "יעד ב-7 הימים הקרובים",
                    "rows": [row(t, f"יעד {_ddmmyy_dot(t['target_date'])}") for t in week], "n": len(week),
-                   "more_url": sv("all")})
+                   "more_url": sv("all"), "remind_url": remind_url})
     return groups
 
 
@@ -17445,6 +17450,7 @@ TODAY_TPL = """
 {% macro tg(g) %}<section class="tg {{ 'hot' if (g.key in ('late','approve','untreated','behind') or g.sure) and g.n else ('warm' if g.n else '') }}" id="g-{{ g.key }}">
 <h2>{{ g.title }}{% if not g.plain %} <span class="n">{{ g.n }}</span>{% endif %}{% if g.n and g.more_url %}<a class="all" href="{{ g.more_url }}">{{ g.more_label or 'הכל' }}</a>{% endif %}</h2>
 <p class="why">{{ g.why }}</p>
+{% if g.n and g.remind_url %}<p style="margin:0 0 8px"><a class="btn rmdl" href="{{ g.remind_url }}">להזכיר לאחראים</a></p>{% endif %}
 {% if g.waiting %}<a class="proto" href="{{ g.more_url }}">{{ 'פרוטוקול חדש ממתין לאישורך' if g.waiting == 1 else g.waiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span>לאישור</span></a>{% endif %}
 {% if g.refine %}<a class="proto" href="{{ g.refine.url }}">חשבון {{ g.refine.no }} ({{ g.refine.month }}) מחכה לדיוק<span>לדיוק</span></a>{% endif %}
 {% if g.topics %}{% for x in g.topics[:shown] %}<a class="tr" href="{{ x.url }}"><span class="no">ציון {{ x.score }}</span><span class="tx"><p><b>{{ x.name }}</b></p><span class="chips">{% for r in x.reasons %}<span class="c warm">{{ r }}</span>{% endfor %}</span></span></a>{% endfor %}{% endif %}
@@ -17625,12 +17631,14 @@ def admin_today_groups(me, today=None):
             if key == "late":
                 g["rows"].sort(key=lambda r: (r["t"]["target_date"] or "0000", r["site"]))
             g["more_url"] = "#sites-h"
+            g.pop("remind_url", None)  # reminders are per site
             out.append(g)
     return out
 
 
 plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
+remind.register(app, sys.modules[__name__])
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
 # so the database schema must be created here on the server.
