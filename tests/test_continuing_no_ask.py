@@ -55,6 +55,10 @@ class ContinuingRowsTests(AppTestCase):
     def test_a_replaced_date_is_not_a_change(self):
         self.assertEqual([], self._next(OLD + " עדכון 20.12", old=OLD + " עדכון 13.12"))
 
+    def test_a_number_glued_to_the_first_word_is_not_a_change(self):
+        self.assertTrue(A.wording_continues(".1התקיימה פגישה עם המתכנן", "1. התקיימה פגישה עם המתכנן"))
+        self.assertFalse(A.wording_continues("ציפוי קיר דירה3 בלובי", "ציפוי קיר דירה4 בלובי"))
+
     def test_a_real_change_is_still_asked(self):
         for text, who in ((OLD, "מתן"),  # another responsible
                           (OLD.replace("דירה", "דירה 4"), "ספיר"),
