@@ -29,7 +29,7 @@ class TodayTests(AppTestCase):
 
     def test_groups_and_rows_open_task_card(self):
         h = self.login("sup@test").get("/sites/1/today").get_data(as_text=True)
-        for title in ("לאשר", "באיחור", "חוזרים לטיפול", "לא טופלו", "השבוע"):
+        for title in ("לאשר", "באיחור", "חוזרים לטיפול", "לא טופלו", "היעד מתקרב"):
             self.assertIn(title, h)
         self.assertIn("להזמין לוח חשמל ראשי", h)
         self.assertIn("באיחור 10 ימים", h)
@@ -39,6 +39,25 @@ class TodayTests(AppTestCase):
         self.assertIn("ניקוי פיר מעלית", h)  # dropped from a protocol: to close or keep
         self.assertNotIn("לידיעה: שינוי בתוכנית", h)
         self.assertNotIn("איטום גג באתר השני", h)
+
+    def test_what_has_a_date_comes_first_and_what_has_none_is_counted(self):
+        """The user, 27.12.2026: tasks whose date has passed or is near are the most important thing on the page."""
+        c = self.login("sup@test")
+        h = c.get("/sites/1/today").get_data(as_text=True)
+        heads = [h.index(f'<section class="tg {x}" id="g-{k}"') for x, k in (("hot", "late"), ("warm", "week"), ("hot", "approve"))]
+        self.assertEqual(heads, sorted(heads))
+        self.assertIn("בעוד 3 ימים", h)
+        self.assertIn("2 משימות פתוחות בלי תאריך יעד", h)  # self.gone, and self.back that is due again
+        page = c.get("/sites/1?f=nodate").get_data(as_text=True)
+        self.assertIn(f'data-task="{self.gone}"', page)
+        self.assertNotIn(f'data-task="{self.late}"', page)
+        page = c.get("/sites/1?f=week").get_data(as_text=True)
+        self.assertIn(f'data-task="{self.week}"', page)
+        self.assertNotIn(f'data-task="{self.late}"', page)
+
+    def test_words_of_a_coming_date(self):
+        self.assertEqual([A.due_words(x, "2026-12-27") for x in ("2026-12-27", "2026-12-28", "2027-01-02")],
+                         ["היעד היום (27.12.26)", "היעד מחר (28.12.26)", "בעוד 6 ימים (02.01.27)"])
 
     def test_non_manager_goes_to_dashboard(self):
         r = self.login("owner@test").get("/sites/1/today")
@@ -96,7 +115,8 @@ class StatusAnswersPendingTests(TodayTests):
             self.assertIsNotNone(d.execute("SELECT 1 FROM closure_kept WHERE task_id=?", (self.gone,)).fetchone())
             self.assertEqual(d.execute("SELECT status FROM tasks WHERE id=?", (self.gone,)).fetchone()[0], "בטיפול")
         h = c.get("/sites/1/today").get_data(as_text=True)
-        approve = h[h.index('id="g-approve"'):h.index('id="g-late"')]
+        approve = h[h.index('id="g-approve"'):]
+        approve = approve[:approve.find("</section>")]
         self.assertNotIn("ניקוי פיר מעלית", approve)
 
     def test_done_leaves_the_queue(self):

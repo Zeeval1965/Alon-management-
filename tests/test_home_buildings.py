@@ -132,7 +132,10 @@ class HomeBuildings(AppTestCase):
         self.assertEqual((scene.count('class="bd"'), scene.count('class="grass"')), (2, 2))
         self.assertLess(scene.index('id="fl-44-raft"'), scene.index('id="fl-46-g"'))  # all of 44, then 46
         acts = h[h.index('class="td acts"'):h.index('class="td rest"', h.index('class="td acts"'))]
-        self.assertIn('id="g-late"', acts)
+        dates = h[h.index('class="td dates"'):h.index('id="near-h"')]
+        self.assertIn('id="g-late"', dates)  # by due date: before the drawing on a phone, first beside it on a computer
+        self.assertNotIn('id="g-late"', acts)
+        self.assertIn(".home .dates{order:-1}", h)
         self.assertIn('id="g-ball"', side)  # the short lists go on under the drawing
         self.assertNotIn('id="g-docs"', acts)
         self.assertRegex(h, r'<li id="g-returned"[^>]*>חוזרים לטיפול: אין כרגע</li>')

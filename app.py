@@ -9641,7 +9641,7 @@ def sites():
 <td data-label="עלייה לקרקע">{{ s['land_shown'] or '—' }}</td><td data-label="מסירה">{{ s['delivery_shown'] or '—' }}</td>
 <td><a href="{{ url_for('site_manage', site_id=s['id']) }}">ניהול אתר</a></td></tr>{% endfor %}</table>
 </div>
-""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("blocks", "approve", "reminders", "late", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE,
+""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("late", "week", "blocks", "approve", "reminders", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE,
                 summary=f"{act} דברים לטפל בהם באתרים" if act else "אין דברים דחופים באתרים")
 
 
@@ -10897,11 +10897,14 @@ def site_view(site_id):
     linked_map = _linked_people(site_id)
     noone_ids = {t["id"] for t in open_t if not linked_map.get(t["id"]) and not (t["assignee_text"] or "").strip()}
     notarget_ids = {t["id"] for t in open_t if not (t["target_text"] or "").strip()}
-    filters = [("all", "כל הפתוחות", None), ("late", "באיחור ומיידי", late_ids),
+    nodate_ids = {t["id"] for t in undated_open(open_t, parked_ids)}  # also a target in words ("שבוע"): no date to follow
+    week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
+    week_ids = {t["id"] for t in open_t if t["target_date"] and today <= t["target_date"] <= week_end} - parked_ids
+    filters = [("all", "כל הפתוחות", None), ("late", "באיחור ומיידי", late_ids), ("week", "היעד מתקרב", week_ids),
                ("mine", "שלי", mine_ids), ("latest", "מהפרוטוקול האחרון", latest_ids),
                ("untreated", "לא טופלו", set(untreated)), ("returned", "חוזרים לטיפול", returned_ids),
                ("deferred", "לטיפול בהמשך", parked_ids),
-               ("noone", "בלי אחראי", noone_ids), ("notarget", "בלי יעד", notarget_ids),
+               ("noone", "בלי אחראי", noone_ids), ("notarget", "בלי יעד", notarget_ids), ("nodate", "בלי תאריך יעד", nodate_ids),
                ("moved", "נדחו פעמיים או יותר", {t["id"] for t in open_t if sched[t["id"]]["moves"] >= 2})]
     # someone who only carries out tasks starts on their own tasks
     default_f = "mine" if (not can_manage and mine_ids & {t["id"] for t in open_t}) else "all"
@@ -17185,6 +17188,17 @@ def late_open(site_id, today=None):
     return sorted(out, key=lambda t: (t["target_date"] or "0000", t["id"]))
 
 
+def undated_open(open_t, parked=()):
+    """The open tasks that no list by due date can show: no date in the target and not 'מיידי', without those set aside."""
+    return [t for t in open_t if not t["target_date"] and (t["target_text"] or "").strip() != "מיידי" and t["id"] not in parked]
+
+
+def due_words(target, today):
+    """A coming target date in words: היום, מחר, or in how many days, with the date."""
+    n = (dt.date.fromisoformat(target) - dt.date.fromisoformat(today)).days
+    return f"{'היעד היום' if n == 0 else 'היעד מחר' if n == 1 else f'בעוד {n} ימים'} ({_ddmmyy_dot(target)})"
+
+
 def months_words(n):
     return "חודש" if n == 1 else "חודשיים" if n == 2 else f"{n} חודשים"
 
@@ -17338,7 +17352,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         "SELECT p.task_id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id "
         "WHERE t.site_id=? AND t.merged_into IS NULL ORDER BY p.created_at, p.task_id", (site_id,)) if r[0] in by_id]
     untreated = {k: v for k, v in untreated_since(site_id, open_t).items() if k not in parked and k not in pending}
-    late = [by_id[t["id"]] for t in late_open(site_id, today)]
+    late = sorted((by_id[t["id"]] for t in late_open(site_id, today)), key=lambda t: (t["target_date"] or "9999", t["id"]))  # 'מיידי' with no date after the dated
     week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
     week = [t for t in open_t if t["id"] not in parked and t["target_date"] and today <= t["target_date"] <= week_end]
     week.sort(key=lambda t: (t["target_date"], t["id"]))
@@ -17358,7 +17372,13 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         return "מיידי"
 
     sv = lambda f: url_for("site_view", site_id=site_id, f=f) + "#open-h"
-    groups = []
+    # What has a date comes first (the user, 27.12.2026): the target has passed, then the target is near.
+    undated = undated_open(open_t, parked)
+    groups = [{"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
+               "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")},
+              {"key": "week", "title": "היעד מתקרב", "why": "היעד היום או ב-7 הימים הקרובים",
+               "rows": [row(t, due_words(t["target_date"], today)) for t in week], "n": len(week), "more_url": sv("week"),
+               "undated": len(undated), "undated_url": sv("nodate")}]
     floors = site_floors(site_id)
     marked = [(t, block_state(t, task_place_of(t, floors), floors), place_label(task_place_of(t, floors), floors)) for t in open_t]
     blk = [(t, b, pl) for want in ("yes", "suggest") for t, b, pl in marked if b == want]
@@ -17376,8 +17396,6 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
     if not plan_docs.can_manage(me, site_id):  # who manages the plans has all of it on the plans page, and its number in the bar
         groups.append(plan_docs.today_group(site_id, me, row, by_id))
-    groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
-                   "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
     rems = due_reminders(site_id, today)
     groups.append({"key": "reminders", "title": "תזכורות", "why": "הגיע התאריך, או שנסגרו המשימות שהתזכורת חיכתה להן",
                    "rows": [dict(row(r["t"], r["why"]), title=r["title"]) for r in rems], "n": len(rems),
@@ -17403,9 +17421,6 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         groups.append({"key": "forecast", "title": "צפויים להיתקע", "why": "נושאים שהניבוי צופה שיחזרו תקועים לישיבה הבאה",
                        "topics": topics, "rows": [], "n": len(topics),
                        "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h" if is_task_manager(me, site_id) else ""})
-    groups.append({"key": "week", "title": "השבוע", "why": "יעד ב-7 הימים הקרובים",
-                   "rows": [row(t, f"יעד {_ddmmyy_dot(t['target_date'])}") for t in week], "n": len(week),
-                   "more_url": sv("all")})
     return groups
 
 
@@ -17455,30 +17470,32 @@ TODAY_TPL = """
 {% if r.who %}<span class="wh"><bdi>{{ r.who }}</bdi>{% if r.held and r.who != noone %}<small><span class="sep" aria-hidden="true"> · </span><bdi>{{ r.held }} ימים אצלו</bdi></small>{% endif %}</span>{% endif %}</a>
 {% if r.block == 'suggest' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_blocks', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-blocks"><button name="value" value="1">כן, עלולה לעכב</button><button class="secondary" name="value" value="0">לא מעכבת</button></form>{% endif %}
 {% if g.key == 'reminders' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_reminder', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-reminders"><button name="action" value="clear">טופל, להסיר</button><a class="btn" href="{{ url_for('task_reminder', task_id=r.t['id'], next=request.path) }}">תזכורת חדשה</a></form>{% endif %}{% endfor %}
+{% if g.undated and g.undated_url %}<a class="more" href="{{ g.undated_url }}">{{ 'משימה פתוחה אחת בלי תאריך יעד, ולכן היא לא מופיעה כאן' if g.undated == 1 else g.undated ~ ' משימות פתוחות בלי תאריך יעד, ולכן הן לא מופיעות כאן' }} ←</a>{% endif %}
 {% if g.rows|length > shown and not g.waiting and g.more_url %}<a class="more" href="{{ g.more_url }}">ועוד {{ g.rows|length - shown }} ←</a>{% endif %}
 </section>{% endmacro %}
 {% macro quiet(gs, extra=()) %}{% if gs or extra %}<section class="tg"><ul class="quiet">{% for g in gs %}<li id="g-{{ g.key }}" title="{{ g.why }}">{{ g.title }}: אין כרגע</li>{% endfor %}{% for a in extra %}<li><a href="{{ a.url }}">{{ a.label }}: {{ a.n }}</a></li>{% endfor %}</ul></section>{% endif %}{% endmacro %}
 {% set full = groups|selectattr('busy')|list %}{% set empty = groups|rejectattr('busy')|list %}
 """
-TODAY_FIRST = ("blocks", "approve", "plans", "reminders", "late", "returned", "untreated")  # what to act on: beside the drawing, before the rest
+TODAY_DATES = ("late", "week")  # by due date: before everything else, the buildings included
+TODAY_FIRST = ("blocks", "approve", "plans", "reminders", "returned", "untreated")  # what to act on: beside the drawing, before the rest
 TODAY_UNDER_SCENE = ("behind", "ball", "docs")  # short lists: they go on under the drawing, so its column has no hole
 
 
 def with_busy(groups):
     """Marks each group that has something in it; the empty ones are shown together, a line each."""
     for g in groups:
-        g["busy"] = bool(g["n"] or g.get("links") or g.get("rows") or g.get("topics"))
+        g["busy"] = bool(g["n"] or g.get("undated") or g.get("links") or g.get("rows") or g.get("topics"))
     return groups
 
 
 SITE_TODAY_TPL = TODAY_TPL + """<div class="cw">
 <div class="td-head"><span class="sum">{{ summary }}</span>{% if board_url %}<a href="{{ board_url }}" style="margin-inline-start:auto">לוח בקרה מפקח<span class="wide"> (ניבוי ובדיקתו)</span></a>{% endif %}</div>
-{% if scene_html %}<style>@media (max-width:999px){.home .hs,.home .hm,.home .rest{display:contents}.home .sc{order:0}.home .scp{order:1}.home .acts{order:2}.home .rest>.tg{order:9}
-{% for g in full if g.key not in first %}.home #g-{{ g.key }}{order:{{ loop.index + 2 }}}{% endfor %}}</style>
+{% if scene_html %}<style>@media (max-width:999px){.home .hs,.home .hm,.home .rest{display:contents}.home .dates{order:-1}.home .sc{order:0}.home .scp{order:1}.home .acts{order:2}.home .rest>.tg{order:9}
+{% for g in full if g.key not in first and g.key not in dates %}.home #g-{{ g.key }}{order:{{ loop.index + 2 }}}{% endfor %}}</style>
 <div class="cwg side-s home"><div class="hs">{{ scene_html }}
 <div class="td rest">{% for g in full if g.key in beside %}{{ tg(g) }}{% endfor %}{{ quiet(empty) }}</div></div>
-<div class="hm">{{ near_html }}<div class="td acts">{% for g in full if g.key in first %}{{ tg(g) }}{% endfor %}</div>
-<div class="td rest">{% for g in full if g.key not in first and g.key not in beside %}{{ tg(g) }}{% endfor %}</div></div></div>
+<div class="hm">{% if full|selectattr("key", "in", dates)|list %}<div class="td dates">{% for g in full if g.key in dates %}{{ tg(g) }}{% endfor %}</div>{% endif %}{{ near_html }}<div class="td acts">{% for g in full if g.key in first %}{{ tg(g) }}{% endfor %}</div>
+<div class="td rest">{% for g in full if g.key not in first and g.key not in beside and g.key not in dates %}{{ tg(g) }}{% endfor %}</div></div></div>
 {% else %}<div class="td cols">{% for g in full %}{{ tg(g) }}{% endfor %}{{ quiet(empty) }}</div>{% endif %}
 </div>"""
 
@@ -17605,7 +17622,7 @@ def site_today(site_id):
         scene, near = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
     act = sum(g["n"] for g in groups if g["key"] in ("approve", "plans", "reminders", "late", "returned", "untreated"))
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
-    return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
+    return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, dates=TODAY_DATES, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
                 scene_html=scene, near_html=near, beside=TODAY_UNDER_SCENE, can_mark=manage and not me["is_guest"],
                 board_url=url_for("supervisor_board", site_id=site_id) if manage else "")
 
@@ -17617,7 +17634,7 @@ def admin_today_groups(me, today=None):
     for i, x in enumerate(all_sites):
         color = SITE_TAG_COLORS[i % len(SITE_TAG_COLORS)]
         for g in today_groups(x["id"], me, today, with_forecast=False):
-            m = merged.setdefault(g["key"], {**g, "rows": [], "n": 0, "waiting": 0, "sites": []})
+            m = merged.setdefault(g["key"], {**g, "rows": [], "n": 0, "waiting": 0, "sites": [], "undated": 0})
             for r in g["rows"]:
                 r.update(site=x["name"], color=color,
                          url=url_for("switch_site", to=x["id"], next=r["url"]))
@@ -17626,11 +17643,11 @@ def admin_today_groups(me, today=None):
             if g["n"]:
                 m["sites"].append({"name": x["name"], "n": g["n"], "url": g["more_url"]})
     out = []
-    for key in ("blocks", "approve", "plans", "reminders", "late", "returned", "untreated", "week"):
+    for key in ("late", "week", "blocks", "approve", "plans", "reminders", "returned", "untreated"):
         g = merged.get(key)
         if g:
-            if key == "late":
-                g["rows"].sort(key=lambda r: (r["t"]["target_date"] or "0000", r["site"]))
+            if key in TODAY_DATES:
+                g["rows"].sort(key=lambda r: (r["t"]["target_date"] or "9999", r["site"]))
             g["more_url"] = "#sites-h"
             out.append(g)
     return out
