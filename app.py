@@ -3517,7 +3517,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
-    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_unsure": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -16595,6 +16595,45 @@ def task_blocks(task_id):
     return redirect(_safe_next(request.form.get("next"), url_for("task_view", task_id=task_id)))
 
 
+UNSURE_KEPT = "נבדקה במסך היום: נשארת פתוחה"
+
+
+def unsure_tasks(site_id, open_t):
+    """Open tasks the app cannot tell whether to close, for the supervisor to check (user, 2026-12-27: "what you are
+    not sure about, leave for my check"): the protocol's target is 'החלטה', which may be a decision already taken or
+    one still to take. A task once checked and kept open is not asked about again."""
+    kept = {r[0] for r in db().execute("SELECT l.task_id FROM task_status_log l JOIN tasks t ON t.id = l.task_id "
+                                       "WHERE t.site_id=? AND l.handled_by=?", (site_id, UNSURE_KEPT))}
+    return [t for t in open_t if "החלטה" in (t["target_text"] or "") and t["id"] not in kept]
+
+
+@app.route("/tasks/<int:task_id>/unsure", methods=["POST"])
+def task_unsure(task_id):
+    """The supervisor's answer on a task the app was not sure about: close it as a decision, or keep it open."""
+    _guard_task(task_id)
+    t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    value = request.form.get("value")
+    if value not in ("close", "keep"):
+        abort(400)
+    if t["status"] in CLOSED_STATUSES + INFO_STATUSES:
+        msg = "המשימה כבר סגורה."  # pressed twice, or closed meanwhile elsewhere
+    elif value == "keep":
+        log_task_status(task_id, t["status"], UNSURE_KEPT)
+        msg = f"✓ {task_label(t)} נשארת פתוחה"
+    elif not may_close_follow_up(current_contact(), t):
+        msg = FOLLOW_UP_HELD
+        db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
+                     (task_id, t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
+    else:
+        db().execute("UPDATE tasks SET status='החלטה', closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
+        db().execute("DELETE FROM task_closure_pending WHERE task_id=?", (task_id,))
+        log_task_status(task_id, "החלטה", "נבדקה במסך היום")
+        msg = f"✓ {task_label(t)} נסגרה כהחלטה ונשארת באינדקס ההחלטות"
+    db().commit()
+    flash(msg)
+    return redirect(_safe_next(request.form.get("next"), url_for("site_today", site_id=t["site_id"])))
+
+
 def floor_choices(floors):
     """Every floor of the site's buildings (and the roof), top down, for the supervisor's choice."""
     keys = {k for b in floors.values() for k, _p in b["floors"]} | ({"roof"} if floors else set())
@@ -17624,10 +17663,12 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    "sure": sum(1 for _t, b, _pl in blk if b == "yes"), "more_url": url_for("task_desk", site_id=site_id)})
     corrected = plan_docs.corrected_tasks(site_id)
     approve_rows = [row(by_id[i], "תוקן בתוכנית חדשה: לסגור או להשאיר" if i in corrected else "ירדה מהפרוטוקול: לסגור או להשאיר") for i in pending]
+    unsure = [row(t) for t in unsure_tasks(site_id, open_t) if t["id"] not in pending and t["id"] not in parked]
     waiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
     refine = refine_waiting(site_id) if is_task_manager(me, site_id) else None
-    groups.append({"key": "approve", "title": "לאשר", "why": "פרוטוקולים שהגיעו ומשימות שירדו מהפרוטוקול",
-                   "rows": approve_rows, "n": len(approve_rows) + waiting + (1 if refine else 0), "waiting": waiting,
+    groups.append({"key": "approve", "title": "לאשר", "why": "פרוטוקולים שהגיעו, משימות שירדו מהפרוטוקול, ומה שהמערכת לא בטוחה בו",
+                   "unsure": unsure, "can_answer": is_task_manager(me, site_id) and not me["is_guest"],
+                   "rows": approve_rows, "n": len(approve_rows) + len(unsure) + waiting + (1 if refine else 0), "waiting": waiting,
                    "refine": refine and {"no": refine[0], "month": refine[1], "url": url_for("invoice_refine", site_id=site_id)},
                    "more_url": "" if not is_task_manager(me, site_id) else
                    url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
@@ -17688,6 +17729,9 @@ TODAY_TPL = """
 .td .c.site{color:#fff}
 .td .proto{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:#FEF0E6;border-radius:10px;padding:10px 12px;color:#16202B;text-decoration:none;font-weight:600;margin:4px 0 6px}
 .td .proto span{margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:5px 12px}
+.td .unsh{margin:12px 0 8px;font-size:1rem}.td .uns{background:#FFF9D6;border:1px solid #E0C64A;border-radius:12px;padding:10px 12px;margin:0 0 10px}.td .uns .q{font-weight:700;margin:0 0 2px;overflow-wrap:anywhere}
+.td .uns a{color:var(--ink);text-decoration:none;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.td .uns .mt{display:block;color:#4A5260;font-size:.875rem;margin:4px 0 0}.td .uns .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-inline-end:4px}
+.td .uns form{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 0}.td .uns button{min-height:44px;padding:4px 16px;font-size:.9375rem}.td details summary.more{cursor:pointer;min-height:44px}
 .td .ask{display:flex;gap:8px;margin:0 0 10px}.td .ask button{min-height:40px;padding:4px 14px;font-size:.9375rem}
 .td .lk{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid #EEF0F3;color:var(--ink);text-decoration:none;min-height:44px}.td .lk b{margin-inline-start:auto}
 .td .more{display:block;padding:8px 0 2px;font-size:0.875rem}
@@ -17695,12 +17739,17 @@ TODAY_TPL = """
 .td-head .sum{color:var(--gray)}
 @media (min-width:1000px){.td.cols{display:block;columns:2;column-gap:16px}.td.cols .tg{break-inside:avoid;margin:0 0 16px}}
 </style>
+{% macro unsure(r, can) %}<div class="uns"><p class="q">בפרוטוקול כתוב "{{ r.t['target_text'] }}". לסגור?</p><a href="{{ r.url }}">{{ r.t['text'] }}</a>
+<span class="mt">{{ r.t|pubno }}{% if r.site %} · <i class="dot" style="background:{{ r.color }}"></i>{{ r.site }}{% endif %}{% if r.t['topic'] %} · {{ r.t['topic']|ctopic }}{% endif %}{% if r.who %} · <bdi>{{ r.who }}</bdi>{% endif %}</span>
+{% if can %}<form method="post" action="{{ url_for('task_unsure', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-approve"><button name="value" value="close">לסגור כהחלטה</button><button class="secondary" name="value" value="keep">להשאיר פתוחה</button></form>{% endif %}</div>{% endmacro %}
 {% macro tg(g) %}<section class="tg {{ 'hot' if (g.key in ('late','approve','untreated','behind') or g.sure) and g.n else ('warm' if g.n else '') }}" id="g-{{ g.key }}">
 <h2>{{ g.title }}{% if not g.plain %} <span class="n">{{ g.n }}</span>{% endif %}{% if g.n and g.more_url %}<a class="all" href="{{ g.more_url }}">{{ g.more_label or 'הכל' }}</a>{% endif %}</h2>
 <p class="why">{{ g.why }}</p>
 {% if g.n and g.remind_url %}<p style="margin:0 0 8px"><a class="btn rmdl" href="{{ g.remind_url }}">להזכיר לאחראים</a></p>{% endif %}
 {% if g.waiting %}<a class="proto" href="{{ g.more_url }}">{{ 'פרוטוקול חדש ממתין לאישורך' if g.waiting == 1 else g.waiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span>לאישור</span></a>{% endif %}
 {% if g.refine %}<a class="proto" href="{{ g.refine.url }}">חשבון {{ g.refine.no }} ({{ g.refine.month }}) מחכה לדיוק<span>לדיוק</span></a>{% endif %}
+{% if g.unsure %}<h3 class="unsh">לא בטוח: {{ g.unsure|length }} לבדיקה שלך</h3>{% for r in g.unsure[:5] %}{{ unsure(r, g.can_answer) }}{% endfor %}
+{% if g.unsure|length > 5 %}<details><summary class="more">ועוד {{ g.unsure|length - 5 }}</summary>{% for r in g.unsure[5:] %}{{ unsure(r, g.can_answer) }}{% endfor %}</details>{% endif %}{% endif %}
 {% if g.topics %}{% for x in g.topics[:shown] %}<a class="tr" href="{{ x.url }}"><span class="no">ציון {{ x.score }}</span><span class="tx"><p><b>{{ x.name }}</b></p><span class="chips">{% for r in x.reasons %}<span class="c warm">{{ r }}</span>{% endfor %}</span></span></a>{% endfor %}{% endif %}
 {% for x in g.links or [] %}<a class="lk"{% if x.url %} href="{{ x.url }}"{% endif %}><span>{{ x.name }}</span>{% if x.hot %}<span class="c hot">{{ x.hot }}</span>{% endif %}{% if x.n is defined %}<b>{{ x.n }}</b>{% endif %}</a>{% endfor %}
 {% for r in g.rows[:shown] %}<a class="tr" href="{{ r.url }}"><span class="tx"><p>{{ r.title or r.words or r.t['text'] }}</p>
@@ -17872,12 +17921,15 @@ def admin_today_groups(me, today=None):
     for i, x in enumerate(all_sites):
         color = SITE_TAG_COLORS[i % len(SITE_TAG_COLORS)]
         for g in today_groups(x["id"], me, today, with_forecast=False):
-            m = merged.setdefault(g["key"], {**g, "rows": [], "n": 0, "waiting": 0, "sites": [], "undated": 0})
+            m = merged.setdefault(g["key"], {**g, "unsure": [], "rows": [], "n": 0, "waiting": 0, "sites": [], "undated": 0})
             for r in g["rows"]:
                 r.update(site=x["name"], color=color,
                          url=url_for("switch_site", to=x["id"], next=r["url"]))
+            for r in g.get("unsure") or []:
+                r.update(site=x["name"], color=color, url=url_for("switch_site", to=x["id"], next=r["url"]))
             m["rows"] += g["rows"]
-            m["n"] += len(g["rows"])
+            m["unsure"] += g.get("unsure") or []
+            m["n"] += len(g["rows"]) + len(g.get("unsure") or [])
             if g["n"]:
                 m["sites"].append({"name": x["name"], "n": g["n"], "url": g["more_url"]})
     out = []
