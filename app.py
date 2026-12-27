@@ -609,6 +609,31 @@ def drop_name_inside_name(c):
     return n
 
 
+def carry_latest_wording(c):
+    """Until 27.12.2026 a task kept the wording of its first protocol, so a change in a later one showed only in its
+    history. Every task that is not done or cancelled gets the wording of its latest published protocol; the earlier
+    ones are in task_occurrences, and each change is written in the site's audit log. A wording edited by hand is left
+    alone, and so is a task whose latest protocol already has its wording. Returns how many were updated."""
+    n, exact = 0, task_hygiene.exact_text
+    for tid, site_id, public_no, text in c.execute(
+            "SELECT id, site_id, public_no, text FROM tasks WHERE merged_into IS NULL "
+            "AND COALESCE(status,'') NOT IN ('בוצע','בוטלה') AND NOT EXISTS (SELECT 1 FROM task_status_log l "
+            "WHERE l.task_id = tasks.id AND l.handled_by='עריכה ידנית')").fetchall():
+        rows = c.execute("""SELECT m.meeting_date, o.text FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id
+                            WHERE o.task_id=? AND m.status='published' AND m.meeting_date LIKE '____-__-__'
+                            ORDER BY m.meeting_date DESC, o.id DESC""", (tid,)).fetchall()
+        said = [exact(r[1]) for r in rows]
+        last = [r[1] for r in rows if r[0] == rows[0][0] and exact(r[1])]
+        if not last or exact(text) not in said or exact(text) in map(exact, last):
+            continue
+        c.execute("UPDATE tasks SET text=? WHERE id=?", (last[0], tid))
+        c.execute("INSERT INTO audit_log(at, site_id, actor, action, detail) VALUES (?,?,?,?,?)",
+                  (dt.datetime.now().isoformat(timespec="minutes"), site_id, "המערכת", "עדכון נוסח משימה",
+                   f"{public_no}: לפי הפרוטוקול של {rows[0][0]}. הנוסח הקודם: {text}"))
+        n += 1
+    return n
+
+
 # Spelling mistakes that are wrong on any project. Loaded for every site as pending:
 # nothing is applied until the site's supervisor approves it.
 GENERAL_TOPIC_EQUIVALENCES = [
@@ -833,6 +858,8 @@ def init_db():
                  WHERE NOT EXISTS (SELECT 1 FROM task_occurrences o WHERE o.task_id = t.id)""")
     fix_opened_days(c)
     drop_name_inside_name(c)
+    carry_latest_wording(c)
+    close_info_targets(c)
     # A site name saved with a space at its end showed as "פורסם באתר X ." and as a double space in file names.
     c.execute("""UPDATE sites SET name = TRIM(name) WHERE name != TRIM(name)
                  AND NOT EXISTS (SELECT 1 FROM sites o WHERE o.id != sites.id AND o.name = TRIM(sites.name))""")
@@ -1308,6 +1335,7 @@ def _words(text):
 
 # Same matter = at least 60% of the words overlap. Below that the row is a different matter.
 SAME_TASK_OVERLAP = 0.6
+SAME_TASK_ANY_TOPIC = 0.85  # this much of the wording is the same task even when the topic column differs
 SUBTASK_MIN_SIMILARITY = 0.25  # a new row joins a task of the same topic as a sub-task only from this word overlap
 
 
@@ -1322,12 +1350,19 @@ def same_task(existing, row):
             and not task_hygiene.is_tenant(row_task) and not task_hygiene.is_tenant(dict(existing))):
         return True
     ta, tb = _words(existing["topic"]), _words(row.get("topic"))
-    if ta and tb and not (ta & tb):  # topic column is free text; share at least one word
-        return False
     a, b = _words(existing["text"]), _words(row.get("task"))
-    if len(a) < 4 or len(b) < 4:  # too short to tell apart: never guess
-        return False
-    return len(a & b) / max(len(a), len(b)) >= SAME_TASK_OVERLAP
+    if len(a) < 4 or len(b) < 4:
+        # too short to tell apart, so only the very same line under the same topic: before 27.12.2026 a short line
+        # that came back in every protocol was opened as a new task each time
+        return ta == tb and bool(a) and task_hygiene.exact_text(existing["text"]) == task_hygiene.exact_text(row.get("task"))
+    share = len(a & b) / max(len(a), len(b))
+    if ta and tb and not (ta & tb):
+        # The topic column often names who handles it and changes between protocols. Nearly the same wording is still
+        # the same task, unless it speaks of another place, says the opposite, or is a tenant's change.
+        return (share >= SAME_TASK_ANY_TOPIC and not other_place(existing["text"], row.get("task"))
+                and task_hygiene._negated(existing["text"]) == task_hygiene._negated(row.get("task"))
+                and not task_hygiene.is_tenant(row_task) and not task_hygiene.is_tenant(dict(existing)))
+    return share >= SAME_TASK_OVERLAP
 
 
 def to_queue(site_id, meeting_id, row, reason):
@@ -1464,6 +1499,10 @@ def match_row(site_id, kind, r, used):
         word_for_word = [t for t in hits if exact and task_hygiene.exact_text(t["text"]) == exact]
         if word_for_word:
             hits = [max(word_for_word, key=lambda t: t["id"])]
+    if len(hits) > 1:  # similar tasks of different places ('דירה 3', 'דירה 4'): the one of the row's own place
+        here = [t for t in hits if not other_place(t["text"], r.get("task"))]
+        if len(here) == 1:
+            hits = here
     if len(hits) > 1:  # a repeated upload of the same protocol date points at the task it already made
         seen = [t for t in hits if protocol_already_has(t["id"], parse_date(day))]
         if len(seen) == 1:
@@ -1599,34 +1638,84 @@ def apply_gone_decisions(meeting_id, decisions):
     return done
 
 
-_WRITTEN_DATE = re.compile(r"\b\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?\b")
+_PLACE_NO = re.compile(r"(דיר|קומ|מרתף|תבור|בני?ין|גרעין|עמוד|חדר|ציר|אגף)[א-ת]{0,2}[\s(:-]*(\d+|[א-ת](?![א-ת]))")
 
 
-def wording_continues(old, new):
-    """Whether the new wording is the old one carried on: updates may be added and a date replaced, but the old words
-    are still there. A missing number or single letter ('קומה 1' that became 'קומה 2'), a negation that came or went,
-    or more than one word in ten that disappeared, is a change a person has to look at. Digits are read apart from
-    letters: a PDF may glue an item's number to its first word ('.1התקיימה')."""
-    was, now = (set(re.findall(r"\d+|[^\W\d_]+", _WRITTEN_DATE.sub(" ", (t or "").replace('"', "")).lower()))
-                for t in (old, new))
-    missing = was - now
-    if any(len(w) == 1 or any(ch.isdigit() for ch in w) for w in missing):
-        return False
-    if bool(was & task_hygiene.NEGATIONS) != bool(now & task_hygiene.NEGATIONS):
-        return False
-    return len(missing) <= len(was) // 10
+def other_place(old, new):
+    """Whether two alike wordings speak of different places: 'קומה 1' against 'קומה 2', 'התבור 44' against
+    'התבור 46'. Only then may a row that reads like a task be another task. A place that was only added or dropped
+    is an update of the same task."""
+    was, now = {}, {}
+    for text, out in ((old, was), (new, now)):
+        for word, no in _PLACE_NO.findall(text or ""):
+            out.setdefault(word.replace("בנין", "בניין"), set()).add(no)
+    return any(not was[w] & now[w] for w in was.keys() & now.keys())
+
+
+_NOT_DONE = re.compile(r"(?<!\w)(?:לא|טרם|עוד לא|עדיין לא)\s+בוצעה?(?!\w)|(?<!\w)בוצעה?\s+(?:חלקית|חלק|בחלקו|בחלקה)(?!\w)")
+_INFO_TARGET = re.compile(r"^\W*(?:לידיעה|לידיעת)(?!\w)")
+
+
+def target_closes(target):
+    """The status a protocol gives by the words of its target: 'בוצע', 'לידיעה' or None. A name or a date may stand
+    beside the word: 'לידיעה (ספיר)', 'לידיעת הקבלן', '20.12.26 בוצע'. 'לא בוצע' and 'בוצע חלקית' do not close."""
+    words = re.sub(r"\s+", " ", _ANY_DATE.sub(" ", target or "")).strip()
+    if re.search(r"(?<!\w)בוצעה?(?!\w)", words) and not _NOT_DONE.search(words):
+        return "בוצע"
+    return "לידיעה" if _INFO_TARGET.search(words) else None
+
+
+def info_name(target):
+    """Whom a 'לידיעה' target names: 'לידיעה (ספיר)' -> 'ספיר', 'לידיעת הקבלן' -> 'הקבלן'. None when it names no one."""
+    words = _INFO_TARGET.sub("", re.sub(r"\s+", " ", _ANY_DATE.sub(" ", target or "")).strip()).strip(" -–:,.()")
+    return words if words and len(words.split()) <= 3 else None
+
+
+def close_info_targets(c):
+    """Once: until 27.12.2026 a protocol's target 'לידיעה' was only written on the task, which stayed open. Such a task
+    is closed as 'לידיעה' (it stays in the decision index), unless a person set its status by hand to one that is open.
+    Returns how many were closed."""
+    if c.execute("SELECT 1 FROM app_settings WHERE key='info_targets_closed'").fetchone():
+        return 0
+    n, now = 0, dt.datetime.now().isoformat(timespec="minutes")
+    for tid, site_id, public_no, target in c.execute(
+            "SELECT id, site_id, public_no, target_text FROM tasks WHERE status='פתוחה' AND merged_into IS NULL AND NOT EXISTS "
+            "(SELECT 1 FROM task_status_log l WHERE l.task_id = tasks.id AND l.status='פתוחה')").fetchall():
+        if target_closes(target) != "לידיעה":
+            continue
+        c.execute("UPDATE tasks SET status='לידיעה' WHERE id=?", (tid,))
+        c.execute("DELETE FROM task_closure_pending WHERE task_id=?", (tid,))
+        c.execute("INSERT INTO task_status_log(task_id, status, handled_by, changed_by, changed_at) VALUES (?,?,?,?,?)",
+                  (tid, "לידיעה", "כתוב בפרוטוקול: לידיעה", "מערכת", now))
+        c.execute("INSERT INTO audit_log(at, site_id, actor, action, detail) VALUES (?,?,?,?,?)",
+                  (now, site_id, "המערכת", "סגירת משימה לידיעה", f"{public_no}: היעד בפרוטוקול הוא \"{target}\""))
+        n += 1
+    c.execute("INSERT INTO app_settings(key, value) VALUES ('info_targets_closed', ?)", (now,))
+    return n
 
 
 def clear_continuation(pv, r):
-    """A row that continues an existing task with nothing for a person to decide (user, 2026-12-27): only the target
-    moved, or an update was added to the same wording. Publishing updates the task as the protocol says. A different
-    responsible, a wording that really changed, or a closed task that came back still ask."""
+    """A row that continues an existing task with nothing for a person to decide (user, 2026-12-27: "no point in
+    approving when it is the same task"). Publishing gives the task the new target and wording; the earlier wordings
+    stay in its history. A different responsible, another place, or a closed task that came back still ask."""
     t = pv["task"]
     if t is None or "assignee" in pv["diff"]:
         return False
-    if t["status"] in CLOSED_STATUSES and "בוצע" not in (r.get("target") or ""):
+    if t["status"] in CLOSED_STATUSES and not target_closes(r.get("target")):
         return False
-    return "task" not in pv["diff"] or wording_continues(*pv["diff"]["task"])
+    return "task" not in pv["diff"] or not other_place(*pv["diff"]["task"])
+
+
+def takes_wording(t, text):
+    """Whether a task takes this wording of a newer protocol (user, 2026-12-27: a change was not taken in). A wording
+    edited by hand stays as long as the protocols only repeat what they said before."""
+    if not task_hygiene.exact_text(text) or task_hygiene.exact_text(text) == task_hygiene.exact_text(t["text"]):
+        return False
+    if db().execute("SELECT 1 FROM task_status_log WHERE task_id=? AND handled_by='עריכה ידנית'", (t["id"],)).fetchone():
+        last = db().execute("SELECT o.text FROM task_occurrences o JOIN meetings m ON m.id = o.meeting_id WHERE o.task_id=? "
+                            "ORDER BY m.meeting_date DESC, o.id DESC LIMIT 1", (t["id"],)).fetchone()
+        return last is None or task_hygiene.exact_text(last[0]) != task_hygiene.exact_text(text)
+    return True
 
 
 REVIEW_TAG_NAMES = {"new": "חדשה", "same": "ללא שינוי", "changed": "השתנה", "sub": "תת-משימה",
@@ -1756,12 +1845,26 @@ def publish_meeting(meeting_id):
                 db().execute(
                     "UPDATE tasks SET target_text=?, target_date=?, last_meeting_id=? WHERE id=?",
                     (r["target"], target_date, meeting_id, task_id))
-        done_here = bool(re.search(r"(^|\s)בוצע$", (r.get("target") or "").strip()))  # 'בוצע' or 'dd.mm.yy בוצע'
+            if not history_only and takes_wording(match, r.get("task")):
+                # the task reads as the latest protocol says; every earlier wording stays in its occurrences
+                db().execute("UPDATE tasks SET text=? WHERE id=?", (r["task"], task_id))
+        closes = target_closes(r.get("target"))
         if history_only and match is not None:
-            done_here = False  # an older protocol never changes a task's status today
-        if match is not None and match["status"] in CLOSED_STATUSES and not done_here and not history_only:
+            closes = None  # an older protocol never changes a task's status today
+        done_here = closes == "בוצע"
+        if match is not None and match["status"] in CLOSED_STATUSES and not closes and not history_only:
             db().execute("UPDATE tasks SET status='לבדיקה חוזרת', closed_at=NULL WHERE id=?", (task_id,))
             log_task_status(task_id, "לבדיקה חוזרת", "הופיעה שוב בפרוטוקול לאחר סגירה")
+        elif match is not None and match["status"] in INFO_STATUSES and not closes and not history_only \
+                and (r["target"] or "").strip() and match["target_text"] != r["target"]:
+            # it was only for information, and this protocol gives it something to do by a new target
+            db().execute("UPDATE tasks SET status='פתוחה' WHERE id=?", (task_id,))
+            log_task_status(task_id, "פתוחה", "הפרוטוקול נתן יעד חדש למשימה שהייתה לידיעה")
+        elif closes == "לידיעה" and (match is None or match["status"] not in CLOSED_STATUSES + INFO_STATUSES):
+            # for information closes the task (user, 2026-12-27); it stays in the decision index
+            db().execute("UPDATE tasks SET status='לידיעה', info_for=COALESCE(?, info_for) WHERE id=?",
+                         (info_name(r["target"]), task_id))
+            log_task_status(task_id, "לידיעה", f"כתוב בפרוטוקול: {r['target'].strip()}")
         db().execute("INSERT INTO task_targets(task_id, target_text, meeting_id) VALUES (?,?,?)",
                      (task_id, r["target"], meeting_id))
         if not history_only and not done_here and not (r.get("target") or "").strip():
@@ -1780,6 +1883,8 @@ def publish_meeting(meeting_id):
                  dt.datetime.now().isoformat(timespec="minutes")))
         if done_here:
             db().execute("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", (dt.date.today().isoformat(), task_id))
+            if match is not None and match["status"] != "בוצע":
+                log_task_status(task_id, "בוצע", f"כתוב בפרוטוקול: {r['target'].strip()}")
         published.append(task_id)
         used.add((task_id, day))
         if r.get("contact_id") in members:
