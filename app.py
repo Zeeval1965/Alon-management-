@@ -576,6 +576,39 @@ def fix_opened_days(c, task_ids=None):
     return n
 
 
+def drop_name_inside_name(c):
+    """Until 27.12.2026 a last name was also read as another person's first name: a task of 'זאב אלון' was linked to
+    אלון דאוס too. Removes those links (user, 2026-12-27) and writes each one in its site's audit log. Only a link the
+    name matching made, for viewing (never the responsible, never someone copied on purpose), whose name stands in the
+    task's 'לטיפול' text only as part of another person's full name. A person linked by hand has no written name on the
+    link, so linking someone again is never undone. Returns how many were removed."""
+    rows = c.execute("""SELECT a.id, a.raw_name, a.contact_id, c.last_name, t.site_id, t.public_no, t.assignee_text
+                        FROM task_assignments a JOIN contacts c ON c.id = a.contact_id JOIN tasks t ON t.id = a.task_id
+                        WHERE a.raw_name = TRIM(c.first_name) AND a.raw_name != ''
+                          AND COALESCE(a.is_responsible, 0)=0 AND COALESCE(a.is_cc, 0)=0""").fetchall()
+    full, n = {}, 0  # site -> [(contact id, full name of two words or more)], longest first
+    for aid, name, cid, last, site_id, public_no, text in rows:
+        if site_id not in full:
+            full[site_id] = sorted(((i, " ".join(f"{f or ''} {la or ''}".split())) for i, f, la in c.execute(
+                "SELECT DISTINCT c.id, c.first_name, c.last_name FROM memberships m JOIN contacts c ON c.id = m.contact_id "
+                "WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0", (site_id,)).fetchall()), key=lambda x: -len(x[1]))
+        rest, inside = text or "", None
+        for i, other in full[site_id]:
+            if i != cid and " " in other:
+                cut = re.sub(rf"(?<!\w){re.escape(other)}(?!\w)", " | ", rest)
+                if cut != rest and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", other):
+                    inside = other
+                rest = cut
+        if inside is None or re.search(rf"(?<!\w){re.escape(name)}(?!\w)", rest):
+            continue
+        c.execute("DELETE FROM task_assignments WHERE id=?", (aid,))
+        c.execute("INSERT INTO audit_log(at, site_id, actor, action, detail) VALUES (?,?,?,?,?)",
+                  (dt.datetime.now().isoformat(timespec="minutes"), site_id, "המערכת", "הסרת שיוך שגוי",
+                   f"{public_no}: {name} {last or ''}".rstrip() + f' הוסר. בפרוטוקול כתוב "{inside}"'))
+        n += 1
+    return n
+
+
 # Spelling mistakes that are wrong on any project. Loaded for every site as pending:
 # nothing is applied until the site's supervisor approves it.
 GENERAL_TOPIC_EQUIVALENCES = [
@@ -799,6 +832,7 @@ def init_db():
                  JOIN meetings m ON m.id = t.last_meeting_id
                  WHERE NOT EXISTS (SELECT 1 FROM task_occurrences o WHERE o.task_id = t.id)""")
     fix_opened_days(c)
+    drop_name_inside_name(c)
     # A site name saved with a space at its end showed as "פורסם באתר X ." and as a double space in file names.
     c.execute("""UPDATE sites SET name = TRIM(name) WHERE name != TRIM(name)
                  AND NOT EXISTS (SELECT 1 FROM sites o WHERE o.id != sites.id AND o.name = TRIM(sites.name))""")
