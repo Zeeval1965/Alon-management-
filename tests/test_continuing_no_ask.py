@@ -56,21 +56,26 @@ class ContinuingRowsTests(AppTestCase):
         self.assertEqual([], self._next(OLD + " עדכון 20.12", old=OLD + " עדכון 13.12"))
 
     def test_a_number_glued_to_the_first_word_is_not_a_change(self):
-        self.assertTrue(A.wording_continues(".1התקיימה פגישה עם המתכנן", "1. התקיימה פגישה עם המתכנן"))
-        self.assertFalse(A.wording_continues("ציפוי קיר דירה3 בלובי", "ציפוי קיר דירה4 בלובי"))
+        self.assertFalse(A.other_place(".1התקיימה פגישה עם המתכנן", "1. התקיימה פגישה עם המתכנן"))
+        self.assertTrue(A.other_place("ציפוי קיר דירה3 בלובי", "ציפוי קיר דירה4 בלובי"))
 
     def test_a_real_change_is_still_asked(self):
         for text, who in ((OLD, "מתן"),  # another responsible
-                          (OLD.replace("דירה", "דירה 4"), "ספיר"),
-                          (OLD.replace("לפי תכנית הבטיחות", "במרתף"), "ספיר")):
+                          (OLD.replace("דירה", "דירה 4"), "ספיר")):
             with self.subTest(text=text, who=who):
                 self.setUp()
                 old = OLD.replace("דירה", "דירה 3") if "דירה 4" in text else OLD
                 self.assertEqual([("changed", 0)], self._next(text, who, old=old))
 
-    def test_floor_letter_and_negation_are_a_change(self):
-        self.assertFalse(A.wording_continues("יציקת תקרה בטון קומה א", "יציקת תקרה בטון קומה ב"))
-        self.assertFalse(A.wording_continues("הדוגמאות אושרו", "הדוגמאות לא אושרו"))
+    def test_another_place_is_not_the_same_task(self):
+        self.assertTrue(A.other_place("יציקת תקרה בטון קומה א", "יציקת תקרה בטון קומה ב"))
+        self.assertTrue(A.other_place("חלונות התבור 44", "חלונות התבור ( 46 )"))
+        self.assertFalse(A.other_place("איטום קומת גג", "איטום קומת גג בהתבור 44"))  # only added
+        self.assertFalse(A.other_place("תוכנית 52 גירסה 30", "תוכנית 52 גירסה 31"))  # an update, not a place
+
+    def test_a_changed_wording_is_not_asked(self):
+        self.assertEqual([], self._next(OLD.replace("לפי תכנית הבטיחות", "במרתף")))
+        self.assertEqual([], self._next(OLD + " ולא אושרו"))
 
     def test_a_closed_task_that_returns_is_asked(self):
         self._meeting([(OLD, "ספיר", "13.12.26")], "2026-12-13", publish=True)
