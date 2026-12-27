@@ -9641,7 +9641,7 @@ def sites():
 <td data-label="עלייה לקרקע">{{ s['land_shown'] or '—' }}</td><td data-label="מסירה">{{ s['delivery_shown'] or '—' }}</td>
 <td><a href="{{ url_for('site_manage', site_id=s['id']) }}">ניהול אתר</a></td></tr>{% endfor %}</table>
 </div>
-""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("blocks", "approve", "reminders", "late", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE,
+""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("late", "week", "blocks", "approve", "reminders", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE,
                 summary=f"{act} דברים לטפל בהם באתרים" if act else "אין דברים דחופים באתרים")
 
 
@@ -10897,11 +10897,14 @@ def site_view(site_id):
     linked_map = _linked_people(site_id)
     noone_ids = {t["id"] for t in open_t if not linked_map.get(t["id"]) and not (t["assignee_text"] or "").strip()}
     notarget_ids = {t["id"] for t in open_t if not (t["target_text"] or "").strip()}
-    filters = [("all", "כל הפתוחות", None), ("late", "באיחור ומיידי", late_ids),
+    nodate_ids = {t["id"] for t in undated_open(open_t, parked_ids)}  # also a target in words ("שבוע"): no date to follow
+    week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
+    week_ids = {t["id"] for t in open_t if t["target_date"] and today <= t["target_date"] <= week_end} - parked_ids
+    filters = [("all", "כל הפתוחות", None), ("late", "באיחור ומיידי", late_ids), ("week", "היעד מתקרב", week_ids),
                ("mine", "שלי", mine_ids), ("latest", "מהפרוטוקול האחרון", latest_ids),
                ("untreated", "לא טופלו", set(untreated)), ("returned", "חוזרים לטיפול", returned_ids),
                ("deferred", "לטיפול בהמשך", parked_ids),
-               ("noone", "בלי אחראי", noone_ids), ("notarget", "בלי יעד", notarget_ids),
+               ("noone", "בלי אחראי", noone_ids), ("notarget", "בלי יעד", notarget_ids), ("nodate", "בלי תאריך יעד", nodate_ids),
                ("moved", "נדחו פעמיים או יותר", {t["id"] for t in open_t if sched[t["id"]]["moves"] >= 2})]
     # someone who only carries out tasks starts on their own tasks
     default_f = "mine" if (not can_manage and mine_ids & {t["id"] for t in open_t}) else "all"
@@ -16083,7 +16086,8 @@ def send_process_reminder(site_id, today=None):
 # decisions and for-information items of each trade's topic, to come back as the work reaches the floor.
 FLOOR_ORDER = lambda k: (-10 if k == "raft" else -int(k[1:]) if k.startswith("b") else 0 if k == "g"
                          else int(k[1:]) if k.startswith("f") else 99)
-FLOOR_LABEL = lambda k: ("רפסודה" if k == "raft" else f"מרתף \u200e-{k[1:]}" if k.startswith("b") else "קרקע" if k == "g"
+# The marks on both sides of a basement's number keep its minus on the left, also when "(50%)" follows it.
+FLOOR_LABEL = lambda k: ("רפסודה" if k == "raft" else f"מרתף \u200e-{k[1:]}\u200f" if k.startswith("b") else "קרקע" if k == "g"
                          else f"קומה {k[1:]}" if k.startswith("f") else "גג")
 # An item of a trade chapter (no building in its name) belongs to the floors of an area by its wording; an item laid
 # in the concrete follows the skeleton floor by floor.
@@ -17184,6 +17188,17 @@ def late_open(site_id, today=None):
     return sorted(out, key=lambda t: (t["target_date"] or "0000", t["id"]))
 
 
+def undated_open(open_t, parked=()):
+    """The open tasks that no list by due date can show: no date in the target and not 'מיידי', without those set aside."""
+    return [t for t in open_t if not t["target_date"] and (t["target_text"] or "").strip() != "מיידי" and t["id"] not in parked]
+
+
+def due_words(target, today):
+    """A coming target date in words: היום, מחר, or in how many days, with the date."""
+    n = (dt.date.fromisoformat(target) - dt.date.fromisoformat(today)).days
+    return f"{'היעד היום' if n == 0 else 'היעד מחר' if n == 1 else f'בעוד {n} ימים'} ({_ddmmyy_dot(target)})"
+
+
 def months_words(n):
     return "חודש" if n == 1 else "חודשיים" if n == 2 else f"{n} חודשים"
 
@@ -17337,7 +17352,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         "SELECT p.task_id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id "
         "WHERE t.site_id=? AND t.merged_into IS NULL ORDER BY p.created_at, p.task_id", (site_id,)) if r[0] in by_id]
     untreated = {k: v for k, v in untreated_since(site_id, open_t).items() if k not in parked and k not in pending}
-    late = [by_id[t["id"]] for t in late_open(site_id, today)]
+    late = sorted((by_id[t["id"]] for t in late_open(site_id, today)), key=lambda t: (t["target_date"] or "9999", t["id"]))  # 'מיידי' with no date after the dated
     week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
     week = [t for t in open_t if t["id"] not in parked and t["target_date"] and today <= t["target_date"] <= week_end]
     week.sort(key=lambda t: (t["target_date"], t["id"]))
@@ -17357,7 +17372,13 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         return "מיידי"
 
     sv = lambda f: url_for("site_view", site_id=site_id, f=f) + "#open-h"
-    groups = []
+    # What has a date comes first (the user, 27.12.2026): the target has passed, then the target is near.
+    undated = undated_open(open_t, parked)
+    groups = [{"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
+               "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")},
+              {"key": "week", "title": "היעד מתקרב", "why": "היעד היום או ב-7 הימים הקרובים",
+               "rows": [row(t, due_words(t["target_date"], today)) for t in week], "n": len(week), "more_url": sv("week"),
+               "undated": len(undated), "undated_url": sv("nodate")}]
     floors = site_floors(site_id)
     marked = [(t, block_state(t, task_place_of(t, floors), floors), place_label(task_place_of(t, floors), floors)) for t in open_t]
     blk = [(t, b, pl) for want in ("yes", "suggest") for t, b, pl in marked if b == want]
@@ -17375,8 +17396,6 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    url_for("protocol_desk", site_id=site_id) if waiting else url_for("site_inbox", site_id=site_id)})
     if not plan_docs.can_manage(me, site_id):  # who manages the plans has all of it on the plans page, and its number in the bar
         groups.append(plan_docs.today_group(site_id, me, row, by_id))
-    groups.append({"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
-                   "rows": [row(t, late_note(t)) for t in late], "n": len(late), "more_url": sv("late")})
     rems = due_reminders(site_id, today)
     groups.append({"key": "reminders", "title": "תזכורות", "why": "הגיע התאריך, או שנסגרו המשימות שהתזכורת חיכתה להן",
                    "rows": [dict(row(r["t"], r["why"]), title=r["title"]) for r in rems], "n": len(rems),
@@ -17402,9 +17421,6 @@ def today_groups(site_id, me, today=None, with_forecast=True):
         groups.append({"key": "forecast", "title": "צפויים להיתקע", "why": "נושאים שהניבוי צופה שיחזרו תקועים לישיבה הבאה",
                        "topics": topics, "rows": [], "n": len(topics),
                        "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h" if is_task_manager(me, site_id) else ""})
-    groups.append({"key": "week", "title": "השבוע", "why": "יעד ב-7 הימים הקרובים",
-                   "rows": [row(t, f"יעד {_ddmmyy_dot(t['target_date'])}") for t in week], "n": len(week),
-                   "more_url": sv("all")})
     return groups
 
 
@@ -17454,30 +17470,32 @@ TODAY_TPL = """
 {% if r.who %}<span class="wh"><bdi>{{ r.who }}</bdi>{% if r.held and r.who != noone %}<small><span class="sep" aria-hidden="true"> · </span><bdi>{{ r.held }} ימים אצלו</bdi></small>{% endif %}</span>{% endif %}</a>
 {% if r.block == 'suggest' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_blocks', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-blocks"><button name="value" value="1">כן, עלולה לעכב</button><button class="secondary" name="value" value="0">לא מעכבת</button></form>{% endif %}
 {% if g.key == 'reminders' and can_mark and not r.site %}<form class="ask" method="post" action="{{ url_for('task_reminder', task_id=r.t['id']) }}"><input type="hidden" name="next" value="{{ request.path }}#g-reminders"><button name="action" value="clear">טופל, להסיר</button><a class="btn" href="{{ url_for('task_reminder', task_id=r.t['id'], next=request.path) }}">תזכורת חדשה</a></form>{% endif %}{% endfor %}
+{% if g.undated and g.undated_url %}<a class="more" href="{{ g.undated_url }}">{{ 'משימה פתוחה אחת בלי תאריך יעד, ולכן היא לא מופיעה כאן' if g.undated == 1 else g.undated ~ ' משימות פתוחות בלי תאריך יעד, ולכן הן לא מופיעות כאן' }} ←</a>{% endif %}
 {% if g.rows|length > shown and not g.waiting and g.more_url %}<a class="more" href="{{ g.more_url }}">ועוד {{ g.rows|length - shown }} ←</a>{% endif %}
 </section>{% endmacro %}
 {% macro quiet(gs, extra=()) %}{% if gs or extra %}<section class="tg"><ul class="quiet">{% for g in gs %}<li id="g-{{ g.key }}" title="{{ g.why }}">{{ g.title }}: אין כרגע</li>{% endfor %}{% for a in extra %}<li><a href="{{ a.url }}">{{ a.label }}: {{ a.n }}</a></li>{% endfor %}</ul></section>{% endif %}{% endmacro %}
 {% set full = groups|selectattr('busy')|list %}{% set empty = groups|rejectattr('busy')|list %}
 """
-TODAY_FIRST = ("blocks", "approve", "plans", "reminders", "late", "returned", "untreated")  # what to act on: beside the drawing, before the rest
+TODAY_DATES = ("late", "week")  # by due date: before everything else, the buildings included
+TODAY_FIRST = ("blocks", "approve", "plans", "reminders", "returned", "untreated")  # what to act on: beside the drawing, before the rest
 TODAY_UNDER_SCENE = ("behind", "ball", "docs")  # short lists: they go on under the drawing, so its column has no hole
 
 
 def with_busy(groups):
     """Marks each group that has something in it; the empty ones are shown together, a line each."""
     for g in groups:
-        g["busy"] = bool(g["n"] or g.get("links") or g.get("rows") or g.get("topics"))
+        g["busy"] = bool(g["n"] or g.get("undated") or g.get("links") or g.get("rows") or g.get("topics"))
     return groups
 
 
 SITE_TODAY_TPL = TODAY_TPL + """<div class="cw">
-<div class="td-head"><span class="sum">{{ summary }}</span>{% if board_url %}<a href="{{ board_url }}" style="margin-inline-start:auto">לוח בקרה מפקח (ניבוי ובדיקתו)</a>{% endif %}</div>
-{% if scene_html %}<style>@media (max-width:999px){.home .hs,.home .hm,.home .rest{display:contents}.home .sc{order:0}.home .scp{order:1}.home .acts{order:2}.home .rest>.tg{order:9}
-{% for g in full if g.key not in first %}.home #g-{{ g.key }}{order:{{ loop.index + 2 }}}{% endfor %}}</style>
+<div class="td-head"><span class="sum">{{ summary }}</span>{% if board_url %}<a href="{{ board_url }}" style="margin-inline-start:auto">לוח בקרה מפקח<span class="wide"> (ניבוי ובדיקתו)</span></a>{% endif %}</div>
+{% if scene_html %}<style>@media (max-width:999px){.home .hs,.home .hm,.home .rest{display:contents}.home .dates{order:-1}.home .sc{order:0}.home .scp{order:1}.home .acts{order:2}.home .rest>.tg{order:9}
+{% for g in full if g.key not in first and g.key not in dates %}.home #g-{{ g.key }}{order:{{ loop.index + 2 }}}{% endfor %}}</style>
 <div class="cwg side-s home"><div class="hs">{{ scene_html }}
 <div class="td rest">{% for g in full if g.key in beside %}{{ tg(g) }}{% endfor %}{{ quiet(empty) }}</div></div>
-<div class="hm">{{ near_html }}<div class="td acts">{% for g in full if g.key in first %}{{ tg(g) }}{% endfor %}</div>
-<div class="td rest">{% for g in full if g.key not in first and g.key not in beside %}{{ tg(g) }}{% endfor %}</div></div></div>
+<div class="hm">{% if full|selectattr("key", "in", dates)|list %}<div class="td dates">{% for g in full if g.key in dates %}{{ tg(g) }}{% endfor %}</div>{% endif %}{{ near_html }}<div class="td acts">{% for g in full if g.key in first %}{{ tg(g) }}{% endfor %}</div>
+<div class="td rest">{% for g in full if g.key not in first and g.key not in beside and g.key not in dates %}{{ tg(g) }}{% endfor %}</div></div></div>
 {% else %}<div class="td cols">{% for g in full %}{{ tg(g) }}{% endfor %}{{ quiet(empty) }}</div>{% endif %}
 </div>"""
 
@@ -17518,14 +17536,20 @@ SCENE_TPL = """
 .scp .hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.875rem;color:var(--gray)}.scp .k{border-radius:999px;padding:1px 10px;font-weight:600;font-size:.8125rem;background:#E8F0FA;color:#1D4E89}.scp .k.d{background:#EDE9FE;color:#5B21B6}.scp .k.m{background:#EEF2F6;color:#33485A}
 .scp .tx{line-height:1.4;overflow-wrap:anywhere}.scp .near .tx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.scp .x{float:left;background:none;color:var(--brand-dark);border:0;padding:4px 8px;min-height:36px}.scp .tr2{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #EEF0F3}.scp details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--brand-dark)}
 @media (max-width:640px){.sc .sky{padding:62px 8px 0}.sc .soil{padding:0 8px 18px}{% if sc.buildings|length > 2 %}.sc .bs{grid-template-columns:repeat({{ sc.buildings|length }},minmax(9rem,1fr))}{% endif %}.sc{overflow-x:auto}.sc h2{font-size:1.125rem}.sc button.f{padding:0 3px;font-size:.875rem;gap:2px}.sc .t{padding:1px 2px;gap:3px}.sc .win{max-width:2.5rem}.sc .d{width:9px;height:9px}.sc .r{width:10px;height:10px}}
+.sc .key summary{display:none}
+/* on a phone the buildings themselves come first: what the drawing already says is not written above it, and the key is folded */
+@media (max-width:640px){.sc .wide{display:none}.sc .shd{padding:10px 14px 4px;gap:2px}.sc .key summary{display:flex;align-items:center;min-height:44px;color:var(--brand);font-size:.875rem;cursor:pointer}.sc .key .lg{padding-bottom:10px}
+.sc .sky{padding-top:58px}
+.crumbs{display:none}main h1{font-size:1.375rem;margin:0 0 2px}.td-head{margin:0 0 8px;gap:2px 10px;font-size:.9375rem}.td-head .wide{display:none}}
 @media (prefers-reduced-motion:no-preference){.sc .fill{transition:height .4s}}
 </style>
 {% macro flr(f) %}<button type="button" class="f {{ f.state }}{{ ' low' if f.low }}" id="fl-{{ f.id }}" data-id="{{ f.id }}" aria-pressed="false" style="--p:{{ f.p[-1] }}%"><span class="fill"></span><span class="t"><span class="nm">{{ f.label }}</span>{% if f.pin %}<i class="d" title="יש החלטה"></i>{% elif f.info %}<i class="d i" title="יש סעיף לידיעה"></i>{% endif %}{% if f.risk %}<i class="r" title="משימה שעלולה לעכב"></i>{% elif f.ask %}<i class="r q" title="אולי מעכבת"></i>{% endif %}</span><span class="win" aria-hidden="true"></span><span class="t st">{{ 'קיים' if f.state == 'kept' else '✓' if f.state == 'done' else f.p[-1] ~ '%' if f.state == 'now' else 'הבאה' if f.state == 'next' else '' }}</span></button>{% endmacro %}
 {% macro item(i) %}<a class="it" href="{{ i.url }}"><span class="hd"><span class="k {{ {'החלטה': 'd', 'משימה': 'm'}.get(i.kind, '') }}">{{ i.kind }}</span>{% if i.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif i.block %}<span class="pill blk-q">אולי מעכבת</span>{% endif %}<span>{{ i.floor }}{% if i.unsure %} · בניין לא צוין{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</span></span><span class="tx">{{ i.text }}</span></a>{% endmacro %}
 <section class="sc{{ ' one' if sc.buildings|length == 1 }}" id="scene" aria-label="התקדמות השלד לפי החשבונות">
-<div class="shd"><h2>התקדמות השלד</h2><span class="src">לפי החשבונות ששולמו לקבלן, עד חשבון {{ sc.months[-1] }}. כל ריבוע הוא קומה.</span>
-<ul class="ssum">{% for b in sc.buildings %}<li><b>{{ b.label }}</b> <span class="cnt">{{ b.done_n }} מתוך {{ b.total }} קומות הושלמו</span>{% if b.kept_n %} · <span class="kp">{{ b.kept_n }} קומות מבנה קיים (שימור)</span>{% endif %}{% if b.dir %} · {{ b.dir }}{% endif %}{% if b.now_words %} · בביצוע: <b class="nw">{{ b.now_words }}</b>{% endif %}{% if b.next_words %} · הבאה: {{ b.next_words }}{% endif %}</li>{% endfor %}</ul>
-<div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span>{% if sc.buildings|selectattr('kept_n')|list %}<span><i class="b" style="background:#E7E1D6;border:2px solid #8A7F6E"></i>מבנה קיים (שימור)</span>{% endif %}<span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div></div>
+<div class="shd"><h2>התקדמות השלד</h2><span class="src wide">לפי החשבונות ששולמו לקבלן, עד חשבון {{ sc.months[-1] }}. כל ריבוע הוא קומה.</span>
+<ul class="ssum">{% for b in sc.buildings %}<li><b>{{ b.label }}:</b> <span class="cnt">{{ b.done_n }} מתוך {{ b.total }} קומות הושלמו</span><span class="wide">{% if b.kept_n %} · <span class="kp">{{ b.kept_n }} קומות מבנה קיים (שימור)</span>{% endif %}{% if b.dir %} · {{ b.dir }}{% endif %}</span>{% if b.now_words %} · בביצוע: <b class="nw">{{ b.now_words }}</b>{% endif %}{% if b.next_words %}<span class="wide"> · הבאה: {{ b.next_words }}</span>{% endif %}</li>{% endfor %}</ul>
+<details class="key" open><summary>מקרא הצבעים והסימנים</summary><div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span>{% if sc.buildings|selectattr('kept_n')|list %}<span><i class="b" style="background:#E7E1D6;border:2px solid #8A7F6E"></i>מבנה קיים (שימור)</span>{% endif %}<span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div></details>
+<script>if(matchMedia("(max-width:640px)").matches)document.querySelector("#scene .key").open=false;</script></div>
 {% set lows = sc.buildings|map(attribute='low')|map('length')|sum %}<div class="bs">{% for b in sc.buildings %}<div class="bd"><div class="sky"><i class="cr m" aria-hidden="true"></i><i class="cr a" aria-hidden="true"></i><i class="cr w" aria-hidden="true"></i><i class="cr h" aria-hidden="true"></i>
 <div class="up"><h2>{{ b.label }}</h2><span class="dir">{{ b.dir }}</span>{% for f in b.up %}{{ flr(f) }}{% endfor %}</div></div>
 {% if lows %}<div class="grass" aria-hidden="true"></div><div class="soil">{% for f in b.low %}{{ flr(f) }}{% endfor %}</div>{% endif %}</div>{% endfor %}</div>
@@ -17598,7 +17622,7 @@ def site_today(site_id):
         scene, near = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
     act = sum(g["n"] for g in groups if g["key"] in ("approve", "plans", "reminders", "late", "returned", "untreated"))
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
-    return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
+    return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, dates=TODAY_DATES, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
                 scene_html=scene, near_html=near, beside=TODAY_UNDER_SCENE, can_mark=manage and not me["is_guest"],
                 board_url=url_for("supervisor_board", site_id=site_id) if manage else "")
 
@@ -17610,7 +17634,7 @@ def admin_today_groups(me, today=None):
     for i, x in enumerate(all_sites):
         color = SITE_TAG_COLORS[i % len(SITE_TAG_COLORS)]
         for g in today_groups(x["id"], me, today, with_forecast=False):
-            m = merged.setdefault(g["key"], {**g, "rows": [], "n": 0, "waiting": 0, "sites": []})
+            m = merged.setdefault(g["key"], {**g, "rows": [], "n": 0, "waiting": 0, "sites": [], "undated": 0})
             for r in g["rows"]:
                 r.update(site=x["name"], color=color,
                          url=url_for("switch_site", to=x["id"], next=r["url"]))
@@ -17619,11 +17643,11 @@ def admin_today_groups(me, today=None):
             if g["n"]:
                 m["sites"].append({"name": x["name"], "n": g["n"], "url": g["more_url"]})
     out = []
-    for key in ("blocks", "approve", "plans", "reminders", "late", "returned", "untreated", "week"):
+    for key in ("late", "week", "blocks", "approve", "plans", "reminders", "returned", "untreated"):
         g = merged.get(key)
         if g:
-            if key == "late":
-                g["rows"].sort(key=lambda r: (r["t"]["target_date"] or "0000", r["site"]))
+            if key in TODAY_DATES:
+                g["rows"].sort(key=lambda r: (r["t"]["target_date"] or "9999", r["site"]))
             g["more_url"] = "#sites-h"
             out.append(g)
     return out
