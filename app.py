@@ -1571,8 +1571,9 @@ _WRITTEN_DATE = re.compile(r"\b\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?\b")
 def wording_continues(old, new):
     """Whether the new wording is the old one carried on: updates may be added and a date replaced, but the old words
     are still there. A missing number or single letter ('קומה 1' that became 'קומה 2'), a negation that came or went,
-    or more than one word in ten that disappeared, is a change a person has to look at."""
-    was, now = (set(re.findall(r"[\w\u0590-\u05FF]+", _WRITTEN_DATE.sub(" ", (t or "").replace('"', "")).lower()))
+    or more than one word in ten that disappeared, is a change a person has to look at. Digits are read apart from
+    letters: a PDF may glue an item's number to its first word ('.1התקיימה')."""
+    was, now = (set(re.findall(r"\d+|[^\W\d_]+", _WRITTEN_DATE.sub(" ", (t or "").replace('"', "")).lower()))
                 for t in (old, new))
     missing = was - now
     if any(len(w) == 1 or any(ch.isdigit() for ch in w) for w in missing):
