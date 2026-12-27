@@ -1,4 +1,4 @@
-"""על מי הכדור (option ג): only the critical open tasks, in words, grouped by party (organisation, else person).
+"""מי צריך לטפל (option ג): only the critical open tasks, in words, grouped by party (organisation, else person).
 Critical = appeared in CRITICAL_SEEN protocols or more, or CRITICAL_MERGES earlier tasks merged into it. No time
 limit: the older, the more important, so the oldest comes first. One site only, managers only, no averages."""
 import datetime as dt
@@ -79,10 +79,19 @@ class BallInCourtTests(AppTestCase):
     def test_filter_by_party_and_days_on_row(self):
         h = self.c.get("/sites/1", query_string={"f": "all", "who": "ש.ב. קבלנות"}).get_data(as_text=True)
         rows = h[h.index('<table class="cards ot">'):h.index("</table>", h.index('<table class="cards ot">'))]
-        self.assertIn("אצל: <b>ש.ב. קבלנות</b>", h)
+        self.assertIn("מי צריך לטפל: <b>ש.ב. קבלנות</b>", h)
         self.assertIn("אישור ספק חלונות", rows)
         self.assertNotIn("פרט מעקה", rows)
         self.assertIn("ימים אצלו", rows)
+
+    def test_no_ball_metaphor_is_shown(self):
+        self.assertIn("מי צריך לטפל", self.section())
+        task = self.c.get("/tasks/1").get_data(as_text=True)
+        self.assertIn("<dt>מי צריך לטפל</dt>", task)
+        board = self.c.get("/sites/1/today").get_data(as_text=True)
+        self.assertIn("מי צריך לטפל", board)
+        for h in (self.html, task, board):
+            self.assertNotIn("הכדור", h)
 
     def test_worker_does_not_see_section(self):
         h = self.login("cons@test").get("/sites/1").get_data(as_text=True)
