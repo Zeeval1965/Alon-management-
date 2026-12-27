@@ -125,8 +125,12 @@ class GuestTests(AppTestCase):
         g = A.app.test_client()
         g.get(f"/guest/{token}")
         html = g.get("/sites/1/manage").get_data(as_text=True)
-        self.assertNotIn("/sites/1/warnings", html)
-        self.assertNotIn("שמירה", html)
+        sup = self.login("sup@test").get("/sites/1/manage").get_data(as_text=True)
+        links = lambda h: set(re.findall(r'href="(/sites/1/[^"]*)"', h))
+        self.assertLessEqual(links(sup), links(html))  # every screen of its site, as the supervisor sees them
+        # every form that saves is there to read, switched off
+        for form in re.findall(r'<form\b[^>]*method="post"[^>]*>.*?</form>', html, re.S | re.I):
+            self.assertIn('<fieldset class="gv" disabled>', form)
 
 
 class AccessibilityTests(AppTestCase):

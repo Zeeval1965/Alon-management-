@@ -684,8 +684,9 @@ def checks_view(site_id):
 def ready(site_id):
     """The site's documents, with what was found since they were last looked at."""
     sync(site_id)
-    if _manage(site_id):
-        kick()
+    me = P.core.current_contact()
+    if _manage(site_id) and not (me is not None and me["is_guest"]):
+        kick()  # a one-hour guest only looks: no reading starts on its visit
     return docs_of(site_id)
 
 

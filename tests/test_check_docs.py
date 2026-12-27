@@ -254,7 +254,7 @@ class Documents(AppTestCase):
         guest.get(f"/guest/{token}")
         page = self.html("/plan-docs/1", guest)
         self.assertIn("פריט 05B: דלת אש", page)
-        self.assertNotIn("רישום תשובה", page)
+        self.assertIn('<fieldset class="gv" disabled>', page)  # the answer form is shown, switched off
         self.assertIn("2 שאלות לבירור", self.html("/sites/1/plans?b=1", guest))
         self.assertIn("רשימת נגרות, התבור 46", self.html("/sites/1/plans?show=ask", guest))
         self.assertIn("2 שאלות לבירור", self.html("/tasks/1", guest))

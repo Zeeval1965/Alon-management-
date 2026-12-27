@@ -231,7 +231,7 @@ def remind_view(site_id):
     s = core.db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me, one = core.current_contact(), request.args.get("task", type=int)
     people, noone, own = people_to_remind(s, me, only_task=one)
-    return core.page("להזכיר לאחראים - " + s["name"], TPL, s=s, people=people, noone=noone, own=own, one=one, can_send=not me["is_guest"])
+    return core.page("להזכיר לאחראים - " + s["name"], TPL, s=s, people=people, noone=noone, own=own, one=one, can_send=True)  # a one-hour guest sees the page as is; its send form comes switched off
 
 
 def remind_opened(site_id):

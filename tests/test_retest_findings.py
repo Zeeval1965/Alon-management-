@@ -114,12 +114,14 @@ class RetestFindingsTests(AppTestCase):
         self.assertNotIn("tr.overdue{background", A.PAGE)
 
     # 7
-    def test_guest_has_no_site_management(self):
+    def test_guest_sees_site_management_read_only(self):
+        # changed 27.12.2026: the one-hour link shows everything of its site, the tools page too, with nothing to send
         g, _ = self._guest()
         html = g.get("/sites/1").get_data(as_text=True)
-        self.assertNotIn("/sites/1/manage", html)
+        self.assertIn("/sites/1/manage", html)
         r = g.get("/sites/1/manage")
-        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(g.post("/sites/1/schedule", data={"digest_time": "09:00"}).status_code, 403)
 
     # 8
     def test_no_logout_on_expired_link_page(self):

@@ -130,8 +130,10 @@ def _who(c):
 
 def can_manage(me, site_id):
     """Approves, corrects and sets up the site's plans: the administrator, or a role that may change plans (the supervisor)."""
-    if me is None or me["is_guest"]:
+    if me is None:
         return False
+    if me["is_guest"]:
+        return core._guest_sees(me, site_id)  # a one-hour guest sees the supervisor's view and changes nothing
     return bool(me["is_admin"]) or any("plans" in core.role_sections(r, True, site_id) for r in core._roles_cached(me, site_id))
 
 
