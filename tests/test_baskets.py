@@ -71,7 +71,7 @@ class BasketTests(AppTestCase):
         self.assertEqual({self.jac, self.yard}, self.ids())
         s = self.late(self.today())
         self.assertIn(f'href="/tasks/{self.jac}"', s)
-        self.assertIn("אחת נסגרה", s)
+        self.assertIn("נסגרה אחת", s)
         self.run_sql("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", day(0), self.yard)
         self.assertIsNone(self.ids())
 
@@ -96,6 +96,25 @@ class BasketTests(AppTestCase):
         self.assertIn("3 פרוטוקולים, האחרון 06.12.26", s)
         self.assertIn("עוד משימה באותו נוסח", s)
         self.assertIn(f'href="/tasks/{same}"', s)
+
+    def test_a_basket_is_shown_closed_with_the_task_that_came_up_last(self):
+        with A.app.app_context():
+            d = A.db()
+            for when, tid in (("2026-12-20", self.yard), ("2026-12-06", self.jac)):
+                m = d.execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,'ביצוע',?,'published')", (when,)).lastrowid
+                d.execute("INSERT INTO task_occurrences(task_id, meeting_id) VALUES (?,?)", (tid, m))
+            d.commit()
+        s = self.late(self.today())
+        s = s[s.index('class="bk"'):]
+        self.assertIn("<details><summary", s)  # not open
+        self.assertIn("2 באיחור", s)
+        out = s[s.rindex("</details>"):]  # what is seen while it is closed
+        self.assertIn(f'class="last" href="/tasks/{self.yard}"', out)
+        self.assertIn("באיחור 69 ימים", out)
+        self.assertNotIn(f'href="/tasks/{self.jac}"', out)
+        c = self.login("sup@test")
+        self.assertIn("<details><summary", c.get("/sites/1/baskets").get_data(as_text=True))
+        self.assertIn("<details open><summary", c.get("/sites/1/baskets?name=ג'קוזי").get_data(as_text=True))
 
     def test_a_not_or_another_building_is_another_branch(self):
         self.assertFalse(B.same_wording("נדרש לאשר את הפרגולה בגג", "נדרש לא לאשר את הפרגולה בגג"))
