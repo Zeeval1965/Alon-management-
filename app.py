@@ -6086,7 +6086,7 @@ TASK_CARD_TPL = """
 <dl class="tk-facts">
 <div><dt>אחראי</dt><dd>{% for p in c.people if not p.cc %}{% if p.id %}<a href="{{ url_for('contact_card', site_id=t['site_id'], contact_id=p.id) }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}{% if p.org %} <small>{{ p.org }}</small>{% endif %}{% if p.main %} <span class="tk-main-tag">ראשי</span>{% elif not p.confirmed %} <small>(לא אושר)</small>{% endif %}<br>{% else %}{{ t['assignee_text'] or 'לא צוין' }}{% endfor %}</dd></div>
 <div><dt>יעד</dt><dd>{{ c.sched.current or (t['target_text'] or 'בלי יעד') }}{% if c.sched.moves %}<br><small>מקורי {{ c.sched.first }} · זז {{ 'פעם אחת' if c.sched.moves == 1 else c.sched.moves ~ ' פעמים' }}</small>{% endif %}</dd></div>
-{% if c.ball %}<div><dt>הכדור אצל</dt><dd>{{ c.ball.key }}{% if c.ball_days is not none %}<br><small>{{ 'היום' if c.ball_days == 0 else 'יום אחד' if c.ball_days == 1 else c.ball_days ~ ' ימים' }}</small>{% endif %}</dd></div>{% endif %}
+{% if c.ball %}<div><dt>מי צריך לטפל</dt><dd>{{ c.ball.key }}{% if c.ball_days is not none %}<br><small>{{ 'היום' if c.ball_days == 0 else 'יום אחד' if c.ball_days == 1 else c.ball_days ~ ' ימים' }}</small>{% endif %}</dd></div>{% endif %}
 <div><dt>נפתחה</dt><dd>{{ c.sched.opened or '' }}<br><small>{{ 'בפרוטוקול אחד' if c.seen == 1 else ('ב-' ~ c.seen ~ ' פרוטוקולים') if c.seen else 'לא מפרוטוקול' }}{% if c.merged %} · אוחדו אליה {{ c.merged }}{% endif %}</small></dd></div>
 {% if c.place_label %}<div><dt>מיקום</dt><dd>{{ c.place_label }}<br><small>{{ {'manual': 'נקבע ידנית', 'plan': 'לפי התוכנית'}.get(c.place.by, 'זוהה מהנוסח') }}{% if c.near %} · העבודה שם עכשיו או בקומה הבאה{% endif %}</small></dd></div>{% endif %}
 {% if t['status'] == defer_status %}<div><dt>חוזרת לטיפול</dt><dd>{{ defer_label(t['defer_until'], t['defer_stage']) }}</dd></div>{% endif %}
@@ -8462,7 +8462,7 @@ ROLE_GUIDES = {
         "אחרי הכניסה נפתח לוח הבקרה של האתר. פס אדום בראש הדף מראה פרוטוקול חדש שממתין לאישורך.",
         "פרוטוקולים לאישור: עוברים על הפרוטוקול פריט אחר פריט, מכריעים בכפילויות ובהמשכיות, ומאשרים. רק אחרי האישור המשימות מתפרסמות לכולם.",
         "יעדים השבוע (בלוח הבקרה): משימות שהיעד שלהן ב-7 הימים הקרובים. משם עוברים ל\"הכנה לישיבה הבאה\", סדר יום לפי נושא שאפשר להדפיס.",
-        "לוח בקרה מפקח: נושאים בסיכון, משימות קריטיות, ועל מי הכדור.",
+        "לוח בקרה מפקח: נושאים בסיכון, משימות קריטיות, ומי צריך לטפל.",
         "משימות וחיפוש: כל סעיפי הפרוטוקולים, עם סינון לפי סטטוס, נושא ואחראי.",
         "ביצוע וכסף: חשבונות חודשיים, לוח זמנים ומפת בניינים. פיקוח: דוחות הפיקוח.",
         "ניהול אתר: כל שאר המסכים, כמו אנשי קשר, קליטת פרוטוקולים, כפילויות ושליחת קישורים.",
@@ -9146,7 +9146,7 @@ SIDE_MANAGER_ITEMS = [
 SITE_HUB = [
     ("תצוגות", [
         ("לוח בקרה", "site_view", "המסך הקודם של האתר: כרטיסים, נושאים וכל הפתוחות", None),
-        ("לוח בקרה מפקח", "supervisor_board", "ניבוי נושאים, בדיקת הניבוי, קריטיות ועל מי הכדור", None),
+        ("לוח בקרה מפקח", "supervisor_board", "ניבוי נושאים, בדיקת הניבוי, קריטיות ומי צריך לטפל", None),
         ("פיקוח", "supervision_view", "", None),
     ]),
     ("מחכה להחלטה", [
@@ -10659,7 +10659,7 @@ def merged_count_and_oldest(task):
 
 
 def ball_critical(site_id, open_t, holders, seen):
-    """על מי הכדור, in words: per party (organisation, else person), its critical open tasks, each written out with
+    """מי צריך לטפל, in words: per party (organisation, else person), its critical open tasks, each written out with
     how many protocols it appeared in, how many earlier tasks were merged into it and since when it is open.
     No time limit: the older a task, the more important, so each party's oldest comes first. Parties with none are
     left out; the party holding the oldest comes first, no one last."""
@@ -11024,7 +11024,7 @@ def site_view(site_id):
 {% if week|length > 8 %}<p class="note" style="margin:6px 0"><a href="{{ url_for('next_meeting_view', site_id=s['id']) }}">עוד {{ week|length - 8 }} בסדר היום לישיבה הבאה</a></p>{% endif %}</div>
 {% else %}<p class="note">אין משימות פתוחות עם יעד ב-7 הימים הקרובים.</p>{% endif %}
 </section>{% endif %}
-{% if can_manage %}<section aria-labelledby="ball-h"><h2 id="ball-h">על מי הכדור <span class="note">משימות קריטיות, הישנה ביותר קודם</span></h2>
+{% if can_manage %}<section aria-labelledby="ball-h"><h2 id="ball-h">מי צריך לטפל <span class="note">משימות קריטיות, הישנה ביותר קודם</span></h2>
 <p class="note" style="margin:0 0 8px">קריטית: הופיעה ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליה {{ crit_merges }} משימות או יותר.</p>
 {% macro party(c) %}<div class="party{% if c.on %} on{% endif %}"><h3><a href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.key }}</a>{% if c.role %} <small>{{ c.role }}</small>{% endif %} <small>· {{ c.rows|length }} קריטיות</small></h3>
 {% for r in c.rows %}{% set x = r.show %}<div class="critr"><div class="btop"><span class="btitle"><a href="{{ x.url or url_for('task_view', task_id=r.t['id'], next=url_for('site_view', site_id=s['id'])) }}">{{ x.title }}</a>{% if x.topic %} <small>· {{ x.topic }}</small>{% endif %}</span>
@@ -11095,7 +11095,7 @@ def site_view(site_id):
 <option value="moves" {% if sort == 'moves' %}selected{% endif %}>מספר דחיות (הרבה קודם)</option>
 <option value="opened" {% if sort == 'opened' %}selected{% endif %}>תאריך פתיחה (הוותיקות קודם)</option>
 </select> <button>מיין</button></form><a class="pdfx" href="{{ url_for('site_tasks_pdf', site_id=s['id']) }}" download title="כל המשימות של האתר, בכל הסטטוסים">ייצוא כל המשימות ל-PDF</a></div>
-{% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}{% if who %}<p class="topicon">אצל: <b>{{ who }}</b> <a href="{{ clear_who }}">הצגת כולם ✕</a></p>{% endif %}
+{% if topic %}<p class="topicon">נושא: <b>{{ topic }}</b> <a href="{{ clear_topic }}">הצגת כל הנושאים ✕</a></p>{% endif %}{% if who %}<p class="topicon">מי צריך לטפל: <b>{{ who }}</b> <a href="{{ clear_who }}">הצגת כולם ✕</a></p>{% endif %}
 {% if unit_links %}<nav class="chips" aria-label="לפי בניין ודירה"><a href="{{ url_for('site_view', site_id=s['id'], f=f, topic=topic, sort=sort or None) }}#open-h"{% if not unit %} class="on"{% endif %}>כל הדירות</a>{% for c in unit_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>{% endif %}
 <nav class="chips" aria-label="סינון משימות">{% for c in filter_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}</nav>
 <div class="legend"><span><span class="led" style="background:#C62828"></span>באיחור או מיידי</span><span><span class="led" style="background:#F9A825"></span>יעד קרוב</span></div>
@@ -17152,7 +17152,7 @@ def supervisor_board(site_id):
 {% if crit|length > crit_shown %}<p><a href="{{ url_for('site_view', site_id=s['id']) }}#ball-h">כל {{ crit|length }} הקריטיות, לפי גורם</a></p>{% endif %}
 {% else %}<p class="note">אין משימות קריטיות פתוחות.</p>{% endif %}
 
-<h2 id="ball-h">על מי הכדור <span class="note">פתוחות לפי גורם</span></h2>
+<h2 id="ball-h">מי צריך לטפל <span class="note">פתוחות לפי גורם</span></h2>
 {% if party_links %}<div class="chips2">{% for p in party_links %}<a class="c2" href="{{ p.url }}">{{ p.key }} · {{ p.n }}</a>{% endfor %}</div>{% else %}<p class="note">אין משימות פתוחות.</p>{% endif %}
 
 {% if fc.topic_codes %}
@@ -17420,7 +17420,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                    "url": url_for("site_view", site_id=site_id, f="all", topic=TRADE_VIEW + x["name"]) + "#open-h"} for x in fc["now"]]
         n_who = Counter(holders[t["id"]]["key"] for t in open_t if t["id"] not in parked)
         late_who = Counter(holders[t["id"]]["key"] for t in late)
-        groups.append({"key": "ball", "title": "אצל מי הכדור", "why": "מי צריך לפעול עכשיו במשימות הפתוחות", "rows": [],
+        groups.append({"key": "ball", "title": "מי צריך לטפל", "why": "המשימות הפתוחות לפי הגורם שצריך לפעול עכשיו", "rows": [],
                        "links": [{"name": k, "n": n, "hot": f"{late_who[k]} באיחור" if late_who[k] else "",
                                   "url": url_for("site_view", site_id=site_id, f="all", who=k) + "#open-h"}
                                  for k, n in n_who.most_common(TODAY_SHOWN)], "n": sum(n_who.values()), "more_url": sv("all")})
