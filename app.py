@@ -2076,8 +2076,6 @@ def site_manage(site_id):
     then the site settings: guest link, digest settings and the construction schedule."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
-    if me is not None and me["is_guest"]:
-        return redirect(url_for("site_view", site_id=site_id))  # a view link shows the site, not its management
     counts = site_waiting_counts(site_id)
     hub = hub_groups(SITE_HUB, me, site_id, counts)
     waiting, weekly, rest = tools_layout(hub)
@@ -2094,7 +2092,7 @@ def site_manage(site_id):
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
 """
     return page("כלים · ניהול אתר - " + s["name"], body, s=s, hub=hub, waiting=waiting, weekly=weekly, rest=rest, rest_n=sum(len(g['links']) for g in rest), is_admin=bool(me and me["is_admin"]),
-                can_settings=access_decision(me, "site_schedule", {"site_id": site_id}, "POST") is None, weekdays=WEEKDAYS,
+                can_settings=access_decision(me, "site_schedule", {"site_id": site_id}, "POST") is None or bool(me["is_guest"]), weekdays=WEEKDAYS,
                 untreated_n=untreated_after(site_id),
                 land_txt=_dmy(s["land_date"]), delivery_txt=_dmy(s["delivery_date"]),
                 months_strip=construction_months_strip(s["land_date"], s["months_total"]),
@@ -3777,7 +3775,7 @@ def _assigned_cached(contact, task_id):
     return task_id in cache[contact["id"]]
 
 
-GUEST_VIEW_STRIP = ('<style>main form[method=post i]{display:none!important}</style>'
+GUEST_VIEW_STRIP = ('<style>fieldset.gv{border:0;padding:0;margin:0;min-width:0;display:contents}</style>'
                     '<p class="note" role="status" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 12px">'
                     'צפייה בלבד, דרך קישור לשעה: כל דפי האתר פתוחים לקריאה, ואין אפשרות לשנות דבר.</p>')
 
@@ -3939,6 +3937,33 @@ def _allowed_url(me, url, method, cache):
     return cache[key]
 
 
+def _guest_form(m, me, url, cache):
+    """A one-hour guest sees every form of its site, as the supervisor does, but switched off (a disabled fieldset):
+    choices, cards and fields stay readable and nothing can be sent. The server refuses any change anyway."""
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    if not path.startswith("/") or path.startswith("//"):
+        return ""
+    key = ("guest-form", path)
+    if key not in cache:
+        if "_adapter" not in cache:
+            cache["_adapter"] = app.url_map.bind("localhost")
+        try:
+            _endpoint, args = cache["_adapter"].match(path, method="POST")
+        except Exception:
+            cache[key] = False
+        else:
+            site = _site_of_args(args)
+            if site is None:
+                site = _page_site_id()  # a form of no site of its own, shown on a page of the guest's site
+            cache[key] = site is not None and site in _sites_of_contact(me["id"])
+    if not cache[key]:
+        return ""
+    whole = m.group(0)
+    start = whole.index(">") + 1
+    end = whole.lower().rindex("</form")
+    return whole[:start] + '<fieldset class="gv" disabled>' + whole[start:end] + "</fieldset>" + whole[end:]
+
+
 @app.after_request
 def _hide_what_cannot_be_used(resp):
     """Buttons, links and forms a person cannot use are left out of the page, so nobody is sent to a refusal.
@@ -3957,6 +3982,8 @@ def _hide_what_cannot_be_used(resp):
         method = _METHOD.search(attrs)
         method = "POST" if method and method.group(1).lower() == "post" else "GET"
         url = action.group(1) if action and action.group(1) else request.path
+        if method == "POST" and me["is_guest"]:
+            return _guest_form(m, me, url, cache)
         return m.group(0) if _allowed_url(me, url, method, cache) else ""
     html = _FORM.sub(form, html)
     html = _LINK.sub(lambda m: m.group(0) if _allowed_url(me, m.group(1), "GET", cache) else "", html)
@@ -4141,7 +4168,7 @@ def first_logins(days=30):
 
 def site_home_url(me, site_id):
     """Where a site opens for this person: the Today screen for those who run it, the site's dashboard for the rest."""
-    home = me is not None and not me["is_guest"] and sees_home(me, site_id)
+    home = me is not None and sees_home(me, site_id)
     return url_for("site_today" if home else "site_view", site_id=site_id)
 
 
@@ -9368,8 +9395,8 @@ def _side_menu():
                 for role in roles_on_site(me, site_id):
                     sections |= role_sections(role, site_id=site_id)
             seen_labels = set()
-            manager = is_task_manager(me, site_id) and not me["is_guest"]
-            home_item = [] if manager or not sees_home(me, site_id) or me["is_guest"] else SIDE_MANAGER_ITEMS[:1]
+            manager = is_task_manager(me, site_id)
+            home_item = [] if manager or not sees_home(me, site_id) else SIDE_MANAGER_ITEMS[:1]
             for group, label, endpoint, section in (SIDE_MANAGER_ITEMS if manager else home_item + SIDE_SITE_ITEMS):
                 if endpoint == "site_inbox" and (not is_task_manager(me, site_id) or can_approve_protocols(me, site_id)):
                     continue  # whoever approves protocols finds what is left inside the protocols screen
@@ -9377,9 +9404,7 @@ def _side_menu():
                     continue
                 if endpoint in ("supervisor_board", "site_payments") and not is_task_manager(me, site_id):
                     continue
-                if endpoint == "site_manage" and me["is_guest"]:
-                    continue  # a one-hour view link is for looking at the site, not at its management screens
-                if (me["is_admin"] or section in sections) and label not in seen_labels:
+                if (me["is_admin"] or me["is_guest"] or section in sections) and label not in seen_labels:
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint or (endpoint == "site_payments" and request.endpoint in
@@ -9607,7 +9632,7 @@ def page(title, body, **ctx):
     strip = dedupe_strip(sid) if sid is not None and request.endpoint in DEDUPE_ENDPOINTS else ""
     me = current_contact() if has_request_context() else None
     if me is not None and me["is_guest"]:
-        # a one-hour guest sees the supervisor's pages but cannot change anything: forms that save are hidden
+        # a one-hour guest sees the supervisor's pages but cannot change anything: forms that save are shown switched off
         strip = GUEST_VIEW_STRIP + strip
 
     if me is not None and request.endpoint not in PUBLIC_ENDPOINTS:
@@ -13579,7 +13604,7 @@ def guest_enter(token):
         return page("הקישור פג תוקף", "<p>הקישור אינו פעיל יותר. בקשו מהמנהל קישור חדש.</p>"), 410
     start_session(row["id"])
     m = db().execute("SELECT site_id FROM memberships WHERE contact_id=? LIMIT 1", (row["id"],)).fetchone()
-    return redirect(url_for("site_view", site_id=m["site_id"]) if m else url_for("sites"))
+    return redirect(site_home_url(row, m["site_id"]) if m else url_for("sites"))
 
 
 @app.route("/sites/<int:site_id>/protocols/reset", methods=["POST"])

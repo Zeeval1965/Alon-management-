@@ -63,3 +63,35 @@ class GuestFullSiteTests(AppTestCase):
         html = self.g.get(f"/tasks/{self.tid}").get_data(as_text=True)
         self.assertIn(A.GUEST_VIEW_STRIP, html)
         self.assertNotIn(A.GUEST_VIEW_STRIP, self.login("sup@test").get(f"/tasks/{self.tid}").get_data(as_text=True))
+
+
+class GuestSeesCardsTests(AppTestCase):
+    """The protocol screen's decision cards, and every other form of the site, are shown to the guest switched off."""
+    def test_protocol_screen_cards_are_shown_switched_off(self):
+        import json
+        with A.app.app_context():
+            d = A.db()
+            mid = d.execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date) VALUES (1, 'ביצוע', 'x.pdf', ?, '2026-12-08')",
+                            (json.dumps([{"number": "1", "topic": "שלד", "task": "יציקת תקרה קומה א", "assignee": "קבלן",
+                                          "target": "15.12.26", "meeting_date": "08.12.26"}], ensure_ascii=False),)).lastrowid
+            d.commit()
+        sup = self.login("sup@test").get(f"/meetings/{mid}/review").get_data(as_text=True)
+        html = self.login("admin@test").post("/sites/1/guest-link").get_data(as_text=True)
+        g = A.app.test_client()
+        g.get("/guest/" + re.search(r"/guest/([\w-]+)", html).group(1))
+        page = g.get(f"/meetings/{mid}/review").get_data(as_text=True)
+        for text in ("צריכים את ההכרעה שלך", "אשר פרוטוקול ומשימות", 'name="contact_0"'):
+            self.assertIn(text, sup)
+            self.assertIn(text, page)
+        self.assertIn('<fieldset class="gv" disabled>', page)
+        self.assertEqual(g.post(f"/meetings/{mid}/review", data={"action": "publish"}).status_code, 403)
+        self.assertNotEqual(self.db_val("SELECT status FROM meetings WHERE id=?", (mid,)), "published")
+
+    def test_guest_has_the_full_bar_and_the_tools_page(self):
+        html = self.login("admin@test").post("/sites/1/guest-link").get_data(as_text=True)
+        g = A.app.test_client()
+        r = g.get("/guest/" + re.search(r"/guest/([\w-]+)", html).group(1))
+        self.assertIn("/sites/1/today", r.headers["Location"])
+        page = g.get("/sites/1/manage")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('href="/sites/1/protocol-desk"', page.get_data(as_text=True))
