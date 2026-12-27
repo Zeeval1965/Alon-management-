@@ -16083,7 +16083,8 @@ def send_process_reminder(site_id, today=None):
 # decisions and for-information items of each trade's topic, to come back as the work reaches the floor.
 FLOOR_ORDER = lambda k: (-10 if k == "raft" else -int(k[1:]) if k.startswith("b") else 0 if k == "g"
                          else int(k[1:]) if k.startswith("f") else 99)
-FLOOR_LABEL = lambda k: ("רפסודה" if k == "raft" else f"מרתף \u200e-{k[1:]}" if k.startswith("b") else "קרקע" if k == "g"
+# The marks on both sides of a basement's number keep its minus on the left, also when "(50%)" follows it.
+FLOOR_LABEL = lambda k: ("רפסודה" if k == "raft" else f"מרתף \u200e-{k[1:]}\u200f" if k.startswith("b") else "קרקע" if k == "g"
                          else f"קומה {k[1:]}" if k.startswith("f") else "גג")
 # An item of a trade chapter (no building in its name) belongs to the floors of an area by its wording; an item laid
 # in the concrete follows the skeleton floor by floor.
@@ -17524,7 +17525,7 @@ SCENE_TPL = """
 {% macro item(i) %}<a class="it" href="{{ i.url }}"><span class="hd"><span class="k {{ {'החלטה': 'd', 'משימה': 'm'}.get(i.kind, '') }}">{{ i.kind }}</span>{% if i.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif i.block %}<span class="pill blk-q">אולי מעכבת</span>{% endif %}<span>{{ i.floor }}{% if i.unsure %} · בניין לא צוין{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</span></span><span class="tx">{{ i.text }}</span></a>{% endmacro %}
 <section class="sc{{ ' one' if sc.buildings|length == 1 }}" id="scene" aria-label="התקדמות השלד לפי החשבונות">
 <div class="shd"><h2>התקדמות השלד</h2><span class="src">לפי החשבונות ששולמו לקבלן, עד חשבון {{ sc.months[-1] }}. כל ריבוע הוא קומה.</span>
-<ul class="ssum">{% for b in sc.buildings %}<li><b>{{ b.label }}</b> <span class="cnt">{{ b.done_n }} מתוך {{ b.total }} קומות הושלמו</span>{% if b.kept_n %} · <span class="kp">{{ b.kept_n }} קומות מבנה קיים (שימור)</span>{% endif %}{% if b.dir %} · {{ b.dir }}{% endif %}{% if b.now_words %} · בביצוע: <b class="nw">{{ b.now_words }}</b>{% endif %}{% if b.next_words %} · הבאה: {{ b.next_words }}{% endif %}</li>{% endfor %}</ul>
+<ul class="ssum">{% for b in sc.buildings %}<li><b>{{ b.label }}:</b> <span class="cnt">{{ b.done_n }} מתוך {{ b.total }} קומות הושלמו</span>{% if b.kept_n %} · <span class="kp">{{ b.kept_n }} קומות מבנה קיים (שימור)</span>{% endif %}{% if b.dir %} · {{ b.dir }}{% endif %}{% if b.now_words %} · בביצוע: <b class="nw">{{ b.now_words }}</b>{% endif %}{% if b.next_words %} · הבאה: {{ b.next_words }}{% endif %}</li>{% endfor %}</ul>
 <div class="lg"><span><i class="b" style="background:#22766B"></i>השלד הושלם</span><span><i class="b" style="background:#FFC27D;border:2px solid #B4560A"></i>בביצוע</span><span><i class="b" style="background:#fff;border:2px dashed #0F2E46"></i>הבאה</span><span><i class="b" style="background:#EDF6FC;border:1px dashed #7F9BB0"></i>בהמשך</span>{% if sc.buildings|selectattr('kept_n')|list %}<span><i class="b" style="background:#E7E1D6;border:2px solid #8A7F6E"></i>מבנה קיים (שימור)</span>{% endif %}<span><i class="d"></i>יש החלטה</span><span><i class="d i"></i>לידיעה</span><span><i class="r"></i>עלולה לעכב</span><span><i class="r q"></i>אולי מעכבת</span></div></div>
 {% set lows = sc.buildings|map(attribute='low')|map('length')|sum %}<div class="bs">{% for b in sc.buildings %}<div class="bd"><div class="sky"><i class="cr m" aria-hidden="true"></i><i class="cr a" aria-hidden="true"></i><i class="cr w" aria-hidden="true"></i><i class="cr h" aria-hidden="true"></i>
 <div class="up"><h2>{{ b.label }}</h2><span class="dir">{{ b.dir }}</span>{% for f in b.up %}{{ flr(f) }}{% endfor %}</div></div>

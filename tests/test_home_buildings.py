@@ -47,6 +47,11 @@ class HomeBuildings(AppTestCase):
         self.assertNotIn("הגבהת שטור", near)        # the roof is not near yet: only on a tap on the roof
         self.assertIn("הגבהת שטור", h[h.index('id="tp-44-roof"'):])
 
+    def test_a_basement_number_is_closed_before_the_percent(self):
+        h = self._home("sup@test")
+        self.assertIn("מרתף \u200e-1\u200f (50%)", h)  # without the closing mark a phone shows "-1 (50%) מרתף"
+        self.assertIn("<b>התבור 44:</b>", h)            # "התבור 44 2 מתוך 4" read as one number
+
     def test_bar_counts_match_the_page(self):
         bar = self._bar(self._home("sup@test"))
         self.assertRegex(bar, "מקדימים|מאחרים|לפי לוח הזמנים")
