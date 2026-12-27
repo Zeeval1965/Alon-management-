@@ -378,6 +378,12 @@ class Register(AppTestCase):
         self.assertEqual(1, c.get("/plan-docs/1").get_data(as_text=True).count("הגרסה האחרונה</span>"))
         c.post("/plan-editions/2/decide", data={"action": "approve"})
         self.assertIn("מהדורה 2 בתוקף", c.get("/plan-editions/1/sheet").get_data(as_text=True))
+        from urllib.parse import unquote
+        said = lambda i: unquote(c.get(f"/plan-editions/{i}/open", follow_redirects=True).headers["Content-Disposition"])
+        self.assertTrue(said(2).startswith("attachment"))  # a press on a plan downloads it (the user's rule of 2026-12-27)
+        self.assertNotIn("לא הגרסה", said(2))
+        self.assertIn("לא הגרסה האחרונה", said(1))  # the name is all that goes along with the file
+        self.assertTrue(c.get("/plan-editions/2/file").headers["Content-Disposition"].startswith("inline"))
         self.assertNotIn("זו לא הגרסה", c.get("/plan-editions/2/sheet").get_data(as_text=True))
 
     def test_the_first_edition_is_valid_by_itself_and_a_replacement_waits(self):
@@ -604,7 +610,7 @@ class Register(AppTestCase):
         self.assertEqual([("44", "f6")], self.rows("SELECT place_building, place_floor FROM tasks"))
         self.assertNotIn("לא זוהתה", self.rows("SELECT reasons FROM plan_editions")[0][0] or "")
         html = c.get("/tasks/1").get_data(as_text=True)
-        for words in ('href="/plan-editions/1/open"', "פתיחת התוכנית", 'href="/plan-editions/1/review"', "לפי התוכנית"):
+        for words in ('href="/plan-editions/1/open"', "הורדת התוכנית", 'href="/plan-editions/1/review"', "לפי התוכנית"):
             self.assertIn(words, html)
         self.assertEqual(302, c.get("/plan-editions/1/open").status_code)
         self.assertIn('href="/plan-editions/1/open"', c.get("/sites/1/plans?show=check").get_data(as_text=True))
@@ -1073,8 +1079,7 @@ class Register(AppTestCase):
             page = c.get(url).get_data(as_text=True)
             self.assertIn("לבדיקה" if "list" in url else "לפני שימוש", page, url)
             self.assertIn(text[:20], page, url)
-        self.assertTrue(c.get("/plan-editions/3/open").headers["Location"].endswith("/sheet"))  # on a computer too
-        self.assertTrue(c.get("/plan-editions/1/open").headers["Location"].endswith("/file"))
+        self.assertIn('href="/plan-editions/3/sheet"', c.get(f"/plan-docs/{doc}").get_data(as_text=True))  # the viewer says what to check
 
     def test_a_file_that_takes_the_server_down_is_not_read_forever(self):
         """The server went down in the middle twice: the third time the file goes to a person. A busy server only waits."""
@@ -1464,7 +1469,6 @@ class Register(AppTestCase):
         page = lambda url: c.get(url).get_data(as_text=True)
         marked = lambda: [page(u).count("סוגיה אחת לבדיקה") for u in ("/sites/1/plans?part=plans", "/sites/1/plans/list")]
         self.assertEqual([2, 2], marked())
-        self.assertTrue(c.get("/plan-editions/2/open").headers["Location"].endswith("/sheet"))
         self.assertEqual({"ok": True}, c.post("/plan-editions/1/decide", data={"action": "fine", "quiet": "1"}).get_json())
         self.assertEqual([1, 1], marked())
         self.assertEqual([("fine", "בוצע")], self.rows("SELECT i.status, t.status FROM plan_issues i JOIN tasks t ON t.id=i.task_id"))
@@ -1542,8 +1546,8 @@ class Register(AppTestCase):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה", "+4.50", "1", edition_date="01.06.26"), "Sheet-\ufffdתקרה.pdf", data=buf.getvalue())
         phone = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) Mobile"}
-        self.assertTrue(c.get("/plan-editions/1/open", headers=phone).headers["Location"].endswith("/plan-editions/1/sheet"))
-        self.assertTrue(c.get("/plan-editions/1/open").headers["Location"].endswith("/plan-editions/1/file"))
+        self.assertTrue(c.get("/plan-editions/1/open", headers=phone).headers["Location"].endswith("/plan-editions/1/file?dl=1"))
+        self.assertTrue(c.get("/plan-editions/1/open").headers["Location"].endswith("/plan-editions/1/file?dl=1"))
         self.assertNotIn("\ufffd", c.get("/plan-editions/1/sheet").get_data(as_text=True))
         with mock.patch.object(V, "ROOT", os.path.join(A.UPLOAD_DIR, "pages")), mock.patch.object(V.threading, "Thread", side_effect=lambda target, **k: mock.Mock(start=target)):
             s = c.get("/plan-editions/1/sheet/state").get_json()
