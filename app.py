@@ -1528,6 +1528,10 @@ def gone_preview(m, preview, history_only):
         """SELECT t.* FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
            WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?"""
         + GONE_QUIET_SQL + " ORDER BY t.seq, t.id", (m["site_id"], *EXECUTION_KINDS, m["id"], keep_quiet_since())).fetchall()
+    # A task already set to לידיעה asks for nothing, so its absence is not asked about; one that was decided on this very
+    # draft keeps its card, so the decision is not lost.
+    saved = _review_state(m).get("gone", {})
+    gone = [t for t in gone if t["status"] not in INFO_STATUSES or str(t["id"]) in saved]
     return [(t, "keep" if t["status"] in GONE_KEEP_STATUSES else "done") for t in gone if t["id"] not in listed]
 
 
@@ -1559,6 +1563,35 @@ def apply_gone_decisions(meeting_id, decisions):
             remember_kept(t["id"], meeting_id)
         done += 1
     return done
+
+
+_WRITTEN_DATE = re.compile(r"\b\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?\b")
+
+
+def wording_continues(old, new):
+    """Whether the new wording is the old one carried on: updates may be added and a date replaced, but the old words
+    are still there. A missing number or single letter ('קומה 1' that became 'קומה 2'), a negation that came or went,
+    or more than one word in ten that disappeared, is a change a person has to look at."""
+    was, now = (set(re.findall(r"[\w\u0590-\u05FF]+", _WRITTEN_DATE.sub(" ", (t or "").replace('"', "")).lower()))
+                for t in (old, new))
+    missing = was - now
+    if any(len(w) == 1 or any(ch.isdigit() for ch in w) for w in missing):
+        return False
+    if bool(was & task_hygiene.NEGATIONS) != bool(now & task_hygiene.NEGATIONS):
+        return False
+    return len(missing) <= len(was) // 10
+
+
+def clear_continuation(pv, r):
+    """A row that continues an existing task with nothing for a person to decide (user, 2026-12-27): only the target
+    moved, or an update was added to the same wording. Publishing updates the task as the protocol says. A different
+    responsible, a wording that really changed, or a closed task that came back still ask."""
+    t = pv["task"]
+    if t is None or "assignee" in pv["diff"]:
+        return False
+    if t["status"] in CLOSED_STATUSES and "בוצע" not in (r.get("target") or ""):
+        return False
+    return "task" not in pv["diff"] or wording_continues(*pv["diff"]["task"])
 
 
 REVIEW_TAG_NAMES = {"new": "חדשה", "same": "ללא שינוי", "changed": "השתנה", "sub": "תת-משימה",
@@ -1737,7 +1770,7 @@ def publish_meeting(meeting_id):
         # only tasks from the same kind of protocol (weekly and execution are one kind)
         gone = db().execute(
             """SELECT t.id FROM tasks t JOIN meetings lm ON lm.id = t.last_meeting_id
-               WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?"""
+               WHERE t.site_id=? AND t.status NOT IN ('בוצע', 'בוטלה', 'החלטה', 'לידיעה') AND lm.kind IN (?,?) AND t.last_meeting_id != ?"""
             + GONE_QUIET_SQL, (site_id, *EXECUTION_KINDS, meeting_id, keep_quiet_since())).fetchall()
         for t in gone:
             if t["id"] not in listed_ids:
@@ -7029,6 +7062,11 @@ def suggest_assignees(task_id):
         firsts[key] = firsts.get(key, 0) + 1
         ikey = (key, (c["last_name"] or "").strip()[:1])
         initials[ikey] = initials.get(ikey, 0) + 1
+    # The words of a full name belong to that person only: the 'אלון' of 'זאב אלון' is not אלון דאוס.
+    rest = text
+    for full in sorted({" ".join(_name_words(c)) for c in people if len(_name_words(c)) > 1}, key=len, reverse=True):
+        rest = re.sub(rf"(?<!\w){re.escape(full)}(?!\w)", lambda hit: " " * len(hit.group()), rest)
+    where = {}  # contact_id -> where the name stands in the text
     hits = []  # (contact_id, matched text, first name, kind) with kind: full / initial / first
     for c in people:
         first, last = (c["first_name"] or "").strip(), (c["last_name"] or "").strip()
@@ -7040,12 +7078,18 @@ def suggest_assignees(task_id):
             candidates.append((f"{first} {last[:1]}", "initial"))
         candidates.append((first, "first"))
         for cand, kind in candidates:
-            if re.search(rf"(?<!\w){re.escape(cand)}(?!\w)", text):
+            whole = cand == " ".join(_name_words(c)) and " " in cand
+            at = re.search(rf"(?<!\w){re.escape(cand)}(?!\w)", text if whole else rest)
+            if at:
                 hits.append((c["id"], cand, first, kind))
+                where[c["id"]] = at.start()
                 break
     for cid in alias_contacts(t["site_id"], text):
         if all(h[0] != cid for h in hits):
             hits.append((cid, "", "", "full"))
+            where[cid] = min((text.find(a.split()[0]) for a, p in site_aliases(t["site_id"])
+                              if p["id"] == cid and a.split() and a.split()[0] in text), default=len(text))
+    hits.sort(key=lambda h: where[h[0]])  # the first person written becomes the responsible
     # "ליאור י" fits a person with that initial; a bare "ליאור" must not also be suggested
     specific_firsts = {first for _, _, first, kind in hits if kind != "first"}
     for cid, cand, first, kind in hits:
@@ -14129,6 +14173,7 @@ def _parse_link(value):
 def _row_extras(m, rows, preview, cands):
     """Per row of a draft: the tasks to choose from, whether it needs a decision, and the suggested person."""
     extra = []
+    people, aliases = site_people(m["site_id"]), site_aliases(m["site_id"])
     for i, r in enumerate(rows):
         pv = preview[i] if preview else None
         options = []
@@ -14150,6 +14195,11 @@ def _row_extras(m, rows, preview, cands):
         if cid is None and not r.get("skip"):
             by_alias = alias_contacts(m["site_id"], r.get("assignee"))
             cid = by_alias[0] if len(by_alias) == 1 else None
+        if cid is None and not r.get("skip") and not r.get("no_contact_ok"):
+            # several names, every one of them a known person of the site: nothing to ask. The first one written is
+            # the responsible, and publishing links the others to the task as well.
+            named, left = written_people(r.get("assignee"), people, aliases)
+            cid = named[0]["id"] if named and not left else None
         extra.append({"options": options, "doubt": doubt, "link": link, "cid": cid})
     return extra
 
@@ -14293,6 +14343,7 @@ def meeting_review(meeting_id):
         if not r.get("skip") and (r.get("assignee") or "").strip()]) if f["likely"]] if draft else []
     carded = {c["i"] for c in cards if c["i"] is not None}
     summary["plain"] = sum(1 for i in live if i not in carded)
+    summary["plain_cont"] = sum(1 for i in live if i not in carded and preview and preview[i]["tag"] == "changed")
     return page("טיפול בפרוטוקול", PROTOCOL_SCREEN_TPL, cards=cards, roles=_site_role_choices(m["site_id"]), new_people=new_people, same_people=people,
                 other_site=other_site_named(m["site_id"], m["title"], m["source_name"]) if draft else None,
                 site_name=(db().execute("SELECT name FROM sites WHERE id=?", (m["site_id"],)).fetchone() or {"name": ""})["name"],
@@ -14311,6 +14362,11 @@ def _person_line(t):
         late = t["target_date"] and t["target_date"] < dt.date.today().isoformat() and t["status"] not in CLOSED_STATUSES
         bits.append("יעד " + t["target_text"].strip() + (" (באיחור)" if late else ""))
     return " · ".join(b for b in bits if b)
+
+
+def _name_words(p):
+    """The words of a person's full name, as written_people reads them."""
+    return f"{p['first_name'] or ''} {p['last_name'] or ''}".split()
 
 
 def written_people(text, people, aliases=()):
@@ -14334,6 +14390,16 @@ def written_people(text, people, aliases=()):
                 used[k:k + len(a)] = [True] * len(a)
                 if all(p["id"] != q["id"] for _, q in found):
                     found.append((k, p))
+                break
+    # full names first: the 'אלון' of 'זאב אלון' is not אלון דאוס
+    for p in sorted(people, key=lambda p: -len(_name_words(p))):
+        full = _name_words(p)
+        if len(full) < 2 or any(p["id"] == q["id"] for _, q in found):
+            continue
+        for k in range(len(words) - len(full) + 1):
+            if words[k:k + len(full)] == full and not any(used[k:k + len(full)]):
+                used[k:k + len(full)] = [True] * len(full)
+                found.append((k, p))
                 break
     for p in people:
         first, last = (p["first_name"] or "").strip(), (p["last_name"] or "").strip()
@@ -14657,7 +14723,7 @@ def _decision_cards(m, rows, preview, extra, confirmed, gone, gone_saved):
             base.update(kind="yellow", title="סעיף צהוב", question="המערכת לא קראה את השורה בוודאות ("
                         + ", ".join(r.get("flags") or []) + "). תקנו אותה ברשימה המלאה, או החליטו:",
                         choices=[("release", "השורה נכונה, לפרסם אותה", "", True), ("notask", "לא משימה, לא לפרסם", "", False)])
-        elif card == "changed" or (not card and pv and pv["tag"] == "changed"):
+        elif card == "changed" or (not card and pv and pv["tag"] == "changed" and not clear_continuation(pv, r)):
             t = kept or pv["task"]
             if t is None:
                 continue
@@ -14759,7 +14825,7 @@ PROTOCOL_SCREEN_TPL = """
 <span class="note">סוג: {{ m['kind'] }}</span></div>
 {% if history_only %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">פרוטוקול ישן: יש פרוטוקול מאוחר יותר שכבר פורסם, ולכן האישור יוסיף רק היסטוריה ולא ישנה משימות קיימות.</p>{% endif %}
 {% if draft %}<div class="psum" style="margin-top:12px">
-<div><b>{{ summary.plain }}</b>ברורים, יאושרו כמו שהם</div>
+<div><b>{{ summary.plain }}</b>ברורים, יאושרו כמו שהם{% if summary.plain_cont %}<span class="note" style="display:block">{{ 'אחד מהם ממשיך' if summary.plain_cont == 1 else summary.plain_cont ~ ' מהם ממשיכים' }} משימה קיימת ו{{ 'יעדכן' if summary.plain_cont == 1 else 'יעדכנו' }} אותה. הפירוט ב"כל הסעיפים"</span>{% endif %}</div>
 <div class="hot"><b>{{ cards|length }}</b>צריכים את ההכרעה שלך</div>
 </div>
 {% if cards %}<div class="pprog"><span class="bar"><i id="pbar"></i></span><span id="pcount">0 מתוך {{ cards|length }} הוכרעו</span> <span id="psaved" class="note"></span></div>
@@ -14826,7 +14892,7 @@ PROTOCOL_SCREEN_TPL = """
 <td data-label="לטיפול"><input name="assignee_{{i}}" value="{{ r['assignee'] }}">{% if draft and i not in carded %}<select name="contact_{{ i }}" data-search style="margin-top:4px"><option value="">בלי אחראי מאושר</option>{% for p in people %}<option value="{{ p['id'] }}" {% if p['id'] == extra[i].cid %}selected{% endif %}>{{ p|person }}</option>{% endfor %}</select>{% endif %}</td>
 <td data-label="יעד"><input name="target_{{i}}" value="{{ r['target'] }}">{% if target_before_day(r['target'], r.get('meeting_date') or m['meeting_date']) %}<div class="note" style="color:#9A4A00">היעד מוקדם מתאריך הפרוטוקול</div>{% endif %}</td>
 <td data-label="לא משימה"><input type="checkbox" name="skip_{{i}}" {% if r.get('skip') %}checked{% endif %}></td>
-{% if draft %}<td data-label="בפרסום">{% if pv %}{{ tag_names[pv.tag] }}{% if pv.task is not none %} · {{ pv.task|pubno }}{% endif %}{% endif %}</td>{% endif %}</tr>{% endfor %}</table></div>
+{% if draft %}<td data-label="בפרסום">{% if pv %}{{ tag_names[pv.tag] }}{% if pv.task is not none %} · {{ pv.task|pubno }}{% endif %}{% if pv.diff.target %}<div class="note">יעד קודם: {{ pv.diff.target[0] or 'לא היה' }}</div>{% endif %}{% if pv.diff.task %}<div class="note">הנוסח עודכן</div>{% endif %}{% endif %}</td>{% endif %}</tr>{% endfor %}</table></div>
 {% if draft and can_approve %}<p><button name="action" value="save" class="secondary">שמירת התיקונים</button></p>{% endif %}
 </details>
 {% if draft and can_approve %}<p><button name="action" value="save" class="secondary">שמירה והמשך אחר כך</button></p>{% endif %}
