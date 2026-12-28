@@ -245,13 +245,19 @@ MACROS = """
 <ul>{% for t in others %}<li><a href="{{ bk_go(url_for('task_view', task_id=t['id']), t, multi) }}">{{ t|pubno }}</a> <small>{{ bk_state(t, k) }}</small> · {{ t['text']|truncate(90) }}</li>{% endfor %}
 {% for x in b.dates %}<li>{% if not multi and bk_opens(b.t['site_id']) %}<a href="{{ url_for('meeting_view', meeting_id=x.meeting_id) }}">{{ x.iso|ddmmyy }}</a>{% else %}{{ x.iso|ddmmyy }}{% endif %} <small>{{ 'תאריך אחרון' if loop.first else 'תאריך קודם' }}</small></li>{% endfor %}</ul></details>{% endif %}{% endmacro %}
 {% macro bk_other(b, k, multi) %}<div class="br{{ ' off' if b.t['status'] in over }}"><a class="oth" href="{{ bk_go(url_for('task_view', task_id=b.t['id']), b.t, multi) }}"><span>{{ b.t['text'] }}</span><small>{{ b.t|pubno }} · {{ bk_state(b.t, k) }}{% if b.t['assignee_text'] %} · <bdi>{{ b.t['assignee_text'] }}</bdi>{% endif %}</small></a></div>{% endmacro %}
+{% macro bk_list(found, one=false) %}{% for k in found %}<section class="bk" id="b{{ loop.index }}"><details{% if one %} open{% endif %}>{{ bk_head(k) }}<div class="bl">
+{% for b in k.branches %}{{ bk_other(b, k, false) }}{% if b.dates|length > 1 or b.tasks|length > 1 %}<div class="br again">{{ bk_same(b, k, b.tasks[1:], false, one) }}</div>{% endif %}{% endfor %}</div></details>{{ bk_last(k.newest, url_for('task_view', task_id=k.newest['id']), k.newest['assignee_text']) }}</section>{% endfor %}{% endmacro %}
 """
+
+# On the decisions index: the site's baskets, folded in one line above the topics (the user, 2026-12-28).
+INDEX_TPL = CSS + MACROS + """<style>#baskets .bk{margin:10px 14px}#baskets>.note{margin:0;padding:0 14px}</style>
+{% set index_baskets %}{% if bk_found %}<details class="dxg" id="baskets"><summary><h2>סלי משימות</h2><span>{{ bk_found|length }}</span></summary>
+<p class="note">משימות באותו נושא, פתוחות וסגורות, מכל הצדדים. הן לא נספרות באינדקס.</p>{{ bk_list(bk_found) }}</details>{% endif %}{% endset %}"""
 
 PAGE_TPL = CSS + MACROS + """
 <p class="note">משימות שעוסקות באותו דבר, תחת כותרת אחת. לכל ענף נשארים האחראי, היעד והסטטוס שלו. הסל נשאר עד שכל המשימות שבו נסגרות.</p>
-{% for k in found %}<section class="bk" id="b{{ loop.index }}"><details{% if one %} open{% endif %}>{{ bk_head(k) }}<div class="bl">
-{% for b in k.branches %}{{ bk_other(b, k, false) }}{% if b.dates|length > 1 or b.tasks|length > 1 %}<div class="br again">{{ bk_same(b, k, b.tasks[1:], false, one) }}</div>{% endif %}{% endfor %}</div></details>{{ bk_last(k.newest, url_for('task_view', task_id=k.newest['id']), k.newest['assignee_text']) }}</section>
-{% else %}<p class="note">{{ 'אין כרגע סל בשם הזה: כל המשימות שלו נסגרו.' if one else 'אין כרגע סלים. סל נפתח כששתי משימות מזכירות אותו דבר.' }}</p>{% endfor %}
+{{ bk_list(found, one) }}
+{% if not found %}<p class="note">{{ 'אין כרגע סל בשם הזה: כל המשימות שלו נסגרו.' if one else 'אין כרגע סלים. סל נפתח כששתי משימות מזכירות אותו דבר.' }}</p>{% endif %}
 {% if one %}<p><a href="{{ url_for('baskets_view', site_id=s['id']) }}">כל הסלים באתר</a></p>{% endif %}
 {% if manage %}<p class="note">משימה בסל הלא נכון, או סל חדש: בכרטיס המשימה, תחת "סל".</p>{% endif %}
 """
@@ -273,6 +279,11 @@ def baskets_view(site_id):
     found = [k for k in site_baskets(site_id) if not one or k["name"] == one]
     return core.page(f"סל: {one}" if one else "סלי משימות", PAGE_TPL, s=s, found=found, one=bool(one),
                      manage=core.is_task_manager(me, site_id) and not me["is_guest"])
+
+
+def for_index(site_id, me):
+    """The baskets the decisions index lists: for whoever may open the page of baskets."""
+    return site_baskets(site_id) if core.sees_home(me, site_id) else []
 
 
 def task_basket(task_id):

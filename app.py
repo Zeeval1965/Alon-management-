@@ -4899,14 +4899,15 @@ def recipient_file(site_id):
         ids = sorted({c for i in f["decisions"] + f["info"] for c in i["contacts"]})
         people = db().execute(f"SELECT id, first_name, last_name, role FROM contacts WHERE id IN ({','.join('?' * len(ids)) or 'NULL'}) "
                               "ORDER BY first_name, last_name", ids).fetchall()
-    return page("אינדקס החלטות", """
-{% if not who %}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו {% if manager %}למקבל כלשהו{% else %}אליך{% endif %} באתר הזה.</p>{% else %}
+    return page("אינדקס החלטות", baskets.INDEX_TPL + """
+{% if not who %}{{ index_baskets }}<p class="note">אין עדיין החלטות, סעיפים לידיעה או מסמכים שעברו {% if manager %}למקבל כלשהו{% else %}אליך{% endif %} באתר הזה.</p>{% else %}
 {% if sides|length > 1 %}<nav class="chips dxwho" aria-label="צד">{% for x in sides %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=x.key, tab=tab) }}"{% if x.key == who %} class="on" aria-current="true"{% endif %}>{{ x.key }} {{ x.n }}</a>{% endfor %}</nav>{% endif %}
 {% if who == 'קבלן' and roles|length > 1 %}<p class="note dxroles">קבלן כולל את כל בעלי התפקידים של הקבלן: {{ roles|map('first')|join(', ') }}.</p>{% endif %}
 <p class="note dxcount">המספר ליד כל צד: החלטות וסעיפים לידיעה מהפרוטוקולים שמוענו אליו{% if not manager %} ונוגעים אליך או לארגון שלך{% endif %}.{% if sides|length > 1 %} פריט שמוען לשני צדדים נספר אצל שניהם, ולכן סכום הצדדים יכול להיות גדול ממספר הפריטים.{% endif %} {% if may_open(me, s['id'], 'decisions_view') %}רישום אחר ונפרד: <a href="{{ url_for('decisions_view', site_id=s['id']) }}">החלטות לפי נושא</a>.{% endif %}</p>
 <p class="dxhead"><b>{{ who }}{% if role %} · {{ role }}{% endif %}</b>
 <a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who, role=role or None) }}" download>PDF</a></p>
 <nav class="chips" aria-label="סוג">{% for k, lbl, n in kinds %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k, role=role or None) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ n }}</a>{% endfor %}</nav>
+{{ index_baskets }}
 {% for g in topic_groups %}<details class="dxg"{% if loop.index <= 3 %} open{% endif %}><summary><h2>{{ g.name }}</h2><span>{{ g.rows|length + g.docs|length }}</span></summary>
 {% for d in g.docs %}<div class="dxdoc"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}"><b>סיכום: {{ d.title }}</b></a><div class="note">{{ d.date|ddmmyy }} · {{ he_count(d.count, 'סעיף אחד', 'סעיפים') }} · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></div></div>{% endfor %}
 {% for i in g.rows %}<div class="dxi"><details><summary>{{ i.text }}</summary><div class="note">{{ i.no|pubno }}{% if i.topic and i.topic != g.name %} · נושא בפרוטוקול: {{ i.topic }}{% endif %}{% if i.meeting %} · {{ i.meeting }}{% endif %}{% if i.kind == 'החלטה' %} · מחייב את המקבל{% endif %}</div></details>
@@ -4945,7 +4946,7 @@ column-gap:8px;row-gap:6px;align-items:center;background:#fff;border:1px solid #
 .dxcards td[colspan]{grid-column:1/-1}}</style>
 """, s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people,
         main_topics=[n for n, _ in MAIN_TOPICS],
-                topic_groups=topic_groups, may_open=may_open, me=me)
+                topic_groups=topic_groups, may_open=may_open, me=me, bk_found=baskets.for_index(site_id, me))
 
 
 @app.route("/sites/<int:site_id>/recipients.pdf")
