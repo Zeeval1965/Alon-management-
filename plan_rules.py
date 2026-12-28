@@ -396,12 +396,8 @@ def check_index(rows, held):
     (the file is later than the index) or 'ok'. rows: {no, title, edition, date, building_id}; held: {sheet_no, name,
     building_id, edition, edition_date}. Returns (rows with state and 'file', the held files the index does not list)."""
     out, used = [], set()
-
-    def number(h):  # a sheet with no number on it is known by the one in its file's name: "תוכנית מס' 27 - תאורת חוץ"
-        no = re.match(r"\W*(?:תוכנית|תכנית|גיליון|גליון)\s+(?:מס['׳]?|מספר)\s*(\d+)(?!\s*,?\s*\d)", h["name"])
-        return h["sheet_no"] or (no[1] if no else h["name"])
     for r in rows:
-        mine = [h for h in held if same_sheet(r.get("key") or r["no"], number(h))
+        mine = [h for h in held if same_sheet(r.get("key") or r["no"], h["sheet_no"] or h["name"])
                 and (not r.get("building_id") or not h.get("building_id") or r["building_id"] == h["building_id"])]
         best = None
         for h in mine:

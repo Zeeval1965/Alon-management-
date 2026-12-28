@@ -1095,6 +1095,8 @@ def settle_by_index(site_id):
         if f["kind"] not in R.DRAWINGS or R.says_principle(f) or hints.get("by_hand") or f.get("checked"):
             continue
         scheme = f["kind"] == R.SCHEME
+        if not scheme and e["state"] == "current" and e["decided_by"] != FIRST:
+            continue
         bid = index_building(site_id, f, e["original_name"], first=True)[0]
         clear = bool(bid)
         if not clear:
@@ -1102,7 +1104,7 @@ def settle_by_index(site_id):
         if not clear:
             bid, clear = index_building(site_id, f, e["original_name"])
         was = (f.get("building_id"), f.get("sheet_by_index") or "")
-        if clear and (bid if scheme else e["state"] == "pending" or e["decided_by"] == FIRST):
+        if clear and (bid or not scheme):
             f.update(building_id=bid, all_buildings=bid is None)
         number = f["sheet_by_index"] = number_by_index(site_id, f.get("building_id"), f, e["original_name"])
         if was != (f.get("building_id"), number):

@@ -399,11 +399,6 @@ class Sets(T.AppTestCase):
         self.assertEqual(want, {k: (v[0], v[4]) for k, v in self.taken().items()})
         self.assertEqual([("תאורת חוץ",)], self.rows("SELECT title FROM plan_editions WHERE original_name LIKE '%27.pdf'"))
 
-    def test_an_index_knows_a_sheet_by_the_number_in_its_files_name(self):
-        rows = [{"no": "5521-27", "key": "27", "title": "תאורת חוץ", "edition": "", "date": ""}]
-        for name, state in (("תוכנית מס' 27 - תבור 44", "ok"), ("תוכנית מס' 28 - תבור 44", "missing"), ("תאורה 27", "missing")):
-            self.assertEqual(state, R.check_index(rows, [{"sheet_no": "", "name": name, "edition": "", "edition_date": ""}])[0][0]["state"], name)
-
     def test_words(self):
         self.assertEqual(["2025-05-07", "2022-09-01", "2023-06-20", ""], [R.iso_date(x) for x in ("07-MAY-25", "01-SEP-22", "20 June 2023", "20 June 10:30")])
         order = lambda a, b: R.edition_order({"edition": a}, {"edition": b})
