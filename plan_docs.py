@@ -751,6 +751,8 @@ def place(eid, f, how="", trouble=""):
     bid, clear = named(True)
     principle = f["kind"] in (R.SCHEME, R.INDEX) and len(buildings(e["site_id"])) > 1
     first = index_building(e["site_id"], f, e["original_name"], first=True)[0] if how == "claude" else None
+    if principle and f["kind"] == R.SCHEME and not R.says_principle(f):  # called a scheme by its drawing alone: it may be one building's
+        principle = (first or bid) is None
     if principle:  # good for every building, whatever folder or name it came with
         bid, clear = None, True
     elif first:  # the planner's index comes before what the sheet says
@@ -1082,15 +1084,17 @@ def numbers_as_written():
 
 def settle_by_index(site_id):
     """Plans taken in before the planner's index: their name and building by it, and a note when it gives a sheet another
-    number. The building is changed only while the plan became valid by itself and has one edition."""
+    number. The building is changed only while the plan became valid by itself and has one edition; a scheme got "every
+    building" by a rule and not by a person, so one that names its building is put there also after it was approved."""
     d = db()
     names_by_index(site_id)
     for e in d.execute("""SELECT e.* FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.site_id=? AND p.cancelled_at IS NULL AND e.read_how='claude'
-                          AND (e.state='pending' OR e.state='current' AND e.decided_by=?)
-                          AND NOT EXISTS (SELECT 1 FROM plan_editions x WHERE x.doc_id=e.doc_id AND x.id<>e.id)""", (site_id, FIRST)).fetchall():
+                          AND e.state IN ('pending','current')
+                          AND NOT EXISTS (SELECT 1 FROM plan_editions x WHERE x.doc_id=e.doc_id AND x.id<>e.id)""", (site_id,)).fetchall():
         f, hints = edition_fields(e), json.loads(e["hints"] or "{}")
-        if f["kind"] not in R.DRAWINGS or f["kind"] == R.SCHEME or hints.get("by_hand") or f.get("checked"):
+        if f["kind"] not in R.DRAWINGS or R.says_principle(f) or hints.get("by_hand") or f.get("checked"):
             continue
+        scheme = f["kind"] == R.SCHEME
         bid = index_building(site_id, f, e["original_name"], first=True)[0]
         clear = bool(bid)
         if not clear:
@@ -1098,7 +1102,7 @@ def settle_by_index(site_id):
         if not clear:
             bid, clear = index_building(site_id, f, e["original_name"])
         was = (f.get("building_id"), f.get("sheet_by_index") or "")
-        if clear:
+        if clear and (bid if scheme else e["state"] == "pending" or e["decided_by"] == FIRST):
             f.update(building_id=bid, all_buildings=bid is None)
         number = f["sheet_by_index"] = number_by_index(site_id, f.get("building_id"), f, e["original_name"])
         if was != (f.get("building_id"), number):
@@ -1971,6 +1975,25 @@ def _group_of(p):
     return GROUPS[3] if re.search(r"מדרג|פרט|מעלית|מעליות", p["title"]) else GROUPS[4]
 
 
+def _under_the_roof(rows, plans):
+    """{plan id: row} of sheets called 'קומת גג' that draw the top storey and not the roof over it. The architect may give that
+    name to a storey other planners number ('קומה 6'). A planner who has both a 'קומת גג' and an upper or technical roof, and no
+    sheet of that storey by its number, uses the architect's name."""
+    word = lambda p: R.norm_title(p["title"])
+    plain = lambda p: "גג" in word(p) and not re.search(r"עליון|טכני", word(p))
+    storey = next((r for p in plans if p["discipline"] == "אדריכל" and p["kind"] == "תוכנית" and word(p) == R.norm_title("קומת גג")
+                   for r in [_row_of(rows, p["level"])] if r and (r["key"] or "").startswith("f")), None)
+    out = {}
+    for trade in {p["discipline"] for p in plans} if storey else ():
+        mine = [p for p in plans if p["discipline"] == trade and p["kind"] == "תוכנית"]
+        if any(p["floors"] == [storey["key"]] or _row_of(rows, p["level"]) is storey for p in mine):
+            continue
+        roofs = [p for p in mine if p["floors"] == ["roof"] and p["level"] is None]
+        if any(not plain(p) for p in roofs):
+            out.update({p["id"]: storey for p in roofs if plain(p)})
+    return out
+
+
 def building_view(site_id, b, plans, many):
     """The building in section: its floors top down with the plans of each, then what belongs to no single floor."""
     mine = [p for p in plans if not p["cancelled"] and (p["building_id"] == b["id"] or p["building_id"] is None)]
@@ -1978,11 +2001,11 @@ def building_view(site_id, b, plans, many):
     for r in rows:
         r["plans"] = []
     by_key = {r["key"]: r for r in rows if r["key"]}
-    groups = {}
+    groups, under = {}, _under_the_roof(rows, mine)
     for p in mine:
         row = None
         if _group_of(p) in GROUPS[3:5]:
-            row = _row_of(rows, p["level"])
+            row = under.get(p["id"]) or _row_of(rows, p["level"])
             if row is None and p["level"] is None and len(p["floors"]) == 1:
                 k = p["floors"][0]
                 if k not in by_key:
