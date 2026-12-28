@@ -347,6 +347,43 @@ class Sets(T.AppTestCase):
             P.again_by_new_rules()
         self.assertEqual([("2025-04-14", "current", 1)], self.rows("SELECT e.edition_date, e.state, p.building_id FROM plan_editions e JOIN plan_docs p ON p.id=e.doc_id WHERE e.id=2"))
 
+    BOARDS = {("חשמל", "20.pdf"): power("20", "בית העמודים", title="תכנית לוחות חשמל בית העמודים ציבורי", kind=R.SCHEME),
+              ("חשמל", "22.pdf"): power("22", "תבור 44", title="תכנית לוחות חשמל הנובר 44 ציבורי", kind=R.SCHEME),
+              ("חשמל", "40.pdf"): power("40", "תבור 44", title="סכמה עקרונית ללוח", kind=R.SCHEME),
+              ("חשמל", "list.pdf"): {**POWER_LIST, "sheets": [*POWER_LIST["sheets"], {"no": "5521-20", "title": "לוחות חשמל בית העמודים ציבורי", "edition": "", "date": ""}]}}
+    PLACES = {"20.pdf": "46", "22.pdf": "44", "40.pdf": "all"}
+
+    def test_a_board_of_one_building_is_not_shown_in_the_other(self):
+        """A drawing called a scheme only by its look belongs to the building it names; a principle scheme is good for both."""
+        got = self.take_in(self.BOARDS)
+        self.assertEqual(self.PLACES, {k: got[k][0] for k in self.PLACES})
+        with A.app.app_context():  # as they were taken in before, and approved by a person
+            d = A.db()
+            for e in d.execute("SELECT id, fields FROM plan_editions WHERE original_name<>'list.pdf'").fetchall():
+                f = {**json.loads(e["fields"]), "building_id": None, "all_buildings": True}
+                d.execute("UPDATE plan_editions SET fields=?, state='current', decided_by='מפקח' WHERE id=?", (json.dumps(f), e["id"]))
+            d.execute("UPDATE plan_docs SET building_id=NULL")
+            d.execute("DELETE FROM app_settings WHERE key='plan_rules'")
+            d.commit()
+            P.again_by_new_rules()
+        got = self.taken()
+        self.assertEqual(self.PLACES, {k: got[k][0] for k in self.PLACES})
+        self.assertEqual([("20", 2), ("22", 1), ("40", None)], self.rows("SELECT sheet_no, building_id FROM plan_docs WHERE sheet_no IN ('20','22','40') ORDER BY sheet_no"))
+
+    def test_the_top_storey_that_the_architect_calls_the_roof(self):
+        arch = lambda no, title, level: {"kind": "תוכנית", "title": title, "discipline": "אדריכל", "office": "משרד חשמל", "stages": ["לביצוע"], "sheet_no": no, "project": "התבור 44", "building": "התבור 44",
+                                         "job_no": "7", "edition": "1", "edition_date": "01.10.26", "floors": [], "levels": [{"name": "", "rel": level, "abs": ""}]}
+        self.take_in({("א", "56.pdf"): arch("56", "קומת גג", "+19.80"), ("א", "57.pdf"): arch("57", "קומת גג עליון", "+23.10"),
+                      ("ק", "106.pdf"): {**arch("106", "קומה 6", "+19.80"), "discipline": "קונסטרוקטור"}, ("ק", "107.pdf"): {**arch("107", "קומת גג", ""), "levels": [], "discipline": "קונסטרוקטור"},
+                      ("חשמל", "18.pdf"): power("18", "תבור 44", "קומת גג", title="תכנית חשמל קומת גג"), ("חשמל", "19.pdf"): power("19", "תבור 44", "גג טכני", title="תכנית חשמל גג טכני")})
+        with A.app.test_request_context():
+            d = A.db()
+            d.execute("UPDATE plan_docs SET level=19.8, floors='[\"f6\"]' WHERE sheet_no='106'")
+            d.execute("INSERT INTO plan_levels(site_id, building_id, rel, floor_key) VALUES (1,1,19.8,'f6')")
+            d.execute("INSERT INTO plan_levels(site_id, building_id, rel, floor_key) VALUES (1,1,23.1,'roof')")
+            v = P.building_view(1, P.buildings(1)[0], P.site_plans(1), True)
+            self.assertEqual({"f6": {"56", "106", "18"}, "roof": {"57", "107", "19"}}, {r["key"]: {p["sheet"] for p in r["plans"]} for r in v["up"] if r["plans"]})
+
     def test_a_list_with_no_heading_tells_where_the_sheets_that_waited_belong(self):
         plain = lambda no, title="תכנית חשמל כח ומאור", **more: power(no, "", title=title, project="", building="", **more)
         files = {("חשמל ", "תוכנית מס' 1.pdf"): plain("1"), ("חשמל ", "תוכנית מס' 9.pdf"): plain("9"), ("חשמל ", "תוכנית מס' 27.pdf"): plain("27", ""),

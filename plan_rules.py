@@ -178,6 +178,12 @@ def drawing_kind(kind, title, sheet_no="", discipline="", level=None):
     return SCHEME if discipline == "קונסטרוקטור" and level is None and re.search(r"(?<![א-ת])ה?מדרגות", t) else kind
 
 
+def says_principle(f):
+    """Whether a scheme is a principle one by its own name, and so good for every building; the stairs sheet of an engineer is too."""
+    return f["kind"] == SCHEME and (drawing_kind("תוכנית", f.get("title_written") or f["title"], f["sheet_no"], f["discipline"]) == SCHEME
+                                    or drawing_kind("תוכנית", f["title"], f["sheet_no"], f["discipline"]) == SCHEME)
+
+
 def folder_kind(name):
     """The kind of document a folder is kept for ('רשימות' -> 'רשימה'); '' when its name does not say."""
     word = (clean(name).split() or [""])[0]
