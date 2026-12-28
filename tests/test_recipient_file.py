@@ -53,7 +53,10 @@ class DecisionIndexTests(AppTestCase):
         html = c.get("/sites/1/recipients?who=קבלן").get_data(as_text=True)
         for text in ("ריצוף לובי בגרניט פורצלן", "המפקח בחופשה", "חלונות בגוון 7016"):
             self.assertIn(text, html)
-        self.assertNotIn("להזמין בדיקת מעבדה", html)  # an open task is not a decision
+        # an open task is not a decision: it may stand only in the list of baskets, never among the entries
+        entries = html[:html.index('<details class="dxg" id="baskets">')] + html[html.index("<h2>", html.index("</section></details>")):]
+        self.assertIn("ריצוף לובי בגרניט פורצלן", entries)
+        self.assertNotIn("להזמין בדיקת מעבדה", entries)
         self.assertNotIn("חיפוי אבן", html)
         # 20.12.26: every contractor role is one group "קבלן"; the role shows beside each item, not as a chip
         self.assertNotIn("כל קבלן", html)

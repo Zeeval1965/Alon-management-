@@ -175,3 +175,15 @@ class BasketTests(AppTestCase):
         s = self.late(h)
         self.assertEqual(1, s.count('class="bk"'))  # one task on the other site is no basket, and sites do not mix
         self.assertIn("/switch", s[s.index('class="bk"'):])
+
+    def test_the_decisions_index_lists_the_baskets_folded(self):
+        self.add("ציוד שאושר", topic="קבלן", status="החלטה", who="קבלן")
+        c = self.login("sup@test")
+        h = c.get("/sites/1/recipients").get_data(as_text=True)
+        i = h.index('<details class="dxg" id="baskets"><summary><h2>סלי משימות</h2><span>1</span>')
+        self.assertLess(i, h.index("ציוד שאושר"))  # one line above the topics, which are as they were
+        self.assertIn(f'href="/tasks/{self.jac}"', h[i:])
+        self.assertNotIn('id="baskets"', self.login("cons@test").get("/sites/1/recipients").get_data(as_text=True))
+        for i in (self.jac, self.yard):
+            self.run_sql("UPDATE tasks SET status='בוצע', closed_at=? WHERE id=?", day(0), i)
+        self.assertNotIn('id="baskets"', c.get("/sites/1/recipients").get_data(as_text=True))
