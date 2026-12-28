@@ -1,4 +1,4 @@
-"""'כפילויות ואיחוד': the five screens that find tasks recorded more than once are tabs of one screen, with one
+"""'כפילויות ואיחוד': the screens that find tasks recorded more than once are tabs of one screen, with one
 entry on the site management page."""
 import os
 import sys
@@ -11,14 +11,14 @@ from test_app import AppTestCase  # noqa: E402
 import app as A  # noqa: E402
 A.app.config["WTF_CSRF_ENABLED"] = False
 
-TAB_PATHS = ["/sites/1/duplicates", "/sites/1/repeat-duplicates", "/sites/1/continuity", "/sites/1/equivalences"]
+TAB_PATHS = ["/sites/1/same-items", "/sites/1/duplicates", "/sites/1/repeat-duplicates", "/sites/1/continuity", "/sites/1/equivalences"]
 
 
 class DedupeHubTests(AppTestCase):
     def get(self, who, path):
         return self.login(who).get(path)
 
-    def test_manage_page_has_one_entry_for_all_five(self):
+    def test_manage_page_has_one_entry_for_all(self):
         html = self.get("admin@test", "/sites/1/manage").get_data(as_text=True)
         self.assertIn("כפילויות ואיחוד", html)
         for old in ("משימה שחזרה ונרשמה פעמיים", "בדיקת המשכיות", "בדיקת כללי משימות ואיחוד"):
@@ -47,7 +47,7 @@ class DedupeHubTests(AppTestCase):
 
     def test_hub_opens_the_first_tab_when_nothing_waits(self):
         r = self.get("admin@test", "/sites/1/dedupe")
-        self.assertTrue(r.headers["Location"].endswith("/sites/1/duplicates"))
+        self.assertTrue(r.headers["Location"].endswith("/sites/1/same-items"))
 
     def test_supervisor_sees_only_the_tabs_they_may_open(self):
         html = self.get("sup@test", "/sites/1/duplicates").get_data(as_text=True)

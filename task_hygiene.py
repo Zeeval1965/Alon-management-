@@ -59,6 +59,22 @@ def containment(a, b):
     return len(wa & wb) / min(len(wa), len(wb))
 
 
+GROWN_MIN_WORDS = 8     # fewer words may stand inside a longer text by chance
+GROWN_MIN_SHARE = 0.3   # below this the long text is a list, and the short one is only an item of it
+
+
+def grown_from(old, new):
+    """True if the new wording holds the whole old one, word after word, and adds to it. Protocols carry an item on
+    that way: what was said stays, and a new sentence comes before or after it. Word overlap misses it, because the
+    addition is often longer than the item (2026-12-28: a lift item of 22 words that came back a week later with 58)."""
+    was, now = exact_text(old), exact_text(new)
+    before, held, _ = f" {now} ".partition(f" {was} ")
+    if was == now or not held or (before.split() or [""])[-1] in NEGATIONS:  # "לא" right before it says the opposite
+        return False
+    a, b = set(was.split()), set(now.split())
+    return len(a) >= GROWN_MIN_WORDS and len(a) >= GROWN_MIN_SHARE * len(b)
+
+
 def is_tenant(task):
     """Tenant-change item by topic or text, in any spelling. Never merged across apartments."""
     topic = (task.get("topic") or "")

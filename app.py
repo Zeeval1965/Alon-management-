@@ -27,6 +27,7 @@ import topic_model
 import search_engine
 import threads as thread_engine
 import baskets
+import same_items
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
@@ -1514,6 +1515,14 @@ def match_row(site_id, kind, r, used):
         # Same wording already published from this same protocol date: a repeated upload, not a new item.
         hits = [t for t in candidates if _words(t["text"]) == _words(r.get("task"))
                 and protocol_already_has(t["id"], parse_date(day))]
+    if not hits and not task_hygiene.is_tenant({"topic": r.get("topic"), "text": r.get("task")}):
+        # The row says all that a task said and adds to it: the same task went on, whatever the topic column says.
+        grown = [t for t in candidates if task_hygiene.grown_from(t["text"], r.get("task"))
+                 and not other_place(t["text"], r.get("task")) and not task_hygiene.is_tenant(dict(t))]
+        if grown:
+            fullest = max(grown, key=lambda t: (len(task_hygiene.exact_text(t["text"])), t["id"]))
+            # tasks whose words the fullest one already holds are its earlier stages; any other makes the row a joint one
+            hits = [fullest] + [t for t in grown if task_hygiene.exact_text(t["text"]) not in task_hygiene.exact_text(fullest["text"])]
     parent_id = None
     if len(hits) > 1:
         # Several tasks match: the row becomes its own task, a sub-task of the most similar one (decided).
@@ -3521,7 +3530,7 @@ SECTION_OF = {
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_unsure": "tasks", "baskets_view": "tasks", "task_basket": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
-    "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
+    "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "same_items_view": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
     **{e: "plans" for e in plan_docs.ENDPOINTS},
@@ -3882,7 +3891,7 @@ def log_task_status(task_id, status, handled_by=""):
 # Screens for running the site (closures, assignments, audits, links): only those who may change tasks.
 # Everyone else with tasks access keeps the views (site, tasks, contacts, reports) but not these.
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
-                 "site_split_repair", "cc_report", "repeat_duplicates", "continuity_view",
+                 "site_split_repair", "cc_report", "repeat_duplicates", "same_items_view", "continuity_view",
                  "task_edit", "task_reminder", "remind_view", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
                  "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view", *plan_docs.MANAGER_PAGES}
 
@@ -4907,6 +4916,7 @@ def recipient_file(site_id):
 <p class="dxhead"><b>{{ who }}{% if role %} · {{ role }}{% endif %}</b>
 <a href="{{ url_for('recipient_file_pdf', site_id=s['id'], who=who, role=role or None) }}" download>PDF</a></p>
 <nav class="chips" aria-label="סוג">{% for k, lbl, n in kinds %}<a href="{{ url_for('recipient_file', site_id=s['id'], who=who, tab=k, role=role or None) }}"{% if k == tab %} class="on" aria-current="true"{% endif %}>{{ lbl }} {{ n }}</a>{% endfor %}</nav>
+{% if same_n %}<p class="note" style="background:#FFF8E1;border-radius:10px;padding:10px 14px">{{ he_count(same_n, 'סעיף אחד רשום', 'סעיפים רשומים') }} יותר מפעם אחת, באותו נוסח או כמעט. <a href="{{ url_for('same_items_view', site_id=s['id']) }}">לרשימה ולאיחוד</a></p>{% endif %}
 {{ index_baskets }}
 {% for g in topic_groups %}<details class="dxg"{% if loop.index <= 3 %} open{% endif %}><summary><h2>{{ g.name }}</h2><span>{{ g.rows|length + g.docs|length }}</span></summary>
 {% for d in g.docs %}<div class="dxdoc"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}"><b>סיכום: {{ d.title }}</b></a><div class="note">{{ d.date|ddmmyy }} · {{ he_count(d.count, 'סעיף אחד', 'סעיפים') }} · <a href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=d.id) }}" download>PDF</a></div></div>{% endfor %}
@@ -4946,7 +4956,8 @@ column-gap:8px;row-gap:6px;align-items:center;background:#fff;border:1px solid #
 .dxcards td[colspan]{grid-column:1/-1}}</style>
 """, s=s, who=who, sides=sides, roles=roles, role=role, kinds=kinds, rows=rows, f=f, tab=tab, manager=manager, people=people,
         main_topics=[n for n, _ in MAIN_TOPICS],
-                topic_groups=topic_groups, may_open=may_open, me=me, bk_found=baskets.for_index(site_id, me))
+                topic_groups=topic_groups, may_open=may_open, me=me, bk_found=baskets.for_index(site_id, me),
+                same_n=same_items.index_note(site_id, me))
 
 
 @app.route("/sites/<int:site_id>/recipients.pdf")
@@ -5296,6 +5307,37 @@ INBOX_QUEUE_STATUS = {"same": "נסגר: קיימת כמשימה", "drop": "נס
 QUEUE_RECORDED = "נרשם כהחלטה"
 
 
+def _register_decision(site_id, topic, text, iso):
+    if not db().execute("SELECT 1 FROM decisions WHERE site_id=? AND text=? AND decided_on=?", (site_id, text, iso)).fetchone():
+        db().execute("INSERT INTO decisions(site_id, topic, text, decided_on, source, created) VALUES (?,?,?,?,?,?)",
+                     (site_id, topic or "כללי", text, iso, "פרוטוקול", dt.datetime.now().isoformat(timespec="minutes")))
+
+
+def _queue_recorded(q, tid):
+    """The row became item tid; the same line queued from other protocols joins it."""
+    for r in [q] + _queue_twins(q):
+        if r["id"] == q["id"]:
+            db().execute("UPDATE admin_queue SET status=?, task_id=? WHERE id=?", (QUEUE_RECORDED, tid, r["id"]))
+        else:
+            queue_attach(r, tid)
+
+
+def _record_on(t, q, status, iso, topic, text, main):
+    """The row says what item t already says, word for word: its protocol joins the item's history, and no second item
+    is opened (2026-12-28). An item for information that is now decided becomes a decision, dated by that protocol."""
+    queue_attach(q, t["id"])
+    if status == "החלטה":
+        if t["status"] != "החלטה":
+            db().execute("UPDATE tasks SET status='החלטה', closed_at=?, last_meeting_id=COALESCE(?, last_meeting_id) WHERE id=?",
+                         (iso, q["meeting_id"], t["id"]))
+            log_task_status(t["id"], "החלטה", "אותו סעיף נשמר כהחלטה מתיבת ההחלטות")
+        _register_decision(q["site_id"], topic, text, iso)
+    if main in MAIN_TOPIC_NAMES:
+        db().execute("UPDATE tasks SET main_topic_set=? WHERE id=?", (main, t["id"]))
+    _queue_recorded(q, t["id"])
+    return t["id"]
+
+
 def queue_to_record(q, status, main=None):
     """A queued row that records something already decided (an approval, 'אושר חריג') or given for information:
     kept as a closed item ('החלטה' or 'לידיעה') under its own topic, dated by its protocol, so the decision index
@@ -5303,11 +5345,14 @@ def queue_to_record(q, status, main=None):
     row = json.loads(q["item_json"] or "{}")
     day = (db().execute("SELECT meeting_date FROM meetings WHERE id=?", (q["meeting_id"],)).fetchone() or [None])[0] or ""
     iso = (parse_date(day) or (day[:10] if re.match(r"\d{4}-\d{2}-\d{2}", day) else None) or dt.date.today().isoformat())
+    topic, text, target = (row.get("topic") or "").strip(), (row.get("task") or "").strip(), row.get("target") or ""
+    twin = same_items.recorded_twin(q["site_id"], topic, text)
+    if twin is not None:
+        return _record_on(twin, q, status, iso, topic, text, main)
     base = f"{day or iso}#{row.get('number') or q['id']}"
     public, n = base, 2
     while db().execute("SELECT 1 FROM tasks WHERE site_id=? AND public_no=?", (q["site_id"], public)).fetchone():
         public, n = f"{base}-{n}", n + 1
-    topic, text, target = (row.get("topic") or "").strip(), (row.get("task") or "").strip(), row.get("target") or ""
     tid = db().execute(
         """INSERT INTO tasks(site_id, public_no, topic_no, topic, text, assignee_text, status, target_text,
                last_meeting_id, created_at, closed_at, main_topic_set) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -5317,16 +5362,10 @@ def queue_to_record(q, status, main=None):
         db().execute("INSERT INTO task_occurrences(task_id, meeting_id, number, topic, text, target, created_at) "
                      "VALUES (?,?,?,?,?,?,?)", (tid, q["meeting_id"], row.get("number"), topic, text, target,
                                                 dt.datetime.now().isoformat(timespec="minutes")))
-    if status == "החלטה" and not db().execute("SELECT 1 FROM decisions WHERE site_id=? AND text=? AND decided_on=?",
-                                             (q["site_id"], text, iso)).fetchone():
-        db().execute("INSERT INTO decisions(site_id, topic, text, decided_on, source, created) VALUES (?,?,?,?,?,?)",
-                     (q["site_id"], topic or "כללי", text, iso, "פרוטוקול", dt.datetime.now().isoformat(timespec="minutes")))
+    if status == "החלטה":
+        _register_decision(q["site_id"], topic, text, iso)
     log_task_status(tid, status, "נרשם מתיבת ההחלטות: שורה שמתעדת " + ("החלטה או אישור" if status == "החלטה" else "מידע"))
-    for r in [q] + _queue_twins(q):
-        if r["id"] == q["id"]:
-            db().execute("UPDATE admin_queue SET status=?, task_id=? WHERE id=?", (QUEUE_RECORDED, tid, r["id"]))
-        else:
-            queue_attach(r, tid)
+    _queue_recorded(q, tid)
     return tid
 
 
@@ -9657,6 +9696,7 @@ PICK_SEARCH_SCRIPT = """<script>
 # 'כפילויות ואיחוד': the screens that find tasks recorded more than once, shown as tabs of one screen.
 # (label, endpoint, count key or None)
 DEDUPE_TABS = [
+    ("סעיפים זהים", "same_items_view", "same"),
     ("משימות שנרשמו פעמיים", "site_duplicates", "duplicates"),
     ("חזרו ונרשמו כתת-משימה", "repeat_duplicates", "repeats"),
     ("המשכיות לאורך פרוטוקולים", "continuity_view", "continuity"),
@@ -9675,7 +9715,7 @@ def dedupe_counts(site_id):
     """What each tab holds, once per request."""
     if has_request_context() and g.get("dedupe_counts", (None,))[0] == site_id:
         return g.dedupe_counts[1]
-    out = {"duplicates": len(duplicate_pairs(site_id)), "repeats": len(repeat_pairs(site_id)),
+    out = {"same": sum(1 for x in same_items.groups(site_id) if x["kind"] != "short"), "duplicates": len(duplicate_pairs(site_id)), "repeats": len(repeat_pairs(site_id)),
            "continuity": len(continuity_analysis(site_id)["group_rows"]),
            "equivalences": _pending_equivalences(site_id)}
     if has_request_context():
@@ -17961,6 +18001,7 @@ plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
 baskets.register(app, sys.modules[__name__])
+same_items.register(app, sys.modules[__name__])
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
 # so the database schema must be created here on the server.
