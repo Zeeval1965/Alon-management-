@@ -2506,7 +2506,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-10"  # changes when the rules of placing a file do
+RULES = "2027-01-11"  # changes when the rules of placing a file do
 
 
 def floors_as_written():
