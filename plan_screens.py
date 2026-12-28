@@ -171,8 +171,8 @@ DOC_TPL = CSS + MACROS + """<div class="pl"><p>{% if manage %}<a href="{{ url_fo
 {% if issues or remarks %}<section class="pl-box pl-ask" role="note"><h2>יש לבדוק לפני שימוש</h2><ul>{% for i in issues %}<li>{{ i['text'] }}{% if i['for_order'] %} <span class="pill check">לברר לפני הזמנה</span>{% endif %}{% if may_task %} · <a href="{{ url_for('task_view', task_id=i['task_id']) }}">למשימה</a>{% endif %}</li>{% endfor %}{% for x in remarks %}<li>{{ x }}</li>{% endfor %}</ul>{% if manage and x and asks(x) %}<form class="fine" method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button name="action" value="fine">תקין, להוריד את הסימון</button></form>{% endif %}</section>{% endif %}
 {% if fine %}<section class="pl-box"><p><b>אושר כתקין{{ ' על ידי ' ~ fine.by if fine.by }}:</b> {{ fine.texts|join('; ') }}</p>{% if manage %}<form method="post" action="{{ url_for('plan_decide', edition_id=x.latest['id']) }}"><button class="secondary" name="action" value="not_fine">החזרת הסימון</button></form>{% endif %}</section>{% endif %}
 {% for k in keys %}{{ key_of(k, True) }}{% endfor %}
-{% if check %}<nav class="pl-seg pl-tabs" id="tabs" hidden aria-label="חלקי הדף"><a href="#checks">שאלות <small>{{ check.left }}</small></a><a href="#versions">פרטים וגרסאות</a>{% if diff %}<a href="#changes">מה השתנה</a>{% endif %}</nav>
-<div class="pl-tab" id="checks">{{ check.html }}{% if x and x.notes %}<section class="pl-box" id="notes"><h2>הערות בתוכנית</h2>{{ notes_of(x.notes) }}</section>{% endif %}</div>{% endif %}
+{% if check %}<nav class="pl-seg pl-tabs" id="tabs" hidden aria-label="חלקי הדף"><a href="#checks">שאלות <small>{{ check.left + rest|selectattr('status', 'equalto', 'note')|list|length }}</small></a><a href="#versions">פרטים וגרסאות</a>{% if diff %}<a href="#changes">מה השתנה</a>{% endif %}</nav>
+<div class="pl-tab" id="checks">{{ check.html }}{% if rest %}<section class="pl-box" id="notes"><h2>הערות בתוכנית</h2>{{ notes_of(rest) }}</section>{% endif %}</div>{% endif %}
 <div{% if check %} class="pl-tab"{% endif %} id="versions"><section class="pl-box"><div>{% if p['cancelled_at'] %}<span class="pill check">בוטלה</span>{% endif %}{{ pills(x) if x }}</div>
 <h2>{{ p['title'] }}</h2><dl class="pl-facts">{% for k, val in facts if val %}<div><dt>{{ k }}</dt><dd><bdi>{{ val }}</bdi></dd></div>{% endfor %}</dl>
 {% if cur %}<div class="pl-acts"><a class="btn" href="{{ url_for('plan_open', edition_id=cur['id']) }}">הורדת המהדורה שבתוקף</a>{% if cur['ext'] == '.pdf' and cur['sha256'] %}<a href="{{ url_for('plan_sheet', edition_id=cur['id']) }}">הצגה במסך</a>{% endif %}{% for f in files.get(cur['id'], []) %}<a href="{{ url_for('plan_edition_file', edition_id=cur['id'], f=f['id']) }}">{{ f['ext'][1:]|upper }}</a>{% endfor %}</div>
@@ -651,12 +651,13 @@ def plan_doc_view(doc_id):
     b = next((y for y in P.buildings(p["site_id"]) if y["id"] == p["building_id"]), None)
     row = P._row_of(P.building_floors(p["site_id"], b), p["level"]) if b else None
     height = R.height_of(f, p["level"])
+    check = P.check_docs.of_plan(p)  # what it shows is not said again among the notes
     facts = [("סוג", p["kind"]), ("תחום", p["discipline"]), ("בניין", b["name"] if b and len(P.buildings(p["site_id"])) > 1 else ""),
              ("קומה", row["name"] if row else ", ".join(P.floor_label(k) for k in json.loads(p["floors"] or "[]"))), ("מפלס", R.level_text(p["level"])),
              ("מעל פני הים, לפי התוכנית", f"{height:.2f}" if height is not None else ""), ("מספר גיליון", p["sheet_no"]),
              ("מהדורה בתוקף", cur["edition"] if cur else ""), ("שלב", (cur or eds[0])["stage"]), ("מסלול", p["track"]), ("הוציא", f["office"]), ("פרויקט", f["project"]), ("מספר עבודה", f["job_no"]),
              ("מספר דוח", ", ".join(f["report_nos"]))]
-    return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, check=P.check_docs.of_plan(p), editions=eds, updates={e["id"] for e in eds if P.is_update(e, eds)}, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
+    return P.core.page(p["title"], DOC_TPL, s=s, p=p, x=x, check=check, rest=[n for n in x["notes"] if n["key"] not in check["keys"]] if x and check else [], editions=eds, updates={e["id"] for e in eds if P.is_update(e, eds)}, cur=cur, f=f, files=files, diff=diff, facts=facts, manage=manage,
                        index=next((c for c in P.index_checks(p["site_id"]) if c["doc_id"] == doc_id), None) if p["kind"] == R.INDEX else None,
                        keys=[k for k in P.legends(p["site_id"]) if k["doc_id"] == doc_id] if p["kind"] == R.INDEX else [], fine=_fine(x["latest"]) if x else None, asks=_asks, by_itself=P.BY_ITSELF, first=P.FIRST, last=x["latest"]["id"] if x else None, drive_link=P.drive_link, remarks=[t for t in [P.newer_words(cur)] if t] + P.concerns(cur, []) if cur else P.concerns(eds[0], []), issues=x["issues"] if x else [], labels=P.STATE_LABEL, css=STATE_CSS, may_task=P.core.may_open(me, p["site_id"], "site_view"))
 
@@ -785,7 +786,11 @@ def plan_note_approve(edition_id, issue_id):
     P.approve_note(i, R.clean(request.form.get("decision"))[:300])
     P.db().commit()
     flash("ההערה אושרה ונרשמה על התוכנית")
-    if request.form.get("back"):
+    back = request.form.get("back") or ""
+    at = re.fullmatch(r"(\d+)-(\d+)", back)  # approved beside the question itself
+    if at:
+        return redirect(url_for("plan_doc_view", doc_id=i["doc_id"], check=at[1]) + f"#i{at[2]}")
+    if back:
         return redirect(url_for("plans_view", site_id=i["site_id"], show="note"))
     return redirect(url_for("plan_doc_view", doc_id=i["doc_id"]) + "#notes")
 
