@@ -153,6 +153,41 @@ class Register(AppTestCase):
         self.assertNotIn("<b>קומה 2</b>", html)
         self.assertNotIn("<b>קומה 3</b>", html)
 
+    def test_ground_floor_called_just_karka(self):
+        floors = lambda title, **more: P.doc_floors({"title": title, **more})
+        for title in ("התבור 44 קרקע מערכות ביוב, ניקוז וקווי מים ראשיים", "שרוולים ופטחים עבור צינורים לקומה קרקע", "בניין - קומת קרקע", "קרקע"):
+            self.assertEqual(["g"], floors(title), title)
+        self.assertEqual(["g"], floors("ביוב", floors=["קרקע"]))
+        for title in ("דוח קרקע", "מתווה לאיטום תת קרקע", "סקר קרקע וגז", "עוגני קרקע", "תקרת קרקע", "המלצות יועץ קרקע"):
+            self.assertEqual([], floors(title), title)
+        self.assertEqual([], floors("קרקע, חוות דעת", discipline="קרקע"))
+
+        c = self.login("sup@test")
+        self.send(c, sheet("תכנית קומת קרקע", "+0.00", "A-1", office="אדריכלי דוגמה", discipline="אדריכל"), "a.pdf")
+        self.confirm(c, 1)
+        pipes = sheet("התבור 44 קרקע מערכות ביוב", "", "GF-PL-FL", "4", discipline="אינסטלציה", edition_date="10.06.2026", floors=["קרקע"])
+        self.send(c, pipes, "b.pdf")
+        self.confirm(c, 2)
+
+        def on_its_floor():
+            html = c.get("/sites/1/plans?part=plans").get_data(as_text=True)
+            self.assertIn("מערכות ביוב", html)
+            return "<h2>תוכניות נוספות" not in html
+        self.assertTrue(on_its_floor())
+        with A.app.app_context():  # taken in before this rule: put in its place by itself
+            A.db().execute("UPDATE plan_docs SET floors='[]' WHERE sheet_no='GF-PL-FL'")
+            A.db().commit()
+        self.assertFalse(on_its_floor())
+        with A.app.app_context():
+            A.db().execute("DELETE FROM app_settings WHERE key='plan_rules'")
+            A.db().commit()
+            P.again_by_new_rules()
+        self.assertTrue(on_its_floor())
+        # sent again: the answer says which plan it is and where it stands
+        html = self.send(c, pipes, "b.pdf").get_data(as_text=True)
+        for words in ("כבר נמצא כאן", "התבור 44 קרקע מערכות ביוב", "קרקע, מהדורה 4", "10.06.26"):
+            self.assertIn(words, html)
+
     def test_height_is_never_carried_over(self):
         c = self.login("sup@test")
         self.send(c, sheet("תקרה +0.10", "+0.10", "1"), "a.pdf")

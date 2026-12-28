@@ -334,7 +334,8 @@ def _take_in(site_id, me):
         I.taken(I.add(site_id, name, "upload", discipline=disc), what, info)
         took += what in ("new", "joined")
         if what == "same":
-            words.append(f"{name}: אותו קובץ בדיוק כבר נמצא כאן, ולא נפתחה מהדורה חדשה")
+            place = P.where_is(info, P.can_manage(me, site_id))
+            words.append(f"{name}: אותו קובץ בדיוק כבר נמצא כאן" + (f": {place}" if place else "") + ". לא נפתחה מהדורה חדשה")
         elif what == "refused":
             words.append(f"{name}: {info}")
     if took:
