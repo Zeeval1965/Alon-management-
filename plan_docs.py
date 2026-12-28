@@ -257,9 +257,20 @@ def building_clash(site_id, folder, *texts):
     return ""
 
 
+# 'קרקע' that is the soil itself and not the ground floor: a soil report, the soil consultant, underground, the ceiling over the floor
+_SOIL = "".join(rf"(?<!(?<![א-ת]){w} )" for w in ("דוח", "דוחות", "יועץ", "יועצי", "מי", "סקר", "סקרי", "תת", "בדיקת", "בדיקות", "חקירת", "עוגן", "עוגני", "קידוח", "קידוחי", "עבודות", "תקרת", "מעל"))
+_GROUND_WORD = re.compile(r"(?<!קומת )(?<!מפלס )" + _SOIL + r"(?<![א-ת])קרקע(?![א-ת])")
+
+
+def floors_written(text):
+    """The floors named on a sheet or in a planner's index, where the ground floor may be called just 'קרקע'."""
+    return core.floors_in(_GROUND_WORD.sub("קומת קרקע", R.clean(text)))
+
+
 def doc_floors(f):
     """Floor keys a file names in words; the foundations when it is a foundations plan with no level."""
-    keys = list(dict.fromkeys(core.floors_in(", ".join(f.get("floors") or [])) + core.floors_in(f.get("title_written") or f.get("title") or "")))
+    read = core.floors_in if f.get("discipline") in ("קרקע", "ביסוס וקרקע", "יועץ קרקע") else floors_written
+    keys = list(dict.fromkeys(read(", ".join(f.get("floors") or [])) + read(f.get("title_written") or f.get("title") or "")))
     if not keys and not f.get("levels") and re.search(r"ביסוס|יסודות|כלונס|רפסוד", f.get("title") or ""):
         keys = ["raft"]
     return keys
@@ -879,15 +890,10 @@ def _title_not_written(e, f):
     return rows[0] if len(set(rows)) == 1 else ""
 
 
-def _row_floors(title):
-    """The floors in a row of an index of drawings, where the ground floor may be called just 'קרקע'."""
-    return set(core.floors_in(re.sub(r"(?<!קומת )(?<!דוח )(?<!יועץ )(?<!מי )(?<!סקר )(?<![א-ת])קרקע(?![א-ת])", "קומת קרקע", R.clean(title))))
-
-
 def _other_floor(f, title):
     """Whether a row of an index is of another floor than the sheet with its number: one of the two numbers is wrong, or the
     index is older than a sheet whose number passed to another. Such a row says nothing about the sheet."""
-    mine, row = set(doc_floors(f)), _row_floors(title)
+    mine, row = set(doc_floors(f)), set(floors_written(title))
     return bool(mine and row and not mine & row)
 
 
@@ -931,7 +937,7 @@ def number_by_index(site_id, bid, f, filename):
     and the file's name agree on another; else ''. It is only told: a plan's number is the one written on it."""
     rows, floors = buildings(site_id), set(doc_floors(f))
     for _id, disc, index in _indexes(site_id) if floors and f["sheet_no"] and f["kind"] in R.DRAWINGS else ():
-        listed = [(x["key"], _row_floors(x["title"])) for x, ids in _index_rows(rows, index) if bid is None or not ids or bid in ids] if disc == f["discipline"] else []
+        listed = [(x["key"], set(floors_written(x["title"]))) for x, ids in _index_rows(rows, index) if bid is None or not ids or bid in ids] if disc == f["discipline"] else []
         own = [keys for no, keys in listed if R.norm_sheet(no) == R.norm_sheet(f["sheet_no"])]
         if len(own) == 1 and own[0] and not own[0] & floors:
             fit = [no for no, keys in listed if keys == floors and re.search(rf"(?<![\w]){re.escape(no)}(?![\w])", filename or "")]
@@ -1240,6 +1246,19 @@ def _place_of(site_id, f):
         row = _row_of(building_floors(site_id, b), _level_of(f))
         keys = [row["key"]] if row and row["key"] else []
     return (b["key"] or None) if b else None, keys[0] if len(keys) == 1 else None
+
+
+def where_is(edition_id, manage):
+    """Which plan a file is, and where it stands on the plans page, in words; '' when it was not placed yet, or is not this person's to see."""
+    e = db().execute("SELECT * FROM plan_editions WHERE id=?", (edition_id,)).fetchone()
+    p = db().execute("SELECT * FROM plan_docs WHERE id=?", (e["doc_id"],)).fetchone() if e and e["doc_id"] else None
+    if p is None or e["state"] not in ("current", "pending", "replaced") + (("review",) if manage else ()):
+        return ""
+    b = next((x for x in buildings(e["site_id"]) if x["id"] == p["building_id"]), None)
+    floors = " ו".join(floor_label(k) for k in sorted(effective_floors(p), key=core.FLOOR_ORDER))
+    return ", ".join(x for x in (f"\"{p['title']}\"", b["name"] if b else "", floors, f"מהדורה {e['edition']}" if e["edition"] else "",
+                                 f"מתאריך {R._heb(e['edition_date'])}" if e["edition_date"] else "",
+                                 {"pending": "מחכה לאישור", "replaced": "מהדורה קודמת", "review": "מחכה לבדיקת פרטים"}.get(e["state"], "")) if x)
 
 
 def reassign_issue_tasks(site_id):
@@ -2464,7 +2483,20 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-09"  # changes when the rules of placing a file do
+RULES = "2027-01-10"  # changes when the rules of placing a file do
+
+
+def floors_as_written():
+    """The floors kept beside each plan, as the edition that speaks for it names them by the rules of this version."""
+    d, seen = db(), set()
+    for r in d.execute("""SELECT p.id, p.floors, e.fields FROM plan_docs p JOIN plan_editions e ON e.doc_id=p.id
+                          WHERE e.state IN ('current','pending') ORDER BY e.state='current' DESC, e.id DESC""").fetchall():
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        keys = doc_floors(json.loads(r["fields"] or "{}"))
+        if keys and keys != json.loads(r["floors"] or "[]"):
+            d.execute("UPDATE plan_docs SET floors=? WHERE id=?", (json.dumps(keys), r["id"]))
 
 
 def again_by_new_rules():
@@ -2479,6 +2511,7 @@ def again_by_new_rules():
         dates_of_unnumbered()
         one_in_force()
         numbers_as_written()
+        floors_as_written()
         drop_marks_of_lists()
         notes_out_of_tasks()
         ask_by_the_valid_editions()
