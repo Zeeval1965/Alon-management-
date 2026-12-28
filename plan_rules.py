@@ -404,7 +404,7 @@ def check_index(rows, held):
             used.add(id(h))
             if best is None or edition_order(h, best) == 1:
                 best = h
-        order = edition_order({"edition": r["edition"], "edition_date": r["date"]}, best) if best else None
+        order = _written_order({"edition": r["edition"], "edition_date": r["date"]}, best) if best else None  # one number is one edition, whatever day the index gives
         out.append({**r, "file": best, "state": "missing" if best is None else {1: "old", -1: "newer"}.get(order, "ok")})
     return out, [h for h in held if id(h) not in used]
 
@@ -565,18 +565,18 @@ def match_doc(f, docs):
 
 def edition_order(new, old):
     """1 = new is later than old, -1 = earlier, 0 = the same edition, None = cannot tell. The edition number decides;
-    without it on both, the date; and when neither tells them apart, the dates in the files' names."""
+    without it on both, or when one number was issued on two days, the date; and when neither tells them apart, the dates in
+    the files' names."""
     order = _written_order(new, old)
-    a, b = new.get("file_date") or "", old.get("file_date") or ""
-    return (a > b) - (a < b) if not order and a and b and a != b else order
+    for k in ("edition_date", "file_date"):
+        a, b = new.get(k) or "", old.get(k) or ""
+        if not order and a and b and a != b:
+            return (a > b) - (a < b)
+    return order
 
 
 def is_earlier(new, old):
-    """Whether an edition is earlier than another one: it never takes its place, however it came in (a rule of the user). Under
-    one edition number the date tells: the same number issued again on an earlier day is earlier too."""
-    a, b = new.get("edition_date") or "", old.get("edition_date") or ""
-    if _written_order(new, old) == 0 and a and b and a != b:
-        return a < b
+    """Whether an edition is earlier than another one: it never takes its place, however it came in (a rule of the user)."""
     return edition_order(new, old) == -1
 
 
