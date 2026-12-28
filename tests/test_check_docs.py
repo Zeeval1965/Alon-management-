@@ -312,6 +312,40 @@ class Documents(AppTestCase):
         self.assertIn("אין שאלות לטיפול", self.html("/sites/1/checks"))
         self.assertEqual(0, self.db_val("SELECT COUNT(*) FROM check_items"))
 
+    def test_a_remark_whose_task_was_closed_by_the_system_is_not_closed(self):
+        """The task was closed when the remark moved to the plan; the remark waits for the supervisor, beside its cuttings and only there."""
+        self.html("/plan-docs/1")
+        with A.app.app_context():
+            d = A.db()
+            d.execute("UPDATE plan_issues SET status='note'")
+            d.execute("UPDATE tasks SET status='בוצע' WHERE id=1")
+            d.commit()
+            ids = [r[0] for r in d.execute("SELECT id FROM plan_issues ORDER BY id")]
+        self.assertEqual(2, len(ids))
+        page = self.html("/plan-docs/1")
+        self.assertNotIn("המשימה נסגרה", page)
+        self.assertNotIn("הערות בתוכנית", page)  # said once
+        self.assertIn("<b>0 מתוך 2</b>", page)
+        self.assertRegex(page, r"שאלות <small>2<")
+        self.assertEqual(2, page.count(">אישור ההערה<"))
+        self.assertNotIn(">אישור ההערה<", self.html("/plan-docs/1", self.login("cons@test")))
+        card = self.html("/sites/1/plans").split('"pl-box pl-card"')[1]
+        self.assertIn("2 הערות לאישור", card)
+        self.assertNotIn("לבירור", card)  # counted once
+
+        item = self.ids()["01B"]
+        note = self.db_val(f"SELECT q.id FROM plan_issues q JOIN check_items i ON i.key=q.key AND i.doc_id=q.doc_id WHERE i.id={item}")
+        r = self.c.post(f"/plan-editions/{self.lst}/notes/{note}", data={"back": f"1-{item}", "decision": "לפי הטבלה"})
+        self.assertEqual(302, r.status_code, r.get_data(as_text=True)[-300:])
+        self.assertTrue(r.headers["Location"].endswith(f"/plan-docs/1?check=1#i{item}"), r.headers["Location"])
+        page = self.html("/plan-docs/1")
+        self.assertIn("<b>1 מתוך 2</b>", page)
+        self.assertRegex(page, r"אושר על ידי [^<]+, \d\d\.\d\d\.\d\d · לפי הטבלה")
+        self.act(action="answer", item=self.ids()["05B"], answer="המידה 100/285")  # an answer decides too
+        self.assertEqual([("fine",), ("fine",)], self.rows("SELECT status FROM plan_issues"))
+        self.assertNotIn('"pl-box pl-card"', self.html("/sites/1/plans"))
+        self.assertEqual(0, self.db_val("SELECT COUNT(*) FROM task_closure_pending"))
+
     def test_every_remark_that_waits_is_gathered_on_request(self):
         with A.app.app_context():
             d = A.db()

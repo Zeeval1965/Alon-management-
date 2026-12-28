@@ -175,19 +175,22 @@ def _edition_now(doc_id):
 
 
 def _settled(item):
-    """Why an item asks nothing more, or ''."""
-    if item["answer"]:
-        return "נענה"
+    """(why an item asks nothing more, or '', the remark that waits for the supervisor's approval, or None). A remark is settled only by
+    that approval: the task it once stood in was closed when the remark moved to the plan, and says nothing about it."""
     i = P.db().execute("""SELECT i.*, e.edition FROM plan_issues i LEFT JOIN plan_editions e ON e.id=i.fixed_by WHERE i.doc_id=? AND i.key=? AND i.status<>'same'
                           ORDER BY (i.status IN ('open','note')) DESC, i.id DESC LIMIT 1""", (item["doc_id"], item["key"])).fetchone()
+    if i is not None and i["status"] == "note":
+        return "", dict(i)
+    if i is not None and i["status"] == "fine":
+        return ", ".join(x for x in (f"אושר על ידי {i['decided_by'] or 'המפקח'}", R._heb((i["decided_at"] or "")[:10])) if x) + (f" · {i['decision']}" if i["decision"] else ""), None
+    if item["answer"]:
+        return "נענה", None
     if i is None:
-        return ""
+        return "", None
     if i["status"] == "fixed":
-        return "לא מופיע יותר" + (f" במהדורה {i['edition']}" if i["edition"] else "")
-    if i["status"] == "fine":
-        return "אושר על ידי המפקח"
+        return "לא מופיע יותר" + (f" במהדורה {i['edition']}" if i["edition"] else ""), None
     t = P._task_of(i["task_id"]) if i["task_id"] else None
-    return "המשימה נסגרה" if t is not None and t["status"] in P.core.CLOSED_STATUSES else ""
+    return "המשימה נסגרה" if t is not None and t["status"] in P.core.CLOSED_STATUSES else "", None
 
 
 def _order(item):
@@ -203,7 +206,7 @@ def _whole(row):
     if p is None or e is None:
         return None
     b = next((x["name"] for x in P.buildings(row["site_id"]) if x["id"] == p["building_id"]), "")
-    items = [{**dict(i), "facts": json.loads(i["facts"] or "[]"), "found": json.loads(i["found"] or "null"), "cuts": [], "settled": _settled(i)}
+    items = [{**dict(i), "facts": json.loads(i["facts"] or "[]"), "found": json.loads(i["found"] or "null"), "cuts": [], **dict(zip(("settled", "note"), _settled(i)))}
              for i in d.execute("SELECT * FROM check_items WHERE check_id=?", (row["id"],))]
     items.sort(key=_order)
     by_id = {i["id"]: i for i in items}
@@ -213,7 +216,7 @@ def _whole(row):
     left = [i for i in going if not i["settled"]]
     state = "closed" if not left or p["cancelled_at"] else "sent" if row["sent_at"] else "open"
     title = p["title"] + (f", {b}" if b and R.norm_title(b) not in R.norm_title(p["title"]) else "")
-    return {**dict(row), "plan": p, "edition": e, "title": title, "items": items, "going": going, "left": len(left), "state": state,
+    return {**dict(row), "plan": p, "edition": e, "title": title, "items": items, "going": going, "left": len(left), "asks": sum(not i["note"] for i in left), "state": state,
             "about": " · ".join(x for x in (f"מהדורה {e['edition']}" if e["edition"] else "", R._heb(e["edition_date"] or "")) if x)}
 
 
@@ -228,7 +231,7 @@ def today_links(site_id):
     if _manage(site_id):
         kick()
     docs, long_ago = docs_of(site_id), (dt.date.today() - dt.timedelta(days=WAIT_DAYS)).isoformat()
-    n = {"open": sum(x["state"] == "open" for x in docs), "sent": sum(x["state"] == "sent" and x["sent_at"][:10] <= long_ago for x in docs)}
+    n = {"open": sum(x["state"] == "open" and x["asks"] > 0 for x in docs), "sent": sum(x["state"] == "sent" and x["sent_at"][:10] <= long_ago for x in docs)}
     return [{"name": name, "n": n[tab], "url": url_for("plans_view", site_id=site_id, show="ask", docs=tab)}
             for tab, name in (("open", "תוכניות עם שאלות לטיפול"), ("sent", "תוכניות ששאלות עליהן נשלחו לפני שבוע ויותר, בלי תשובה")) if n[tab]]
 
@@ -283,15 +286,15 @@ def unanswered(site_id):
     return {r[0] for r in P.db().execute(f"""SELECT DISTINCT i.doc_id FROM check_items i JOIN check_docs c ON c.id=i.check_id JOIN plan_docs p ON p.id=i.doc_id
         WHERE c.site_id=? AND p.cancelled_at IS NULL AND i.included=1 AND COALESCE(i.answer,'')='' AND (c.sent_at IS NULL OR substr(c.sent_at,1,10)<=?)
           AND (i.key LIKE 'hand:%' OR EXISTS (SELECT 1 FROM plan_issues q LEFT JOIN tasks t ON t.id=q.task_id WHERE q.doc_id=i.doc_id AND q.key=i.key
-               AND q.status IN ('open','note') AND COALESCE(t.status,'') NOT IN ({','.join('?' * len(closed))})))""", (site_id, long_ago, *closed))}
+               AND q.status='open' AND COALESCE(t.status,'') NOT IN ({','.join('?' * len(closed))})))""", (site_id, long_ago, *closed))}
 
 
 def left_in_plans(docs):
-    """{plan: how many questions about it are not answered yet}"""
+    """{plan: how many questions about it are not answered yet}; its remarks that wait for the supervisor are counted by themselves"""
     out = {}
     for c in docs:
-        if c["state"] != "closed":
-            out[c["doc_id"]] = out.get(c["doc_id"], 0) + c["left"]
+        if c["state"] != "closed" and c["asks"]:
+            out[c["doc_id"]] = out.get(c["doc_id"], 0) + c["asks"]
     return out
 
 
@@ -609,11 +612,12 @@ DOC_TPL = CSS + """<div class="ck">
 {% if equal(i) %}<p class="ck-ok">בתוכניות יש אותו מספר סימונים כמו בטבלה. ייתכן שאין כאן סתירה, ורק מפת הפריטים שברשימה חסרה.{% if edit and i.included %} אפשר להוריד את הסימון מהסעיף.{% endif %}</p>{% endif %}
 {% if i.found and i.found.unread %}<p class="note">לא נבדקו, כי הקובץ לא נפתח: {{ i.found.unread|join(', ') }}</p>{% endif %}
 {% if i.question %}<p class="ck-ask"><b>לבירור:</b> {{ i.question }}</p>{% endif %}
-{% if i.answer %}<p class="ck-ok"><b>תשובה:</b> {{ i.answer }}<br><small>נרשמה {{ i.answered_at[:10]|ddmmyy }}{{ ' על ידי ' ~ i.answered_by if i.answered_by }}</small></p>{% elif i.settled %}<p class="ck-ok">{{ i.settled }}</p>{% endif %}
+{% if i.answer %}<p class="ck-ok"><b>תשובה:</b> {{ i.answer }}<br><small>נרשמה {{ i.answered_at[:10]|ddmmyy }}{{ ' על ידי ' ~ i.answered_by if i.answered_by }}</small></p>{% endif %}{% if i.settled and (not i.answer or i.settled != 'נענה') %}<p class="ck-ok">{{ i.settled }}</p>{% endif %}
+{% if i.note %}<p class="ck-ask">ההערה מחכה לאישור המפקח. אחרי האישור היא יורדת מ"לטיפול" ונשארת רשומה כאן.</p>{% if manage %}<form class="ck-acts" method="post" action="{{ url_for('plan_note_approve', edition_id=i.note['edition_id'], issue_id=i.note['id']) }}"><input type="hidden" name="back" value="{{ c.id }}-{{ i.id }}"><input name="decision" maxlength="300" style="flex:1 1 14rem" aria-label="מה הוחלט" placeholder="מה הוחלט (לא חובה)" value="{{ i.answer or '' }}"><button class="primary">אישור ההערה</button></form>{% endif %}{% endif %}
 {% if i.cuts %}<div class="ck-cuts">{% for x in i.cuts %}<figure><a href="{{ url_for('check_cut_image', site_id=s['id'], check_id=c.id, cut_id=x.id) }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ url_for('check_cut_image', site_id=s['id'], check_id=c.id, cut_id=x.id) }}" alt="{{ x.caption }}"></a><figcaption>{{ x.caption }}</figcaption>
 {% if edit %}<div class="ck-acts"><a href="{{ url_for('check_frame', site_id=s['id'], check_id=c.id, item_id=i.id, cut=x.id) }}">שינוי הגזירה</a><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><input type="hidden" name="cut" value="{{ x.id }}"><button class="secondary" name="action" value="drop_cut">הסרה</button></form></div>{% endif %}</figure>{% endfor %}</div>
 {% elif i.cut_state == 'failed' %}<p class="note">המקום לא נמצא לבד בקובץ. אפשר לסמן אותו ביד.</p>{% endif %}
-{% if manage and i.included and (c.sent_at or not i.settled or i.answer) %}<details{{ ' open' if c.sent_at and not i.settled }}><summary>{{ 'תיקון התשובה' if i.answer else 'רישום תשובה' }}</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>מה נענה<textarea name="answer" rows="2" maxlength="1000">{{ i.answer or '' }}</textarea></label><button class="primary" name="action" value="answer">שמירת התשובה</button></form></details>{% endif %}
+{% if manage and i.included and not i.note and (c.sent_at or not i.settled or i.answer) %}<details{{ ' open' if c.sent_at and not i.settled }}><summary>{{ 'תיקון התשובה' if i.answer else 'רישום תשובה' }}</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>מה נענה<textarea name="answer" rows="2" maxlength="1000">{{ i.answer or '' }}</textarea></label><button class="primary" name="action" value="answer">שמירת התשובה</button></form></details>{% endif %}
 {% if edit %}<div class="ck-acts"><a class="btn" href="{{ url_for('check_frame', site_id=s['id'], check_id=c.id, item_id=i.id) }}">הוספת גזירה</a>{% if i.key[:5] != 'hand:' and (i.cut_state == 'failed' or i.found and i.found.unread) %}<form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><button class="secondary" name="action" value="again">לחפש שוב</button></form>{% endif %}</div>
 <details><summary>עריכת הנוסח</summary><form method="post" action="{{ act }}"><input type="hidden" name="item" value="{{ i.id }}"><label>כותרת הסעיף<input name="title" maxlength="300" required value="{{ i.title }}"></label><label>מה לברר<textarea name="question" rows="3" maxlength="1000">{{ i.question }}</textarea></label><button class="primary" name="action" value="words">שמירה</button></form></details>{% endif %}</section>{% endfor %}
 {% if edit %}<section class="ck-box"><h2>הוספת סעיף</h2>
@@ -717,7 +721,7 @@ def check_view(site_id, check_id):
 
 
 def of_plan(p):
-    """{html, left}: what is asked about a plan, for its own page: the document asked for, else the last one. None when there is none."""
+    """{html, left, keys (of the remarks it shows)}: what is asked about a plan, for its own page: the document asked for, else the last one. None when there is none."""
     site_id, manage = p["site_id"], _manage(p["site_id"])
     if not sees(site_id):
         return None
@@ -735,7 +739,7 @@ def of_plan(p):
                                           ORDER BY id""", (c["doc_id"],)) if not R.about_version(n["key"], n["text"])] if manage else []
     html = render_template_string(DOC_TPL, s=s, c=c, manage=manage, edit=manage and not c["sent_at"], said=SAID, notes=notes, counted=counted, equal=equal, others=[x for x in every if x["id"] != check_id],
                                   working=any(i["cut_state"] == "new" for i in c["items"]), act=url_for("check_act", site_id=site_id, check_id=check_id), today=dt.date.today().isoformat())
-    return {"html": Markup(html), "left": sum(x["left"] for x in every if x["state"] != "closed")}
+    return {"html": Markup(html), "keys": {i["key"] for i in c["items"] if manage or i["included"]}, "left": sum(x["left"] for x in every if x["state"] != "closed")}
 
 
 def check_state(site_id, check_id):
@@ -807,6 +811,9 @@ def check_act(site_id, check_id):
         t = P._task_of(issue[0]) if issue and text else None
         if t is not None:
             P.core.log_task_status(t["id"], "נרשמה תשובה בדף התוכנית", f"{i['title']}: {text}")
+        note = i["note"] and text  # an answer to a remark that waits for the supervisor is the supervisor's decision on it
+        if note:
+            P.approve_note(i["note"], text[:300])
         _all_answered(c["doc_id"])
         P.core.audit(site_id, "תשובה במסמך בדיקה", f"{c['title']}, {i['title']}: {text or 'נמחקה'}")
     else:
