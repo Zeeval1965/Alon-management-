@@ -34,6 +34,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              scan_picture_tables, guess_columns)
 import bar_news
 import remind
+import role_view
 import check_docs
 import plan_docs
 import plan_reader
@@ -8668,6 +8669,8 @@ def site_contacts(site_id):
 <select name="sysrole_{{ r['id'] }}" title="קובע את דף הבית ומה רואים. נשמר מיד" onchange="this.form.requestSubmit(document.getElementById('role-{{ r['id'] }}'))">
 <option value="">{{ r['site_roles'] if cur|length != 1 or cur[0] not in sys_roles else 'בחירת תפקיד' }}</option>
 {% for v, label in sys_role_labels %}<option value="{{ v }}"{% if cur == [v] %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<div style="font-size:0.875rem">{% if cur|length == 1 and cur[0] in role_short %}<b>רואה:</b> {{ role_short[cur[0]].see }}.<br><b>מטפל:</b> {{ role_short[cur[0]].do }}.<br>{% else %}זה תואר ולא תפקיד במערכת: רואה משימות בלבד.<br>{% endif %}
+<a href="{{ url_for('role_view', site_id=s['id'], role=cur[0] if cur[0] in role_short else None) }}">מה כל תפקיד רואה ועושה</a></div>
 <button type="submit" id="role-{{ r['id'] }}" hidden formaction="{{ url_for('contact_system_role', site_id=s['id'], contact_id=r['id']) }}" data-login="role">שמירת תפקיד</button>
 <div style="display:flex;align-items:center;gap:8px;font-size:0.875rem">הזמנה: {% if not r['has_login'] %}<span class="chip n">לא הוזמן</span>{% elif r['no_access'] %}<span class="chip x">אין גישה לאתר</span>{% elif r['pw_temp'] %}<span class="chip w">הוזמן · טרם נכנס</span>{% else %}<span class="chip a">פעיל</span>{% endif %}</div>
 {% if noemail %}<p class="flash" style="margin:0">אין כתובת דוא"ל, ולכן אי אפשר להזמין. מוסיפים אותה בעריכת הפרטים.</p>
@@ -8704,7 +8707,7 @@ def site_contacts(site_id):
 """, rows=rows, s=s, url_for=url_for, can_edit=can_edit, missing=missing, open_by=open_by,
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
         show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
-        is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"], mail_on=invite_mail_on(),
+        is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"], mail_on=invite_mail_on(), role_short={r: role_view.in_short(r, site_id) for r, _ in SYSTEM_ROLE_LABELS} if current_contact()["is_admin"] else {},
         sys_role_labels=SYSTEM_ROLE_LABELS, sys_roles=dict(SYSTEM_ROLE_LABELS))
 
 
@@ -9534,7 +9537,8 @@ SITE_HUB = [
         ("אחראים שחסרים באנשי הקשר", "missing_people_view", "שמות מעמודת \"לטיפול\" שאינם ברשימה: הוספה פעם אחת ושיוך המשימות", None),
         ("דוח CC", "cc_report", "", None),
         ("שליחת קישורים", "site_send_links", "קישור אישי לכל אחראי", None),
-        ("הרשאות לפי תפקיד", "site_role_permissions", "מה כל תפקיד רואה ומשנה באתר", None),
+        ("מה כל תפקיד רואה ועושה", "role_view", "לכל תפקיד: מה מותר לו לראות ובמה לטפל", None),
+        ("הרשאות לפי תפקיד", "site_role_permissions", "שינוי מה שכל תפקיד רואה באתר", None),
     ]),
     ("דוחות ומסמכים", [
         ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
@@ -18100,6 +18104,7 @@ def admin_today_groups(me, today=None):
 plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
+role_view.register(app, sys.modules[__name__])
 baskets.register(app, sys.modules[__name__])
 same_items.register(app, sys.modules[__name__])
 
