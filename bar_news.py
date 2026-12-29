@@ -102,8 +102,14 @@ def _rows(page, site_id, me, mark):
     if page == "plans_view":
         return P.news(site_id, me, mark["at"])
     if page in ("site_search", "recipient_file"):
-        return _task_rows(site_id, me, mark, page == "recipient_file")
+        joined = page == "site_search" and core.may_open(me, site_id, "recipient_file")
+        return _task_rows(site_id, me, mark, page == "recipient_file") + (_task_rows(site_id, me, mark, True) if joined else [])
     return {"site_today": _today_rows, "protocol_desk": _protocol_rows, "site_payments": _money_rows}[page](site_id, me, mark)
+
+
+def _page_of(endpoint, site_id, me):
+    """The decisions index is a tab of the tasks page, so both have one mark; whoever has no tasks page has it alone."""
+    return "site_search" if endpoint == "recipient_file" and core.may_open(me, site_id, "site_search") else endpoint
 
 
 def fresh(page, site_id, me):
@@ -111,10 +117,11 @@ def fresh(page, site_id, me):
     the visit began is still returned for it. Worked out once in a request."""
     if me is None or me["is_guest"] or page not in PAGES:
         return []
+    page = _page_of(page, site_id, me)
     kept = g.setdefault("_bar_news", {})
     if (page, site_id) in kept:
         return kept[page, site_id]
-    d, opened = P.db(), request.method == "GET" and request.endpoint == page
+    d, opened = P.db(), request.method == "GET" and _page_of(request.endpoint, site_id, me) == page
     r = d.execute("SELECT mark, prev FROM bar_visits WHERE site_id=? AND contact_id=? AND page=?", (site_id, me["id"], page)).fetchone()
     now = _mark_now() if r is None or opened else None
     if r is None:  # the first time: from here on, and in the plans the last week too
@@ -134,7 +141,7 @@ def fresh(page, site_id, me):
 def count(page, site_id, me):
     """The number on the page's name in the bar; none on the page that is open now."""
     n = len(fresh(page, site_id, me))
-    return 0 if request.endpoint == page else n
+    return 0 if me and _page_of(request.endpoint, site_id, me) == _page_of(page, site_id, me) else n
 
 
 BOX = """{% macro row(x) %}<li><a href="{{ x.url }}"><b>{{ x.title|truncate(140) }}</b></a> <span class="nw">{{ x.what }}</span>{% if x.sub %}<br><small>{{ x.sub }}</small>{% endif %}{% if x.among %}<br><a class="nwin" href="{{ x.among.url }}">{{ x.among.words }}</a>{% endif %}</li>{% endmacro %}

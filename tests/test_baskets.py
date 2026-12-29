@@ -180,7 +180,7 @@ class BasketTests(AppTestCase):
         self.add("ציוד שאושר", topic="קבלן", status="החלטה", who="קבלן")
         c = self.login("sup@test")
         h = c.get("/sites/1/recipients").get_data(as_text=True)
-        i = h.index('<details class="dxg" id="baskets"><summary><h2>סלי משימות</h2><span>1</span>')
+        i = h.index('<details class="tp-g" id="baskets"><summary><b>סלי משימות</b><span>1</span>')
         self.assertLess(i, h.index("ציוד שאושר"))  # one line above the topics, which are as they were
         self.assertIn(f'href="/tasks/{self.jac}"', h[i:])
         self.assertNotIn('id="baskets"', self.login("cons@test").get("/sites/1/recipients").get_data(as_text=True))
