@@ -74,10 +74,11 @@ class HomeBuildings(AppTestCase):
         self.assertEqual(self._bar(html), "")
         self.assertRegex(html[html.index('id="sites-h"'):], "מקדימים|מאחרים|לפי לוח הזמנים")
 
-    def test_position_for_everyone_the_rest_only_for_those_who_run_the_site(self):
-        bar = self._bar(self.login("cons@test").get("/sites/1").get_data(as_text=True))
-        self.assertRegex(bar, "מקדימים|מאחרים|לפי לוח הזמנים")
-        self.assertNotIn("באיחור", bar.replace("בפיגור", ""))
+    def test_the_position_is_on_today_and_nowhere_else_on_the_site(self):
+        """The user, 29.12.2026: the strip shows on "היום" and on the money pages only."""
+        self.assertRegex(self._bar(self._home("sup@test")), "מקדימים|מאחרים|לפי לוח הזמנים")
+        for who, path in (("sup@test", "/sites/1"), ("sup@test", "/sites/1/protocol-desk"), ("cons@test", "/sites/1")):
+            self.assertEqual("", self._bar(self.login(who).get(path).get_data(as_text=True)), path)
         self.assertNotIn("plan-vs-paid", self.login("cons@test").get("/sites/1").get_data(as_text=True))
 
     def test_project_manager_sees_the_same_and_changes_nothing(self):

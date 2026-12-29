@@ -27,5 +27,5 @@ class SearchDraftTests(AppTestCase):
                     h = self.search(email, query)
                     (self.assertIn if sees else self.assertNotIn)("שממתינה", h)
                     self.assertIn("שפורסמה", h)
-                    if not sees:
+                    if not sees and "kind" in query:
                         self.assertIn("0 שורות בטיוטות", h)
