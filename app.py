@@ -34,6 +34,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
 import bar_news
+import tasks_page
 import remind
 import role_caps
 import role_view
@@ -2378,7 +2379,7 @@ details.qrow[open] .qline{display:none}
 
 QUEUE_ROW = """{% macro qmatch(q) %}{% set f = q['found'] %}{% if f %}<div class="qcmp {{ 'qg' if f['sure'] else 'qo' }}">
 <span class="qpill {{ 'qg' if f['sure'] else 'qo' }}">{{ 'כבר קיימת' if f['sure'] else 'דומה' }} · {{ f['share'] }}% מהמילים</span><br>
-<a href="{{ url_for('site_search', site_id=q['site_id'], kind='משימות', q=f['public_no']) }}"><b>{{ f['public_no']|pubno }}</b></a> ({{ f['status'] }}){% if f['day'] %} · בפרוטוקול {{ f['day'] }}{% endif %}<br>
+<a href="{{ url_for('site_search', site_id=q['site_id'], q=f['public_no']) }}"><b>{{ f['public_no']|pubno }}</b></a> ({{ f['status'] }}){% if f['day'] %} · בפרוטוקול {{ f['day'] }}{% endif %}<br>
 "{{ f['text']|truncate(220) }}"</div>{% endif %}
 {% if q['words'] and q['site_id'] %}<p class="note" style="margin:4px 0"><a href="{{ url_for('site_protocol_search', site_id=q['site_id'], q=q['words']) }}">חיפוש בפרוטוקולים לפי המלל</a></p>{% endif %}{% endmacro %}
 {% macro qmeta(q) %}<div class="qmeta">#{{ q['id'] }} · <span class="qsite">{{ q['site'] or 'ללא אתר' }}</span>{% if q['days'] %} · מפרוטוקול {{ q['days']|join(', ') }}{% endif %}{% if q['copies'] > 1 %} · <b>אותה שורה ב-{{ q['copies'] }} פרוטוקולים</b>{% endif %} · {{ q['reason'] }}{% if q['num'] %} · סעיף {{ q['num'] }}{% endif %}{% if q['topic'] %} · נושא: {{ q['topic'] }}{% endif %}{% if q['target'] %} · יעד: {{ q['target'] }}{% endif %}</div>{% endmacro %}
@@ -2409,7 +2410,7 @@ ADMIN_QUEUE_PAGE = QUEUE_CSS + QUEUE_ROW + """<div class="qwrap">
 <details class="qrows" open><summary>{{ rows|length }} השורות</summary>{% for q in rows %}{{ qrow(q) }}{% endfor %}</details></section>{% endif %}{% endfor %}
 {% if handled %}<section class="qgrp" aria-labelledby="g-done"><header><span class="qpill qn" id="g-done">טופלו</span><b>{{ handled|length }}</b></header>
 <details class="qrows"><summary>מה הוחלט על כל שורה (האחרונות למעלה)</summary><table class="qdone">{% for h in handled %}<tr><td>{{ h['task']|truncate(120) }}</td>
-<td style="white-space:nowrap">{% if h['public_no'] %}{{ 'נוצרה משימה' if h['status'] == 'נוצרה משימה' else 'צורפה למשימה' }} <a href="{{ url_for('site_search', site_id=h['site_id'], kind='משימות', q=h['public_no']) }}">{{ h['public_no']|pubno }}</a> ({{ h['tstatus'] }}){% else %}{{ h['status'] }}{% endif %}</td></tr>{% endfor %}</table></details></section>{% endif %}
+<td style="white-space:nowrap">{% if h['public_no'] %}{{ 'נוצרה משימה' if h['status'] == 'נוצרה משימה' else 'צורפה למשימה' }} <a href="{{ url_for('site_search', site_id=h['site_id'], q=h['public_no']) }}">{{ h['public_no']|pubno }}</a> ({{ h['tstatus'] }}){% else %}{{ h['status'] }}{% endif %}</td></tr>{% endfor %}</table></details></section>{% endif %}
 </div>
 <script>
 // A row's buttons act on the spot: the row leaves the list and the group's count goes down. "New task" opens its form.
@@ -6397,6 +6398,13 @@ TASK_CARD_TPL = """
 <p class="tk-row"><a class="btn" href="{{ url_for('task_edit', task_id=t['id'], next=here) }}">עריכת נוסח, יעד ואחראי</a></p>
 <p class="tk-row"><a class="btn" href="{{ url_for('task_reminder', task_id=t['id'], next=here) }}">{{ 'עדכון תזכורת' if c.rem.set else 'קביעת תזכורת' }}</a></p>
 {% if manage and live %}<p class="tk-row"><a class="btn" href="{{ url_for('remind_view', site_id=t['site_id'], task=t['id']) }}">להזכיר לאחראי</a></p>{% endif %}
+<details class="tk-more"><summary>עוד פעולות</summary><div class="tk-row">
+<form method="post" action="{{ url_for('task_print_flag', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ here }}"><button class="secondary">{{ 'הסר מההדפסה' if t['print_flag'] else 'סמן להדפסה' }}</button></form>
+<form method="post" action="{{ url_for('task_dash_flag', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ here }}"><button class="secondary">{{ 'הסר מדחוף' if t['dash_flag'] else 'סמן כדחוף' }}</button></form>
+<a class="btn" href="{{ url_for('task_split_view', site_id=t['site_id'], task_id=t['id']) }}">פיצול לסעיפים</a>
+{% if t['parent_task_id'] %}<form method="post" action="{{ url_for('task_release', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ here }}"><button class="secondary">שחרר מהמשימה הראשית</button></form>{% endif %}
+{% if may_close and t['status'] != 'בוטלה' %}<form method="post" action="{{ url_for('task_cancel', task_id=t['id']) }}" onsubmit="return confirm('לסמן את המשימה כבוטלה? אפשר לפתוח אותה מחדש מהכרטיס.')"><input type="hidden" name="next" value="{{ here }}"><button class="secondary">מחיקה (ביטול המשימה)</button></form>{% endif %}
+</div></details>
 {% if live %}<h2 class="tk-h">עלולה לעכב את העבודה?</h2>
 {% if c.block == 'suggest' %}<p class="note">המשימה פתוחה וקשורה לקומה שבעבודה או לבאה אחריה. כדאי לבדוק.</p>{% endif %}
 <form method="post" action="{{ url_for('task_blocks', task_id=t['id']) }}" class="tk-row"><input type="hidden" name="next" value="{{ here }}">
@@ -6444,6 +6452,7 @@ TASK_CARD_TPL = """
 .tk-ev-t{white-space:pre-wrap}.tk-ev-n{color:#4A5260;font-size:.875rem}
 .tk-row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:0 0 .6rem}.tk-row form{margin:0}
 .tk-box textarea,.tk-box input[name=caption]{width:100%;margin-bottom:.5rem}.tk-box .filepick{margin-bottom:.5rem}
+.tk-more{margin:0 0 .6rem}.tk-more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}.tk-more>summary::before{content:"+";margin-inline-end:.5rem}.tk-more[open]>summary::before{content:"-"}
 .tk-list{margin:0;padding-inline-start:1.1rem}.tk-list li{margin-bottom:.35rem}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media(max-width:900px){.tk-grid{display:flex;flex-direction:column}.tk-side{display:contents}.tk-act{order:-1}}
@@ -6462,7 +6471,7 @@ def task_view(task_id):
     back = _card_back(t)
     here = url_for("task_view", task_id=task_id, next=back)  # what is saved on the card keeps the way back
     return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, asked=plan_task(t), s=s, c=task_card_data(t, me), trade_names=[n for n, _ in MAIN_TOPICS],
-                manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
+                manage=is_task_manager(me, t["site_id"]), may_close=role_caps.can(me, "tasks_close", t["site_id"]), assigned=_assigned_cached(me, task_id),
                 live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(), others=role_caps.can(me, "tasks", t["site_id"]), **baskets.card_context(t, me),
                 sclass=STATUS_CLASS, here=here, back=back, defer_status=DEFERRED_STATUS, defer_label=defer_label,
                 floor_label=FLOOR_LABEL, home=sees_home(me, t["site_id"]), see_plans=may_open(me, t["site_id"], "plans_view"))
@@ -7630,7 +7639,10 @@ def search_topic_groups(site_id):
 
 @app.route("/sites/<int:site_id>/search")
 def site_search(site_id, embed=False):
-    """Search and filter: tasks or decisions; by words, status, contact, topic; quick views."""
+    """The tasks page (tasks_page.py). An address with kind=, status= or sort= still opens the older tables:
+    tasks or decisions by words, status, contact and topic, with columns that sort."""
+    if not embed and not any(request.args.get(k) for k in ("kind", "status", "sort")):
+        return tasks_page.view(site_id)
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     q = (request.args.get("q") or "").strip()
     view = request.args.get("view") if request.args.get("view") in ("open", "done", "info", "repeat3", "awaiting", "aged", "repeat2") else ""
@@ -8639,7 +8651,7 @@ def contact_card(site_id, contact_id):
 <a href="{{ url_for('contact_card', site_id=s['id'], contact_id=c['id'], f='all') }}" {% if f == 'all' and not st %}class="on"{% endif %}>כל הסטטוסים <b>{{ counts.all }}</b></a>
 {% for k, n in by_status.most_common() %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=c['id'], status=k) }}" {% if st == k %}class="on"{% endif %}>{{ k }} <b>{{ n }}</b></a>{% endfor %}</div>
 <table class="cards"><tr><th>משימה</th><th>יעד</th><th>סטטוס</th><th>תפקיד בשיוך</th></tr>
-{% for t in tasks %}<tr><td data-label="משימה"><a href="{{ url_for('site_search', site_id=s['id'], kind='משימות', q=t['public_no'] or '') }}">{{ t['text'] }}</a><div class="note">{{ t['topic'] or '' }} · נפתחה {{ t['public_no']|pubno }}</div></td>
+{% for t in tasks %}<tr><td data-label="משימה"><a href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['text'] }}</a><div class="note">{{ t['topic'] or '' }} · נפתחה {{ t['public_no']|pubno }}</div></td>
 <td data-label="יעד">{{ t['target_text'] or '' }}</td><td data-label="סטטוס">{{ t['status'] }}</td>
 <td>{% if not t['confirmed'] %}ממתין לאישור{% elif t['is_responsible'] %}אחראי לביצוע{% elif t['is_cc'] %}מכותב{% else %}לצפייה{% endif %}</td></tr>
 {% else %}<tr><td colspan="4">אין משימות משויכות</td></tr>{% endfor %}</table>
@@ -17754,8 +17766,12 @@ def near_items(site_id):
     return out
 
 
+# the user, 29.12.2026: the position is shown on "היום" and on the money pages, not above every page
+BAR_PAGES = {"site_today", "site_payments", "invoice_refine", "plan_vs_paid_page", "building_map_page"}
+
+
 def site_bar(me, site_id):
-    """The narrow bar under the menu, on every page of a site: the position against the schedule for everyone who signs
+    """The narrow bar under the menu, on "היום" and on the money pages (BAR_PAGES): the position against the schedule for everyone who signs
     in, and for the supervisor and the developer's project manager also the late tasks and the coming decisions."""
     if site_id is None and request.endpoint == "desk":  # a home over several sites: each one's position
         out = []
@@ -17767,6 +17783,8 @@ def site_bar(me, site_id):
         return out
     if site_id is None or not may_open(me, site_id, "site_view"):
         return []
+    if request.endpoint not in BAR_PAGES and not (request.endpoint == "site_view" and not may_open(me, site_id, "site_today")):
+        return []  # whoever has no "היום" sees the position on the site's page, which is their home
     full, out = sees_home(me, site_id), []
     pos = schedule_position(site_id)
     if pos:
@@ -18170,6 +18188,7 @@ def admin_today_groups(me, today=None):
 
 plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
+tasks_page.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
 role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])

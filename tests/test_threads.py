@@ -261,12 +261,13 @@ class AllRecordsOrderingAndMetricsTests(AppTestCase):
 
 
 class SearchDefaultKindTests(AppTestCase):
-    def test_plain_search_page_defaults_to_all_records(self):
+    def test_plain_search_page_is_the_tasks_page(self):
         html = self.login("sup@test").get("/sites/1/search").get_data(as_text=True)
-        self.assertIn("<option selected>הכל</option>", html)
+        self.assertIn('class="tp-s"', html)
+        self.assertNotIn("<option selected>הכל</option>", html)
 
     def test_quick_view_keeps_task_list(self):
-        html = self.login("sup@test").get("/sites/1/search?view=open").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1/search?view=open&kind=משימות").get_data(as_text=True)
         self.assertIn("<option selected>משימות</option>", html)
 
 
@@ -389,7 +390,7 @@ class LatestStatusBadgeTests(AppTestCase):
 
 class ProtocolItemsPageTests(AppTestCase):
     def test_protocol_items_page_holds_actions_and_all_records(self):
-        html = self.login("sup@test").get("/sites/1/search").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1/search?kind=הכל").get_data(as_text=True)
         self.assertIn("העלאת פרוטוקול", html)
         self.assertIn("הרץ בדיקת המשכיות", html)
         self.assertIn("נמצאו", html)  # the all-records output is on this page

@@ -101,9 +101,9 @@ class RetestFindingsTests(AppTestCase):
     # 5
     def test_print_column_only_for_task_managers(self):
         self._task("2026-12-01#1", "משימה")
-        sup = self.login("sup@test").get("/sites/1/search?view=open").get_data(as_text=True)
+        sup = self.login("sup@test").get("/sites/1/search?view=open&kind=משימות").get_data(as_text=True)
         self.assertIn("סמן להדפסה", sup)
-        html = self.login("owner@test").get("/sites/1/search?view=open").get_data(as_text=True)
+        html = self.login("owner@test").get("/sites/1/search?view=open&kind=משימות").get_data(as_text=True)
         self.assertNotIn("הדפסה", html.split("rows-h", 1)[1].split("</tr>", 1)[0])
         self.assertNotIn("סמן להדפסה", html)
         g, _ = self._guest()  # the one-hour guest sees the supervisor's page with every saving form hidden
