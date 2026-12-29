@@ -1,4 +1,4 @@
-"""The tasks page (user's pick, 29.12.2026): one search, two lists, a line for each topic; actions are on the task card."""
+"""The tasks page (user's pick, 29.12.2026): one search, two lists, a line for each trade; actions are on the task card."""
 import datetime as dt
 import json
 import re
@@ -35,10 +35,27 @@ class TasksPageTests(AppTestCase):
         self.assertEqual(r.status_code, 200)
         return r.get_data(as_text=True).split('<div class="tp">', 1)[1]
 
-    def test_open_tasks_stand_under_their_topics(self):
+    def test_a_task_stands_under_its_trade_and_not_under_who_handles_it(self):
+        with A.app.app_context():
+            d = A.db()
+            add = lambda no, topic, text, trade=None: d.execute(
+                "INSERT INTO tasks(site_id, public_no, topic, text, status, created_at, main_topic_set) VALUES (1,?,?,?,'פתוחה',?,?)",
+                (no, topic, text, day(-5), trade))
+            add("z1", "אדריכל", "גובה פאנל בלובי")
+            add("z2", "קבלן", "לסיים את מה שסוכם", "איטום")  # set on the task card
+            d.commit()
+        h = self.html()
+        self.assertNotIn('data-k="אדריכל"', h)
+        self.assertNotIn('data-k="קבלן"', h)
+        tiles = h[h.index('data-k="ריצוף וחיפוי"'):]
+        self.assertIn("גובה פאנל בלובי", tiles[:tiles.index("</details>")])
+        seal = h[h.index('data-k="איטום"'):]
+        self.assertIn("לסיים את מה שסוכם", seal[:seal.index("</details>")])
+
+    def test_open_tasks_stand_under_their_trades(self):
         h = self.html()
         topics = re.findall(r'data-k="([^"]*)"', h)
-        self.assertEqual(topics, ["חשמל", "ריצוף", "בלי נושא"])  # late first, no topic last
+        self.assertEqual(topics, ["חשמל ותקשורת", "ריצוף וחיפוי", "תחום לא זוהה"])  # late first, unknown last
         self.assertIn("1 באיחור", h)
         self.assertIn("באיחור 3 ימים", h)
         self.assertIn(f'/tasks/{self.ids["late"]}?', h)

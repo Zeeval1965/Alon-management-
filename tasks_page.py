@@ -1,5 +1,7 @@
 """The tasks page of a site ("משימות"): one search field, two lists (open / done), one filter button.
-The user's pick of 29.12.2026 (option ב): a line for each topic, and its tasks open under it. A search looks at
+The user's picks of 29.12.2026: a line for each trade (תחום, core.MAIN_TOPICS), and its tasks open under it. The topics
+the protocols write are often who handles ("אדריכל", "קבלן") and not what; the trade is the one set on the task card, else
+read from the wording. A search looks at
 everything at once: tasks, decisions and rows of protocols. A row opens the task card, where every action is."""
 import json
 
@@ -7,7 +9,7 @@ from flask import abort, request, url_for
 
 core = None  # app.py, set by register()
 
-NO_TOPIC = "בלי נושא"
+NO_TRADE = "תחום לא זוהה"
 VIEWS = {"done": "", "open": "", "repeat3": "חזרו 3 פעמים ומעלה", "repeat2": "חזרו פעמיים ומעלה", "aged": "פתוחות מעל 30 יום",
          "info": "לידיעה", "awaiting": "ממתינות לאישור"}
 FIRST = 20  # results of one kind that show before 'עוד'
@@ -27,6 +29,7 @@ def _repeats(site_id):
 def _rows(site_id, tasks, topic_of):
     """What a line shows about each task: when it is due, who handles it, its status when it is not simply open."""
     today = core.dt.date.today()
+    named = core.MAIN_TOPIC_NAMES
     late = {t["id"] for t in core.late_open(site_id)}
     people, closed = core._linked_people(site_id), set(core.task_status_names("closed"))
     out = []
@@ -42,19 +45,20 @@ def _rows(site_id, tasks, topic_of):
             else:
                 due = day or words or "בלי תאריך יעד"
         who = ", ".join(p["name"] for p in people.get(t["id"], []) if p["name"]) or (t["assignee_text"] or "").strip()
-        out.append({"id": t["id"], "t": t, "text": t["text"] or "", "topic": topic_of.get(t["topic"] or "") or NO_TOPIC,
+        out.append({"id": t["id"], "t": t, "text": t["text"] or "", "topic": topic_of.get(t["topic"] or "") or "",
+                    "trade": t["main_topic_set"] if t["main_topic_set"] in named else core.main_topic_guess(t["topic"], t["text"]) or NO_TRADE,
                     "late": is_late, "due": due, "who": who, "status": "" if t["status"] == "פתוחה" else t["status"] or ""})
     return out
 
 
-def _by_topic(rows):
-    """[(topic, rows, late)]: topics with late tasks first, then the larger ones; tasks with no topic at the end."""
+def _by_trade(rows):
+    """[(trade, rows, late)]: trades with late tasks first, then the larger ones; tasks no trade was found for at the end."""
     groups = {}
     for r in rows:
-        groups.setdefault(r["topic"], []).append(r)
+        groups.setdefault(r["trade"], []).append(r)
     out = [(name, sorted(g, key=lambda r: (not r["late"], r["t"]["target_date"] or "9999", r["id"])),
             sum(r["late"] for r in g)) for name, g in groups.items()]
-    return sorted(out, key=lambda x: (x[0] == NO_TOPIC, -x[2], -len(x[1]), x[0]))
+    return sorted(out, key=lambda x: (x[0] == NO_TRADE, -x[2], -len(x[1]), x[0]))
 
 
 def _found(site_id, me, tasks, q, topic_of):
@@ -114,7 +118,7 @@ def view(site_id):
     if nobody:
         rows = [r for r in rows if not r["who"]]
     if topic:
-        rows = [r for r in rows if r["topic"] == topic]
+        rows = [r for r in rows if topic in (r["trade"], r["topic"])]
     if show in ("repeat2", "repeat3"):
         times = _repeats(site_id)
         rows = [r for r in rows if times.get(r["id"], 0) >= int(show[-1])]
@@ -133,7 +137,7 @@ def view(site_id):
         ("topic", f"נושא: {topic}" if topic else "")) if label]
     tabs = [(label, url_for("site_search", site_id=site_id, **dict({k: v for k, v in keep.items() if k != "view"}, **({"view": "done"} if key == "done" else {}))),
              len(lists[key]), key == ("done" if show == "done" else "" if show in ("info", "awaiting") else "open")) for key, label in (("open", "פתוחות"), ("done", "הושלמו"))]
-    return core.page("משימות - " + s["name"], TPL, terms=[], groups=_by_topic(shown), chips=chips, tabs=tabs, people=people, found=[], filters=len(chips), **ctx)
+    return core.page("משימות - " + s["name"], TPL, terms=[], groups=_by_trade(shown), chips=chips, tabs=tabs, people=people, found=[], filters=len(chips), **ctx)
 
 
 TPL = """
@@ -167,7 +171,7 @@ main>.crumbs{display:none}main>h1{position:absolute;width:1px;height:1px;overflo
 .tp summary:focus-visible,.tp a:focus-visible{outline:3px solid #F0A020;outline-offset:-3px}
 @media (min-width:900px){a.tp-r{display:grid;grid-template-columns:minmax(0,1fr) 22rem;gap:16px;align-items:center}a.tp-r small{margin:0}}
 </style>
-{% macro task(r, topic) %}<a class="tp-r" href="{{ url_for('task_view', task_id=r.id, next=here) }}"><b>{{ hl(r.text, terms) }}</b><small>{% if r.due %}<span{% if r.late %} class="late"{% endif %}>{{ r.due }}</span> · {% endif %}{% if topic %}{{ hl(r.topic, terms) }} · {% endif %}{{ hl(r.who, terms) if r.who else 'בלי אחראי' }}{% if r.status %} · {{ r.status }}{% endif %} · <span class="no">{{ r.t['public_no']|pubno }}</span></small></a>{% if terms %}{{ merged_tree(r.id) }}{% endif %}{% endmacro %}
+{% macro task(r, topic) %}<a class="tp-r" href="{{ url_for('task_view', task_id=r.id, next=here) }}"><b>{{ hl(r.text, terms) }}</b><small>{% if r.due %}<span{% if r.late %} class="late"{% endif %}>{{ r.due }}</span> · {% endif %}{% if topic and r.topic %}{{ hl(r.topic, terms) }} · {% endif %}{{ hl(r.who, terms) if r.who else 'בלי אחראי' }}{% if r.status %} · {{ r.status }}{% endif %} · <span class="no">{{ r.t['public_no']|pubno }}</span></small></a>{% if terms %}{{ merged_tree(r.id) }}{% endif %}{% endmacro %}
 {% macro found_row(kind, r) %}{% if kind == 'task' %}{{ task(r, true) }}{% elif r.url %}<a class="tp-r" href="{{ r.url }}"><b>{{ hl(r.text, terms) }}</b><small>{{ hl(r.sub, terms) }}</small></a>{% else %}<div class="tp-r"><b>{{ hl(r.text, terms) }}</b><small>{{ hl(r.sub, terms) }}</small></div>{% endif %}{% endmacro %}
 <div class="tp">
 <div class="tp-s"><form method="get" action="{{ url_for('site_search', site_id=s['id']) }}" role="search"><input type="search" name="q" value="{{ q }}" maxlength="200" enterkeyhint="search" aria-label="חיפוש במשימות, בהחלטות ובפרוטוקולים" placeholder="חיפוש בכל האתר"><button class="primary">חיפוש</button></form>
