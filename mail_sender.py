@@ -7,7 +7,8 @@ Environment variables (set in Render, never in code):
   GMAIL_SEND_CLIENT_ID, GMAIL_SEND_CLIENT_SECRET, GMAIL_SEND_REFRESH_TOKEN
   or, when those are not set: GMAIL_USER + GMAIL_APP_PASSWORD (the protocol mailbox's app password),
   sent over SMTP (smtp.gmail.com:465). Render's free plan blocks SMTP; paid plans allow it.
-  APP_MAIL_SEND_ENABLED   "1" enables real sending. Anything else is a dry run: nothing is sent.
+  APP_MAIL_SEND_ENABLED   "1" enables real sending. Anything else is a dry run: nothing is sent, except invitations
+                          to the application once the administrator turned them on there (app.py, invite_mail_check).
   APP_MAIL_TEST_TO        when set, every message goes to this address instead of the contact (development).
 """
 import base64
@@ -42,11 +43,18 @@ def access_token():
     return resp.json()["access_token"]
 
 
-def deliver(to, subject, body):
-    """Send one message. Returns ("sent", gmail_message_id) or ("dry_run", None).
+def has_mailbox():
+    """Whether the details of a mailbox to send from are set (they may still be wrong: only a real send tells)."""
+    e = os.environ.get
+    return bool(e("GMAIL_SEND_REFRESH_TOKEN") or (e("GMAIL_USER") and e("GMAIL_APP_PASSWORD")))
+
+
+def deliver(to, subject, body, enabled=False):
+    """Send one message. Returns ("sent", gmail_message_id) or ("dry_run", None). `enabled` sends this one message even
+    without APP_MAIL_SEND_ENABLED: for a message the administrator sends by hand after turning that on in the application.
     Raises on a network or authorization error, so the caller can retry later."""
     target = os.environ.get("APP_MAIL_TEST_TO") or to
-    if os.environ.get("APP_MAIL_SEND_ENABLED") != "1":
+    if not enabled and os.environ.get("APP_MAIL_SEND_ENABLED") != "1":
         return "dry_run", None
     if not os.environ.get("GMAIL_SEND_REFRESH_TOKEN") and os.environ.get("GMAIL_USER") \
             and os.environ.get("GMAIL_APP_PASSWORD"):

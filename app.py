@@ -11,6 +11,7 @@ import tempfile
 import threading
 import uuid
 from collections import Counter
+from urllib.parse import quote
 
 import openpyxl
 from flask import get_flashed_messages, has_request_context, Flask, abort, flash, g, jsonify, redirect, render_template_string, request, send_from_directory, session, url_for
@@ -33,6 +34,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              scan_picture_tables, guess_columns)
 import bar_news
 import remind
+import role_view
 import check_docs
 import plan_docs
 import plan_reader
@@ -4331,7 +4333,10 @@ def login():
         email = (request.form.get("email") or "").strip().lower()
         pw = request.form.get("password") or ""
         row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
-        if row and row["password_hash"] and check_password_hash(row["password_hash"], pw):
+        ok = row and row["password_hash"] and check_password_hash(row["password_hash"], pw)
+        if not ok and row and row["password_hash"] and row["must_change_password"] and pw != pw.strip():
+            ok = check_password_hash(row["password_hash"], pw.strip())  # a first password copied with a space around it
+        if ok:
             start_session(row["id"])
             if row["must_change_password"]:
                 note_first_login(row)
@@ -8619,7 +8624,9 @@ def site_contacts(site_id):
 {% else %}<p class="note">רשימה לצפייה בלבד.</p>{% endif %}
 {% if is_admin %}<form method="post" action="{{ url_for('contacts_bulk_delete') }}" onsubmit="var b=event.submitter&amp;&amp;event.submitter.dataset;if(b&amp;&amp;b.login){return b.login!=='reset'||confirm('לקבוע סיסמה זמנית חדשה? הסיסמה הנוכחית של האדם תפסיק לעבוד.')}if(b&amp;&amp;b.invite){return document.querySelectorAll('.pick:checked').length&gt;0||(alert('לא סומן אף אחד'),false)}return confirm(b&amp;&amp;b.detach?'להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.':'להסיר את האנשים שסומנו מהאתר {{ s['name'] }} בלבד? הם יישארו באתרים האחרים.')">
 <p style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><button type="submit" formaction="{{ url_for('contacts_bulk_invite', site_id=s['id']) }}" data-invite="1">הזמנת המסומנים למערכת</button>
-<span class="note">מסמנים בתיבות ולוחצים. מי שכבר נכנס למערכת לא יוזמן שוב.</span></p>{% endif %}
+<span class="note">מסמנים בתיבות ולוחצים. מי שכבר נכנס למערכת לא יוזמן שוב.</span></p>
+<p style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">{% if mail_on %}<span class="note">✓ ההזמנות נשלחות במייל.</span>{% else %}<span class="note">שליחת הזמנות במייל לא מופעלת. ההפעלה שולחת קודם מייל בדיקה אליך.</span>{% endif %}
+<button type="submit" class="secondary" formaction="{{ url_for('invite_mail_check', site_id=s['id']) }}" data-login="mail">{{ 'מייל בדיקה אליי' if mail_on else 'הפעלת הזמנות במייל' }}</button></p>{% endif %}
 <style>
 .cwrap{display:flex;gap:16px;align-items:flex-start}.cwrap>.ctab{flex:1;min-width:0}
 @media (min-width:901px){.cwrap:has(#pp-none.on){flex-direction:column-reverse;align-items:stretch;gap:8px}.cwrap:has(#pp-none.on)>.pside{width:auto;flex:none;position:static;padding:8px 14px;box-shadow:none}
@@ -8662,6 +8669,8 @@ def site_contacts(site_id):
 <select name="sysrole_{{ r['id'] }}" title="קובע את דף הבית ומה רואים. נשמר מיד" onchange="this.form.requestSubmit(document.getElementById('role-{{ r['id'] }}'))">
 <option value="">{{ r['site_roles'] if cur|length != 1 or cur[0] not in sys_roles else 'בחירת תפקיד' }}</option>
 {% for v, label in sys_role_labels %}<option value="{{ v }}"{% if cur == [v] %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<div style="font-size:0.875rem">{% if cur|length == 1 and cur[0] in role_short %}<b>רואה:</b> {{ role_short[cur[0]].see }}.<br><b>מטפל:</b> {{ role_short[cur[0]].do }}.<br>{% else %}זה תואר ולא תפקיד במערכת: רואה משימות בלבד.<br>{% endif %}
+<a href="{{ url_for('role_view', site_id=s['id'], role=cur[0] if cur[0] in role_short else None) }}">מה כל תפקיד רואה ועושה</a></div>
 <button type="submit" id="role-{{ r['id'] }}" hidden formaction="{{ url_for('contact_system_role', site_id=s['id'], contact_id=r['id']) }}" data-login="role">שמירת תפקיד</button>
 <div style="display:flex;align-items:center;gap:8px;font-size:0.875rem">הזמנה: {% if not r['has_login'] %}<span class="chip n">לא הוזמן</span>{% elif r['no_access'] %}<span class="chip x">אין גישה לאתר</span>{% elif r['pw_temp'] %}<span class="chip w">הוזמן · טרם נכנס</span>{% else %}<span class="chip a">פעיל</span>{% endif %}</div>
 {% if noemail %}<p class="flash" style="margin:0">אין כתובת דוא"ל, ולכן אי אפשר להזמין. מוסיפים אותה בעריכת הפרטים.</p>
@@ -8698,7 +8707,7 @@ def site_contacts(site_id):
 """, rows=rows, s=s, url_for=url_for, can_edit=can_edit, missing=missing, open_by=open_by,
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
         show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
-        is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"],
+        is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"], mail_on=invite_mail_on(), role_short={r: role_view.in_short(r, site_id) for r, _ in SYSTEM_ROLE_LABELS} if current_contact()["is_admin"] else {},
         sys_role_labels=SYSTEM_ROLE_LABELS, sys_roles=dict(SYSTEM_ROLE_LABELS))
 
 
@@ -8782,19 +8791,100 @@ def role_guide_text(contact, site_id):
     return f"איך מתחילים ({title}):\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(lines, 1))
 
 
+INVITE_MAIL_KEY = "invite_mail"  # app_settings: invitations go out by mail (turned on only by a test mail that was sent)
+
+
+def invite_mail_on():
+    """Invitations are mailed: all mail is on in the server's settings, or the administrator turned invitations on here.
+    Only invitations: the queued notices of protocols and tasks still wait for APP_MAIL_SEND_ENABLED."""
+    return os.environ.get("APP_MAIL_SEND_ENABLED") == "1" or \
+        db().execute("SELECT 1 FROM app_settings WHERE key=?", (INVITE_MAIL_KEY,)).fetchone() is not None
+
+
+def mail_error_words(e):
+    """Why a mail was not sent, in words the administrator can act on."""
+    import smtplib
+    import requests
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        return "Gmail לא קיבל את סיסמת האפליקציה של התיבה (GMAIL_APP_PASSWORD ב-Render)"
+    if isinstance(e, smtplib.SMTPRecipientsRefused):
+        return "Gmail לא קיבל את כתובת הנמען"
+    if isinstance(e, requests.HTTPError):
+        return "Gmail לא אישר את השליחה (הרשאות GMAIL_SEND ב-Render)"
+    if isinstance(e, KeyError):
+        return "חסרים ב-Render פרטי התיבה ששולחים ממנה (GMAIL_USER ו-GMAIL_APP_PASSWORD)"
+    if isinstance(e, OSError) and not isinstance(e, smtplib.SMTPException):
+        return "השרת לא הצליח להתחבר ל-Gmail"
+    return f"שגיאה בשליחה ({type(e).__name__})"
+
+
 def send_login_mail(contact, subject, body):
     """Sends the user name and first password to the person straight away, when the administrator opens the login
     (never through the outbox, so the password is not stored, and not redirected by APP_DEV_MODE: it is asked for by
     hand, for that person). APP_MAIL_TEST_TO still redirects it. Returns (sent, address, reason it was not sent)."""
     import mail_sender
     to = os.environ.get("APP_MAIL_TEST_TO") or contact["email"]
+    if g.get("invite_mail_down"):  # Gmail could not be reached for the person before: do not wait for it again for each one
+        return False, to, g.invite_mail_down
     try:
-        result, _ = mail_sender.deliver(to, subject, body)
+        result, _ = mail_sender.deliver(to, subject, body, enabled=invite_mail_on())
     except Exception as e:  # network or authorization: the administrator passes the details on by hand
-        return False, to, f"שגיאה בשליחה ({type(e).__name__})"
+        why = mail_error_words(e)
+        app.logger.warning("invitation mail not sent: %s", type(e).__name__)
+        if "הנמען" not in why:
+            g.invite_mail_down = why
+        return False, to, why
     if result != "sent":
-        return False, to, "שליחת דוא\"ל עדיין כבויה באתר (APP_MAIL_SEND_ENABLED)"
+        return False, to, "שליחת הזמנות במייל עדיין לא הופעלה"
     return True, to, ""
+
+
+@app.route("/sites/<int:site_id>/contacts/invite-mail", methods=["POST"])
+def invite_mail_check(site_id):
+    """Administrator only (not in SECTION_OF): sends a test mail to the administrator's own address, and turns the mailing
+    of invitations on when it was sent. When it fails nothing is turned on, and the reason is shown."""
+    import mail_sender
+    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    me = current_contact()
+    to = os.environ.get("APP_MAIL_TEST_TO") or me["email"]
+    try:
+        if not mail_sender.has_mailbox():
+            raise KeyError("GMAIL_USER")
+        mail_sender.deliver(to, "בדיקת שליחת הזמנות - מערכת ניהול הפרוטוקולים",
+                            "זו הודעת בדיקה. אם היא הגיעה, הזמנות למערכת יישלחו במייל לאנשים שמזמינים.", enabled=True)
+    except Exception as e:
+        app.logger.warning("invitation test mail not sent: %s", type(e).__name__)
+        flash(f"מייל הבדיקה לא נשלח: {mail_error_words(e)}. עד שזה יתוקן אפשר להעביר הזמנות בוואטסאפ או במייל שלך, מהמסך שנפתח אחרי ההזמנה.")
+        return redirect(url_for("site_contacts", site_id=site_id))
+    db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)",
+                 (INVITE_MAIL_KEY, dt.datetime.now().isoformat(timespec="minutes")))
+    audit(s["id"], "הפעלת שליחת הזמנות במייל", to)
+    db().commit()
+    flash(f"✓ מייל בדיקה נשלח אל {to}. מעכשיו הזמנות למערכת נשלחות במייל. אם הוא לא הגיע, כדאי לבדוק בתיקיית הספאם.")
+    return redirect(url_for("site_contacts", site_id=site_id))
+
+
+# How the administrator passes an invitation on by hand: it opens ready in their own WhatsApp or mail, sent only there.
+PASS_ON_TPL = """<span class="passon">{% if d['wa'] %}<a class="wa" href="{{ d['wa'] }}" target="_blank" rel="noopener noreferrer" aria-label="הזמנה בוואטסאפ אל {{ d['name'] }}">וואטסאפ</a>{% endif %}
+<a class="ml" href="{{ d['mail'] }}" aria-label="הזמנה במייל שלי אל {{ d['name'] }}">מייל שלי</a>
+<button type="button" class="secondary" data-copy="{{ d['short'] }}" aria-label="העתקת ההזמנה של {{ d['name'] }}">העתקה</button>
+{% if not d['wa'] %}<small>אין מספר נייד באנשי הקשר, ולכן אין וואטסאפ</small>{% endif %}</span>"""
+PASS_ON_END = """<style>.passon{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.passon a,.passon button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;padding:6px 14px;border-radius:10px;font-weight:700;text-decoration:none}
+.passon .wa{color:#fff;background:#17663A}.passon .ml{background:#fff;color:#1D4E89;border:1px solid #1D4E89}</style>
+<script>document.querySelectorAll('[data-copy]').forEach(function(b){b.addEventListener('click',function(){
+var t=document.createElement('textarea');function old(){t.value=b.dataset.copy;document.body.appendChild(t);t.select();var ok=document.execCommand('copy');t.remove();b.textContent=ok?'הועתק':'לא הועתק'}
+if(navigator.clipboard){navigator.clipboard.writeText(b.dataset.copy).then(function(){b.textContent='הועתק'},old)}else{old()}})});</script>"""
+
+
+NO_ROLE_WORDS = "לא נבחר תפקיד במערכת"
+
+
+def lacks_system_role(contact_id, site_id):
+    """No role of the person on this site is one the system knows (a job title from a contacts file, such as מהנדס ביצוע):
+    signed in, they would see the tasks only. The administrator picks a role before the invitation."""
+    known = set(dict(SYSTEM_ROLE_LABELS)) | set(site_role_rules(site_id))
+    rows = db().execute("SELECT site_role FROM memberships WHERE contact_id=? AND site_id=?", (contact_id, site_id)).fetchall()
+    return not any(r["site_role"] in known for r in rows)
 
 
 def open_login(s, c, chosen=""):
@@ -8822,9 +8912,15 @@ def open_login(s, c, chosen=""):
     message = (f"שלום {c['first_name'] or name},\nנפתחה לך כניסה למערכת ניהול הפרוטוקולים של {s['name']}.\n"
                f"כתובת: {login_url}\nשם משתמש (דוא\"ל): {c['email']}\nסיסמה ראשונה: {pw}\n"
                "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n\n" + role_guide_text(c, s['id']))
-    sent, sent_to, send_error = send_login_mail(c, f"כניסה למערכת ניהול הפרוטוקולים - {s['name']}", message)
+    subject = f"כניסה למערכת ניהול הפרוטוקולים - {s['name']}"
+    sent, sent_to, send_error = send_login_mail(c, subject, message)
+    # without the explanation of the role: a mail program on a computer cuts a link that holds the whole message
+    short = message.split("\n\n", 1)[0]
+    number = remind.wa_number(c["mobile"], c["phone"])
     return {"had": had, "name": name, "roles": roles, "pw": pw, "login_url": login_url, "seen": seen,
-            "unseen": unseen, "message": message, "sent": sent, "sent_to": sent_to, "send_error": send_error}
+            "unseen": unseen, "message": message, "sent": sent, "sent_to": sent_to, "send_error": send_error,
+            "short": short, "wa": f"https://wa.me/{number}?text={quote(short)}" if number else "",
+            "mail": f"mailto:{quote(c['email'], safe='@')}?subject={quote(subject)}&body=" + quote(short.replace("\n", "\r\n"))}
 
 
 @app.route("/sites/<int:site_id>/contacts/invite", methods=["POST"])
@@ -8847,15 +8943,19 @@ def contacts_bulk_invite(site_id):
         elif not c["email"] or c["email"].endswith("@contact.invalid"):
             skipped.append((name, 'אין כתובת דוא"ל'))
         elif c["password_hash"] is not None and not c["must_change_password"]:
-            skipped.append((name, "כבר משתמש במערכת"))
+            blocked = db().execute("SELECT 1 FROM memberships WHERE contact_id=? AND site_id=? AND COALESCE(no_access,0)=1", (cid, site_id)).fetchone()
+            skipped.append((name, "כבר משתמש במערכת" + (', בלי גישה לאתר הזה. לפתיחה: לחיצה על השם באנשי הקשר, ואז "תן גישה לאתר"' if blocked else "")))
+        elif not _chosen_system_role(cid) and lacks_system_role(cid, site_id):
+            skipped.append((name, NO_ROLE_WORDS + '. לוחצים על השם באנשי הקשר, בוחרים "תפקיד במערכת" ומזמינים שוב'))
         else:
             r = open_login(s, c, _chosen_system_role(cid))
             done.append({**r, "email": c["email"]})
     resp = app.make_response(page("הזמנה למערכת - " + s["name"], """
-{% if done %}<p><b>{{ done|length }} הוזמנו.</b>{% if done|selectattr('sent')|list|length < done|length %} <span class="flash" style="display:inline-block">חלק מהמיילים לא נשלחו. העבר להם את הפרטים מהטבלה.</span>{% endif %}</p>
+{% if done %}<p><b>{{ done|length }} הוזמנו.</b>{% if done|selectattr('sent')|list|length < done|length %} <span class="flash" style="display:inline-block">{{ 'המייל לא נשלח' if done|length == 1 else 'חלק מהמיילים לא נשלחו' }}. אפשר להעביר את ההזמנה בכפתורים שבטבלה.</span>{% endif %}</p>
 <table><tr><th>שם</th><th>תפקיד</th><th>דוא"ל</th><th>סיסמה זמנית</th><th>מייל</th></tr>
 {% for d in done %}<tr><td>{{ d['name'] }}</td><td>{{ d['roles'] }}</td><td><bdi>{{ d['email'] }}</bdi></td>
-<td><b style="font-family:monospace;font-size:1rem"><bdi>{{ d['pw'] }}</bdi></b></td><td>{{ '✓ נשלח' if d['sent'] else 'לא נשלח: ' ~ d['send_error'] }}</td></tr>{% endfor %}</table>
+<td><b style="font-family:monospace;font-size:1rem"><bdi>{{ d['pw'] }}</bdi></b></td><td>{% if d['sent'] %}✓ נשלח{% if d['sent_to'] != d['email'] %} אל <bdi>{{ d['sent_to'] }}</bdi> (כתובת בדיקה){% endif %}{% else %}לא נשלח: {{ d['send_error'] }}{% endif %}</td></tr>
+{% if not d['sent'] %}<tr><td colspan="5">""" + PASS_ON_TPL + """</td></tr>{% endif %}{% endfor %}</table>""" + PASS_ON_END + """
 <p class="note">הסיסמאות מוצגות כאן פעם אחת בלבד. בכניסה הראשונה כל אחד יבחר סיסמה משלו. הכתובת: <bdi>{{ done[0]['login_url'] }}</bdi></p>{% endif %}
 {% if skipped %}<p><b>לא הוזמנו:</b></p><ul>{% for n, why in skipped %}<li>{{ n }}: {{ why }}</li>{% endfor %}</ul>{% endif %}
 {% if not done and not skipped %}<p>לא סומן אף אחד.</p>{% endif %}
@@ -8878,6 +8978,9 @@ def contact_login_open(site_id, contact_id):
     if not c["email"] or c["email"].endswith("@contact.invalid"):
         flash(f"ל{c['first_name'] or ''} {c['last_name'] or ''} אין כתובת דוא\"ל. יש להוסיף אותה בעריכה ואז לפתוח כניסה.")
         return redirect(url_for("site_contacts", site_id=site_id))
+    if not c["is_admin"] and not _chosen_system_role(contact_id) and lacks_system_role(contact_id, site_id):
+        flash(f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() + f": {NO_ROLE_WORDS}. יש לבחור \"תפקיד במערכת\" ואז להזמין.")
+        return redirect(url_for("site_contacts", site_id=site_id))
     r = open_login(s, c, _chosen_system_role(contact_id))
     had, name, roles, pw, login_url, seen, unseen, message = (r[k] for k in (
         "had", "name", "roles", "pw", "login_url", "seen", "unseen", "message"))
@@ -8886,7 +8989,7 @@ def contact_login_open(site_id, contact_id):
 <div class="panel" style="max-width:620px">
 <p style="margin:0 0 8px"><b>{{ 'נקבעה סיסמה זמנית חדשה ל' if had else 'נפתחה כניסה ל' }}{{ name }}</b>{% if roles %} · {{ roles }}{% endif %}</p>
 {% if sent %}<p class="flash" style="background:#E8F5E9;color:#1B5E20">✓ שם המשתמש והסיסמה הראשונה נשלחו בדוא"ל אל <bdi>{{ sent_to }}</bdi>.</p>
-{% else %}<p class="flash">הדוא"ל לא נשלח: {{ send_error }}. העבר לו את הפרטים שלמטה בעצמך.</p>{% endif %}
+{% else %}<p class="flash">הדוא"ל לא נשלח: {{ send_error }}. אפשר להעביר את ההזמנה מכאן:</p><p>""" + PASS_ON_TPL + """</p>{% endif %}
 <p style="margin:0 0 8px">יראה {{ 'את האתר' if seen|length == 1 else 'את האתרים' }}: <b>{{ seen|join(', ') if seen else (s['name'] if c_admin else '') }}</b>{% if c_admin %} (מנהל מערכת: כל האתרים){% endif %}.
 {% if unseen and not c_admin %}<br><span class="note">רשום גם ב{{ unseen|join(', ') }}, בלי גישה. לפתיחה: אנשי הקשר של אותו אתר ← "תן גישה לאתר".</span>{% endif %}</p>
 <p class="note" style="margin:0 0 10px">הסיסמה מוצגת כאן פעם אחת בלבד. בכניסה הראשונה הוא יחויב לבחור סיסמה משלו.{% if had %} הסיסמה הקודמת שלו כבר לא עובדת.{% endif %}</p>
@@ -8896,7 +8999,7 @@ def contact_login_open(site_id, contact_id):
 <textarea id="lmsg" rows="16" readonly style="width:100%">{{ message }}</textarea>
 <p style="display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 0"><button type="button" onclick="var t=document.getElementById('lmsg');t.select();navigator.clipboard&&navigator.clipboard.writeText(t.value);this.textContent='הועתק'">העתקת ההודעה</button>
 <a href="{{ url_for('site_contacts', site_id=s['id']) }}" style="align-self:center">חזרה לאנשי הקשר</a></p></div>
-""", s=s, name=name, roles=roles, email=c["email"], pw=pw, had=had, login_url=login_url, message=message,
+""" + PASS_ON_END, d=r, s=s, name=name, roles=roles, email=c["email"], pw=pw, had=had, login_url=login_url, message=message,
         sent=sent, sent_to=sent_to, send_error=send_error, seen=seen, unseen=unseen, c_admin=bool(c["is_admin"])))
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -9434,7 +9537,8 @@ SITE_HUB = [
         ("אחראים שחסרים באנשי הקשר", "missing_people_view", "שמות מעמודת \"לטיפול\" שאינם ברשימה: הוספה פעם אחת ושיוך המשימות", None),
         ("דוח CC", "cc_report", "", None),
         ("שליחת קישורים", "site_send_links", "קישור אישי לכל אחראי", None),
-        ("הרשאות לפי תפקיד", "site_role_permissions", "מה כל תפקיד רואה ומשנה באתר", None),
+        ("מה כל תפקיד רואה ועושה", "role_view", "לכל תפקיד: מה מותר לו לראות ובמה לטפל", None),
+        ("הרשאות לפי תפקיד", "site_role_permissions", "שינוי מה שכל תפקיד רואה באתר", None),
     ]),
     ("דוחות ומסמכים", [
         ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
@@ -18000,6 +18104,7 @@ def admin_today_groups(me, today=None):
 plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
+role_view.register(app, sys.modules[__name__])
 baskets.register(app, sys.modules[__name__])
 same_items.register(app, sys.modules[__name__])
 
