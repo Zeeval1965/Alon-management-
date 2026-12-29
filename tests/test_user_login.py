@@ -57,6 +57,35 @@ class UserLoginTests(AppTestCase):
         r = A.app.test_client().post("/login", data={"email": "ron@test", "password": pw})
         self.assertIn("שגויים", r.get_data(as_text=True))
 
+    def test_reset_starts_the_sign_in_over(self):
+        def pw_of(m):
+            return m.call_args[0][2].split("סיסמה ראשונה: ")[1].split("\n")[0]
+        _, m = self.open_login()
+        ron = A.app.test_client()
+        ron.post("/login", data={"email": "ron@test", "password": pw_of(m)})
+        ron.post("/change-password", data={"new": "my-own-pass", "again": "my-own-pass"})
+        self.assertEqual(ron.get("/sites/1").status_code, 200)
+        def state():
+            with A.app.app_context():
+                d = A.db()
+                return (d.execute("SELECT first_login_at, last_site_id FROM contacts WHERE id=?", (self.cid,)).fetchone()[:],
+                        [tuple(x) for x in d.execute("SELECT site_id, site_role, no_access FROM memberships WHERE contact_id=?", (self.cid,))])
+        before = state()
+        self.assertIsNotNone(before[0][0])
+        admin = self.login("admin@test")
+        self.assertIn("איפוס ושליחת הזמנה", admin.get("/sites/1/contacts").get_data(as_text=True))
+        with mock.patch("mail_sender.deliver", return_value=("sent", "x")) as m:
+            h = admin.post(f"/sites/1/contacts/{self.cid}/login", data={"reset": "1"}).get_data(as_text=True)
+        self.assertIn("הכניסה אופסה", h)
+        self.assertEqual(m.call_args[0][0], "ron@test")
+        self.assertEqual(state(), ((None, None), before[1]))
+        self.assertIn("/login", ron.get("/sites/1").headers["Location"])  # the device that was signed in is out
+        self.assertIn("/login", ron.get("/change-password").headers["Location"])
+        self.assertIn("שגויים", ron.post("/login", data={"email": "ron@test", "password": "my-own-pass"}).get_data(as_text=True))
+        self.assertTrue(ron.post("/login", data={"email": "ron@test", "password": pw_of(m)}).headers["Location"].endswith("/change-password"))
+        self.assertIsNotNone(state()[0][0])
+        self.assertEqual(self.login("sup@test").post(f"/sites/1/contacts/{self.cid}/login", data={"reset": "1"}).status_code, 403)
+
     def test_not_sent_still_shows_password(self):
         r, _ = self.open_login(sent=("dry_run", None))
         h = r.get_data(as_text=True)

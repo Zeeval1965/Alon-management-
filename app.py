@@ -786,6 +786,8 @@ def init_db():
                  "ALTER TABLE memberships ADD COLUMN no_access INTEGER DEFAULT 0",
                  # set once, when a person whose login was opened from a contacts list signs in for the first time
                  "ALTER TABLE contacts ADD COLUMN first_login_at TEXT",
+                 # when the administrator started the person's sign-in over: a sign-in from before that has ended
+                 "ALTER TABLE contacts ADD COLUMN login_reset_at REAL",
                  "ALTER TABLE plan_buildings ADD COLUMN aka TEXT",
                  "ALTER TABLE plan_editions ADD COLUMN read_starts INTEGER DEFAULT 0",
                  "ALTER TABLE plan_editions ADD COLUMN wait_since TEXT",
@@ -3615,6 +3617,10 @@ def current_contact():
         return None
     if "_me" not in g:
         g._me = db().execute("SELECT * FROM contacts WHERE id=?", (session["cid"],)).fetchone()
+        if g._me is not None and g._me["login_reset_at"] and (session.get("since") or 0) < g._me["login_reset_at"]:
+            session.pop("cid", None)  # signed in before the reset, on any device
+            g._me = None
+            return None
         if g._me is not None and g._me["is_guest"]:
             if not g._me["expires_at"] or g._me["expires_at"] < dt.datetime.now().isoformat(timespec="minutes"):
                 session.pop("cid", None)  # the guest window has closed
@@ -8716,6 +8722,9 @@ def site_contacts(site_id):
 {% elif not r['has_login'] %}<button type="submit" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="open">הזמנה למערכת</button>
 {% elif r['pw_temp'] %}<button type="submit" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="resend" title="נשלחת סיסמה זמנית חדשה">שליחת ההזמנה שוב</button>
 {% else %}<button type="submit" class="secondary" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="reset">סיסמה חדשה</button>{% endif %}
+{% if r['has_login'] and not noemail %}<details><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span>איפוס הכניסה והזמנה מחדש</span></summary>
+<p class="note" style="margin:0 0 8px">היסטוריית הכניסה נמחקת, הסיסמה הקודמת מפסיקה לעבוד, ומכשיר שעדיין מחובר מתנתק. נשלח מייל הזמנה עם סיסמה ראשונה חדשה. המשימות, ההערות, התפקיד והגישה לאתרים לא משתנים.</p>
+<button type="submit" name="reset" value="1" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="restart">איפוס ושליחת הזמנה</button></details>{% endif %}
 {% endif %}
 {% if r['id'] in editable %}<a class="btn" href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכת פרטים</a>{% endif %}
 <a class="btn" href="{{ url_for('contact_card', site_id=s['id'], contact_id=r['id']) }}">כרטיס ומשימות</a>
@@ -8975,6 +8984,15 @@ def lacks_system_role(contact_id, site_id):
     return not any(r["site_role"] in known for r in rows)
 
 
+def forget_sign_ins(s, c):
+    """The person's sign-in starts over, as if they were never in: the first sign-in and what they last opened are
+    forgotten, and every device still signed in is out. Tasks, comments, roles, access to sites and the audit log stay."""
+    db().execute("UPDATE contacts SET first_login_at=NULL, last_site_id=NULL, login_reset_at=? WHERE id=?",
+                 (dt.datetime.now().timestamp(), c["id"]))
+    db().execute("DELETE FROM bar_visits WHERE contact_id=?", (c["id"],))
+    audit(s["id"], "איפוס כניסה למערכת", f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() + f" ({c['email']})")
+
+
 def open_login(s, c, chosen=""):
     """Gives contact c a login on site s with a temporary password (a new one if they already have a login),
     applies the chosen system role, opens site s to them (a first login opens that site only) and emails them
@@ -9069,13 +9087,16 @@ def contact_login_open(site_id, contact_id):
     if not c["is_admin"] and not _chosen_system_role(contact_id) and lacks_system_role(contact_id, site_id):
         flash(f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() + f": {NO_ROLE_WORDS}. יש לבחור \"תפקיד במערכת\" ואז להזמין.")
         return redirect(url_for("site_contacts", site_id=site_id))
+    reset = bool(request.form.get("reset")) and c["password_hash"] is not None and not c["is_admin"]
+    if reset:
+        forget_sign_ins(s, c)
     r = open_login(s, c, _chosen_system_role(contact_id))
     had, name, roles, pw, login_url, seen, unseen, message = (r[k] for k in (
         "had", "name", "roles", "pw", "login_url", "seen", "unseen", "message"))
     sent, sent_to, send_error = r["sent"], r["sent_to"], r["send_error"]
     resp = app.make_response(page("כניסה למערכת: " + name, """
 <div class="panel" style="max-width:620px">
-<p style="margin:0 0 8px"><b>{{ 'נקבעה סיסמה זמנית חדשה ל' if had else 'נפתחה כניסה ל' }}{{ name }}</b>{% if roles %} · {{ roles }}{% endif %}</p>
+<p style="margin:0 0 8px"><b>{{ 'הכניסה אופסה, ונקבעה סיסמה ראשונה חדשה ל' if reset else 'נקבעה סיסמה זמנית חדשה ל' if had else 'נפתחה כניסה ל' }}{{ name }}</b>{% if roles %} · {{ roles }}{% endif %}</p>
 {% if sent %}<p class="flash" style="background:#E8F5E9;color:#1B5E20">✓ שם המשתמש והסיסמה הראשונה נשלחו בדוא"ל אל <bdi>{{ sent_to }}</bdi>.</p>
 {% else %}<p class="flash">הדוא"ל לא נשלח: {{ send_error }}. אפשר להעביר את ההזמנה מכאן:</p><p>""" + PASS_ON_TPL + """</p>{% endif %}
 <p style="margin:0 0 8px">יראה {{ 'את האתר' if seen|length == 1 else 'את האתרים' }}: <b>{{ seen|join(', ') if seen else (s['name'] if c_admin else '') }}</b>{% if c_admin %} (מנהל מערכת: כל האתרים){% endif %}.
@@ -9087,7 +9108,7 @@ def contact_login_open(site_id, contact_id):
 <textarea id="lmsg" rows="16" readonly style="width:100%">{{ message }}</textarea>
 <p style="display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 0"><button type="button" onclick="var t=document.getElementById('lmsg');t.select();navigator.clipboard&&navigator.clipboard.writeText(t.value);this.textContent='הועתק'">העתקת ההודעה</button>
 <a href="{{ url_for('site_contacts', site_id=s['id']) }}" style="align-self:center">חזרה לאנשי הקשר</a></p></div>
-""" + PASS_ON_END, d=r, s=s, name=name, roles=roles, email=c["email"], pw=pw, had=had, login_url=login_url, message=message,
+""" + PASS_ON_END, d=r, s=s, name=name, roles=roles, email=c["email"], pw=pw, had=had, reset=reset, login_url=login_url, message=message,
         sent=sent, sent_to=sent_to, send_error=send_error, seen=seen, unseen=unseen, c_admin=bool(c["is_admin"])))
     resp.headers["Cache-Control"] = "no-store"
     return resp
