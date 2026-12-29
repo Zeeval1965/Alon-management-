@@ -102,6 +102,7 @@ READERS = 1            # files read at the same time; the site runs on the same 
 MAX_STARTS = 2         # a file whose reading was cut off this many times (the server went down) is not started again
 STOP_KEY = "plan_intake_stopped"
 TOO_HEAVY = "הקובץ כבד מדי לקריאה אוטומטית. יש למלא את הפרטים ידנית"
+BLOCK_ONLY = "נקראו הפרטים שבכותרת ובטבלת השינויים. השרטוט עצמו לא נקרא"
 NOT_NOW = "קריאת הקובץ לא הצליחה כרגע. אפשר לנסות שוב או למלא ידנית"
 PAUSE_AFTER = 3        # the reading service did not answer this many times in a row: wait
 PAUSE_MINUTES = 10
@@ -597,10 +598,21 @@ def _index_editions(site_id=None):
     return list(out.values())
 
 
+def _title_block(data):
+    """What the sheet's title block says in the file's own text; {} when it cannot be told."""
+    if data is None:
+        return {}
+    try:
+        return (plan_reader.title_block if core.app.config.get("TESTING") else plan_reader.title_block_apart)(data)
+    except Exception as exc:  # a damaged file, or one with nothing written in it
+        core.app.logger.info("no title block in the text: %s", exc)
+        return {}
+
+
 def read_edition(e):
     """Reads one file and puts it in its place. A file that cannot be read goes to the supervisor with the reason.
     False when the reading service did not answer."""
-    raw, how, trouble, answered = {}, "", "", True
+    raw, how, trouble, answered, data = {}, "", "", True, None
     finished = lambda: db().execute("UPDATE plan_editions SET read_starts=0, wait_since=NULL WHERE id=?", (e["id"],))  # it ended, well or not: the server stood
     hint = " ".join(r["hint"] for r in db().execute("SELECT hint FROM plan_offices WHERE site_id=? ORDER BY confirmed_at DESC LIMIT 10", (e["site_id"],)) if r["hint"])
     try:
@@ -642,6 +654,12 @@ def read_edition(e):
     except Exception:
         core.app.logger.exception("plan %s could not be read", e["id"])
         trouble = "קריאת הקובץ נכשלה. אפשר לנסות שוב או למלא ידנית"
+    if e["ext"] == ".pdf" and how != "text":
+        block = _title_block(data if data is not None else edition_bytes(e))
+        if block and trouble:  # what is written in the title block tells which plan and edition it is: nobody has to type it
+            raw, how, trouble = {**block, "note": BLOCK_ONLY}, "claude", ""
+        elif raw:
+            raw = plan_reader.filled(raw, block)
     finished()
     db().commit()
     try:
@@ -2469,6 +2487,12 @@ def migrate(c, upload_dir):
                 c.execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (eid,))
                 c.execute("UPDATE plan_intake SET state='reading', why='', tries=0, done_at=NULL WHERE edition_id=?", (eid,))
         c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_heavy_by_parts', '1')")
+    if not c.execute("SELECT 1 FROM app_settings WHERE key='plan_title_by_text'").fetchone():  # once: what waits for details that are written in the file (what was read is kept, and not paid for again)
+        for eid, reasons in c.execute("SELECT id, reasons FROM plan_editions WHERE state='review' AND ext='.pdf'").fetchall():
+            if any(r[0] in ("read", "title", "kind", "building") for r in json.loads(reasons or "[]")):
+                c.execute("UPDATE plan_editions SET state='reading', read_started=NULL, read_starts=0, doc_id=NULL WHERE id=?", (eid,))
+                c.execute("UPDATE plan_intake SET state='reading', why='', tries=0, done_at=NULL WHERE edition_id=?", (eid,))
+        c.execute("INSERT INTO app_settings(key, value) VALUES ('plan_title_by_text', '1')")
 
 
 def register(app, module):

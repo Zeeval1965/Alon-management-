@@ -31,6 +31,8 @@ CHILD_MB = 450    # memory a reading process may take, less when the server has 
 SPARE_MB = 60     # always left for the site itself
 WHOLE_PDF = 20 * 1024 * 1024  # a file too heavy to draw here goes as it is up to this size (a request takes 32MB, and it grows by a third)
 LEAST_MB = 170    # with less than this no reading starts
+BLOCK_MB = 110    # enough for taking the written text out of a file
+WRITTEN = 60000   # letters of a heavy sheet's own text that go with its pictures
 CHILD_CPU = 180   # seconds of work, waiting for the answer not counted
 CHILD_SECONDS = 900
 READABLE = (".pdf", ".dxf", ".xlsx", ".docx")
@@ -227,6 +229,106 @@ def pdf_text(data, pages=MAX_PAGES):
             return "\n".join(doc[i].get_textpage().get_text_range() for i in range(min(len(doc), pages)))
         finally:
             doc.close()
+
+
+BLOCK_LABELS = {"מהדורה": "edition", "רוויזיה": "edition", "תאריך": "edition_date", "נושא": "title", "שם תכנית": "title", "שם תוכנית": "title", "שם הגיליון": "title", "גיליון": "sheet_no", "מס גיליון": "sheet_no",
+                "מספר גיליון": "sheet_no", "פרויקט": "project", "שם פרויקט": "project", "מספר פרויקט": "project", "מםפר פרויקט": "project", "קניימ": "", "קנהמ": "", "קנמ": "", "חתימות": "", "קובץ": ""}  # as offices write them, slips too
+_DATE = r"\d{1,2}[./]\d{1,2}[./]\d{2,4}"
+
+
+def _written_lines(page):
+    """[(left, bottom, right, top, text)] of what is written on a page, the pieces of one line put together."""
+    t = page.get_textpage()
+    rows, lines = {}, []
+    for x0, y0, x1, y1 in sorted(t.get_rect(i) for i in range(min(t.count_rects(), 30000))):
+        middle = (y0 + y1) / 2
+        for line in (r for k in (-1, 0, 1) for r in rows.get(int(middle // 10) + k, ())):
+            size = max(y1 - y0, line[3] - line[1])
+            if abs(middle - (line[1] + line[3]) / 2) < size * 0.5 and x0 - line[2] < size * 0.7:
+                line[1:4] = min(y0, line[1]), max(x1, line[2]), max(y1, line[3])
+                break
+        else:
+            line = [x0, y0, x1, y1]
+            rows.setdefault(int(middle // 10), []).append(line)
+            lines.append(line)
+    out = [(*r, R.clean(t.get_text_bounded(r[0] - 0.5, r[1] - 0.5, r[2] + 0.5, r[3] + 0.5))) for r in lines]
+    return [r for r in out if r[4]]
+
+
+def title_block(data):
+    """What the title block of a sheet and its table of changes say, when they are written in the file as text: found by the
+    names of the boxes and by where things stand, with no picture and no reading service. {} when they are not."""
+    import pypdfium2 as pdfium
+    with _pdf_lock:
+        doc = pdfium.PdfDocument(data)
+        try:
+            if not len(doc) or max(doc[0].get_size()) <= BIG_SHEET:
+                return {}
+            lines = _written_lines(doc[0])
+        finally:
+            doc.close()
+    labels = []
+    for x0, y0, x1, y1, words in lines:
+        key = re.sub(r"[^א-ת ]", "", words).strip()
+        if ":" in words and key in BLOCK_LABELS:
+            labels.append((x0, y0, x1, y1, BLOCK_LABELS[key]))
+    taken = {(r[0], r[1]) for r in labels}
+    out = {}
+    for x0, y0, x1, y1, field in labels:
+        if not field or field in out:
+            continue
+        size = y1 - y0
+        near = [r for r in labels if abs(r[2] - x1) < 400 or abs(r[0] - x0) < 400]
+        low = max((r[3] for r in near if r[3] < y0 - size), default=y0 - 12 * size)
+        left = max((r[2] for r in near if abs(r[1] - y0) < size and r[2] < x0), default=x1 - 400)
+        box = [r for r in lines if (r[0], r[1]) not in taken and low - 1 <= r[1] and r[3] <= y1 + 1 and left < (r[0] + r[2]) / 2 < x1 + size and ":" not in r[4]]
+        value = " ".join(r[4] for r in sorted(box, key=lambda r: (-round(r[1] / size), -r[2])))
+        if value and len(value) <= 90:
+            out[field] = value
+    if not re.fullmatch(_DATE, out.get("edition_date", "")):
+        out.pop("edition_date", None)
+    if not re.fullmatch(r"\d{1,3}|[A-Za-z]{1,2}\d{0,3}", out.get("edition", "")):
+        out.pop("edition", None)
+    rows = {}
+    for x0, y0, x1, y1, words in lines:
+        if not re.fullmatch(_DATE, words):
+            continue
+        size, beside = y1 - y0, [r for r in lines if abs((r[1] + r[3]) - (y0 + y1)) < (y1 - y0) * 1.2]
+        no = min((r for r in beside if r[0] >= x1 - 1 and r[0] - x1 < 8 * size and re.fullmatch(r"\d{1,3}|[A-Za-z]\d{0,2}", r[4])), key=lambda r: r[0], default=None)
+        text = max((r for r in beside if r[2] <= x0 + 1 and x0 - r[2] < 40 * size and re.search("[א-ת]{2}", r[4])), key=lambda r: r[2], default=None)
+        if no and (text or (no[4], words) not in rows):
+            rows[no[4], words] = text[4] if text else rows.get((no[4], words), "")
+    out["changes"] = [{"no": n, "date": d, "text": t} for (n, d), t in sorted(rows.items(), key=lambda x: (int(re.sub(r"\D", "", x[0][0]) or 0), x[0]))]
+    if "title" in out:  # 'קומה2', 'מרתף-3' and '- מרתף1' are how the text of a right-to-left line comes out of a file
+        t = re.sub(r"^-\s*(.*[א-ת])\s*(\d+)$", r"\1 -\2", out["title"])
+        out["title"] = re.sub(r"([א-ת])(-\d+)$", r"\1 \2", re.sub(r"([א-ת])(\d)", r"\1 \2", t))
+    known = [k for k in ("title", "sheet_no", "edition", "edition_date") if out.get(k)]
+    if len(known) < 3 or "title" not in known:
+        return {}
+    project = re.sub(r"([א-ת])(\d)", r"\1 \2", out.pop("project", ""))
+    return {**out, **({"project": project, "building": project} if re.search("[א-ת]{2}", project) else {"job_no": project} if project else {}), "kind": "תוכנית"}
+
+
+def filled(raw, block):
+    """What was read, with what the title block says in text wherever the reading left the field empty."""
+    if not block or raw.get("kind") not in (None, "", *R.DRAWINGS):
+        return raw
+    out = {**raw, **{k: v for k, v in block.items() if not raw.get(k) and k not in ("edition", "edition_date", "project", "building", "job_no")}}
+    if not raw.get("edition") and not raw.get("edition_date"):
+        out.update({k: block[k] for k in ("edition", "edition_date") if k in block})
+    if not raw.get("building") and not raw.get("project"):
+        out.update({k: block[k] for k in ("project", "building") if k in block})
+    return out
+
+
+def title_block_apart(data):
+    """title_block() in a process of its own: it needs little memory, so it also works when there is not enough for a reading."""
+    try:
+        return _in_child(data, ".pdf", "", {"block": 1}, BLOCK_MB)["block"]
+    except ReaderUnavailable:
+        return {}
+    except TooHeavy:
+        return {}
 
 
 def _dxf_text(data):
@@ -453,6 +555,14 @@ def read_apart(data, ext, hint=""):
         if ext != ".pdf" or not available():
             raise
     parts = drawn_apart(data)
+    if not parts["all"] and parts["blocks"] and title_block_apart(data):  # the text of the sheet says what a missing picture would
+        try:
+            words = _in_child(data, ".pdf", "", {"text": 1}, BLOCK_MB)["text"]
+        except (TooHeavy, ReaderUnavailable):
+            words = ""
+        if words:
+            parts["blocks"].append({"type": "text", "text": f"The text written in the file, in no order of place:\n<text>\n{words}\n</text>"})
+            parts["all"] = True
     if not parts["all"] and len(data) > WHOLE_PDF:
         if not any("edge" in b.get("text", "") for b in parts["blocks"]):
             raise TooHeavy("no part of it could be drawn")
@@ -501,10 +611,11 @@ def _read_child(data, ext, hint, parts):
     return got["fields"], got["how"]
 
 
-def _in_child(data, ext, hint, job):
-    """Runs one job in a process of its own: {"parts": ...} reads the file, {"draw": n, "drawn": ...} draws a part of it."""
+def _in_child(data, ext, hint, job, least=None):
+    """Runs one job in a process of its own: {"parts": ...} reads the file, {"draw": n, "drawn": ...} draws a part of it,
+    {"block": 1} and {"text": 1} take out what is written in it."""
     left = memory_left()
-    if left is not None and left < LEAST_MB + SPARE_MB:
+    if left is not None and left < (least or LEAST_MB) + SPARE_MB:
         raise ServerBusy(f"only {left}MB free")
     most = CHILD_MB if left is None else min(CHILD_MB, left - SPARE_MB)
     with tempfile.TemporaryDirectory() as folder:
@@ -556,6 +667,10 @@ def _child(source, ext, answer, cache, most, order):
     try:
         if "draw" in job:
             out = _draw_one(data, job["draw"], job["drawn"])
+        elif "block" in job:
+            out = {"block": title_block(data)}
+        elif "text" in job:
+            out = {"text": pdf_text(data, 1)[:WRITTEN]}
         else:
             fields, how = read(data, ext, hint, job["parts"])
             out = {"fields": fields, "how": how}

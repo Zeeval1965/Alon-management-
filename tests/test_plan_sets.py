@@ -2,6 +2,7 @@
 import io
 import json
 import re
+from pathlib import Path
 from unittest import mock
 
 import app as A
@@ -330,6 +331,75 @@ class Sets(T.AppTestCase):
         got = self.taken()
         self.assertEqual({"current"}, {got[k][4] for k in after})
         self.assertEqual({"replaced"}, {got[k[1]][4] for k in before})
+
+    def sheet_file(self, title, no, edition, rows, extra=()):
+        """A big sheet whose title block and table of changes are written as text, as a drawing program writes them."""
+        from bidi.algorithm import get_display
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.pdfgen import canvas
+        pdfmetrics.registerFont(TTFont("heb", next(Path(A.__file__).parent.glob("static/fonts/*Sans-Regular.ttf"))))
+        out = io.BytesIO()
+        c = canvas.Canvas(out, pagesize=(2551, 2551), invariant=1)
+
+        def put(right, y, words, size=9):
+            c.setFont("heb", size)
+            c.drawRightString(right, y, get_display(words))
+        for right, y, words in ((400, 500, "מספר פרויקט:"), (400, 320, "חתימות:"), (400, 260, "מהדורה:"), (215, 260, "תאריך:"), (400, 200, "נושא:"), (400, 150, "גיליון:"), (215, 150, "קניימ:"), (400, 110, "קובץ:")):
+            put(right, y, words)
+        for right, y, words in ((300, 440, "התבור 44"), (340, 235, edition), (190, 235, rows[-1][1]), (360, 172, title), (340, 125, no), (180, 125, "1 : 50"), (1500, 1500, "חזית לרחוב"), (900, 700, "+3.30"), *extra):
+            put(right, y, words, 14)
+        for k, (n, day, words) in enumerate(rows):
+            put(395, 1500 - 17 * k, n)
+            put(375, 1500 - 17 * k, day)
+            put(260, 1500 - 17 * k, words)
+        c.save()
+        return out.getvalue()
+
+    ROWS = [("26", "30.07.2026", "עדכון תכניות לביצוע"), ("28", "06.10.2026", "עדכון תכניות לביצוע"), ("30", "17.12.2026", "עדכון תוכניות לביצוע")]
+
+    def test_the_title_block_is_read_from_the_text_of_the_sheet(self):
+        got = plan_reader.title_block(self.sheet_file("חזית מזרחית", "62", "30", self.ROWS))
+        self.assertEqual(("חזית מזרחית", "62", "30", "17.12.2026", "התבור 44"), tuple(got.get(k) for k in ("title", "sheet_no", "edition", "edition_date", "building")))
+        self.assertEqual(self.ROWS, [(r["no"], r["date"], r["text"]) for r in got["changes"]])
+        self.assertEqual({}, plan_reader.title_block(self.sheet_file("", "", "", [("", "", "")])))
+        read = {"kind": "תוכנית", "title": "", "sheet_no": "62", "edition": "29", "edition_date": "", "changes": [], "building": "התבור 46"}
+        full = plan_reader.filled(read, got)  # only what the reading left empty
+        self.assertEqual(("חזית מזרחית", "29", "", "התבור 46", 3), (full["title"], full["edition"], full["edition_date"], full["building"], len(full["changes"])))
+
+    def test_a_picture_that_is_missing_is_made_up_for_by_the_text(self):
+        data, real, sent = self.sheet_file("חזית מזרחית", "62", "30", self.ROWS), plan_reader._in_child, []
+
+        def child(data, ext, hint, job, least=None):
+            if job.get("draw") == 0 or job.get("parts", 1) is None:
+                raise plan_reader.TooHeavy("out of memory")
+            if "parts" in job:
+                sent.append(job["parts"])
+                return {"fields": {}, "how": "claude"}
+            return real(data, ext, hint, job, least)
+        with mock.patch.object(plan_reader, "_in_child", child), mock.patch.object(plan_reader, "available", return_value=True):
+            plan_reader.read_apart(data, ".pdf")
+        self.assertTrue(sent[0]["all"])  # the heavy file itself is not sent
+        self.assertIn("17.12.2026", sent[0]["blocks"][-1]["text"])
+
+    def test_a_sheet_that_could_not_be_read_gets_its_details_by_itself(self):
+        """Its title block is written in the file, so nobody has to type the name, the number, the edition and the date."""
+        old = {"kind": "תוכנית", "title": "חזית מזרחית", "discipline": "אדריכל", "office": "משרד אדריכל", "stages": ["לביצוע"], "sheet_no": "62", "building": "התבור 44", "project": "התבור 44",
+               "edition": "28", "edition_date": "06.10.2026", "changes": [{"no": n, "date": d, "text": t} for n, d, t in self.ROWS[:2]]}
+        self.take_in({("אדריכלות", "62.pdf"): old}, ("משרד אדריכל",))
+        data, read = self.sheet_file("חזית מזרחית", "62", "30", self.ROWS), plan_reader.read
+        for trouble in (plan_reader.TooHeavy("x"), plan_reader.NoSecondTry("x")):
+            with self.subTest(type(trouble).__name__), mock.patch.object(plan_reader, "read", side_effect=lambda d, *a, **k: (_ for _ in ()).throw(trouble) if d == data else read(d, *a, **k)):
+                self.drive([{"id": "n1", "name": "62-çåëÜ.pdf", "size": "9", "md5Checksum": "x1", "folders": ["אדריכלות", "התבור 44"]}], {"n1": data})
+                c = self.login("sup@test")
+                c.post("/sites/1/plans/scan")
+                got = self.taken()["62-çåëÜ.pdf"]
+                self.assertEqual(("44", "אדריכל", "30", "2026-12-17", "pending"), got, self.why)
+                self.assertEqual(self.doc["62.pdf"], self.doc["62-çåëÜ.pdf"])
+                with A.app.app_context():
+                    A.db().execute("DELETE FROM plan_editions WHERE original_name LIKE '62-%'")
+                    A.db().execute("DELETE FROM plan_drive_seen")
+                    A.db().commit()
 
     def test_a_number_the_index_had_changed_is_the_sheets_own_again(self):
         self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "a.pdf"): power("12", "תבור 44", "קומה ב'")})

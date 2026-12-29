@@ -1000,7 +1000,9 @@ class Register(AppTestCase):
             sent.append([b.get("text", b["type"]) for b in job["parts"]["blocks"]] + ([] if job["parts"]["all"] else ["file"]))
             return {"fields": {"title": "x"}, "how": "claude"}
 
-        def in_child(data, ext, hint, job):  # the first try, of the whole file at once, is always too heavy
+        def in_child(data, ext, hint, job, least=None):  # the first try, of the whole file at once, is always too heavy
+            if "block" in job or "text" in job:
+                return real(data, ext, hint, job, least)
             if job.get("parts", 1) is None:
                 raise plan_reader.TooHeavy("out of memory")
             return child(data, ext, hint, job) if "draw" in job or job["parts"] else None
