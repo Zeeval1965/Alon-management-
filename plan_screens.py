@@ -472,7 +472,7 @@ def plans_view(site_id):
     waiting = [{"id": e["id"], "title": e["title"], "doubts": P.doubts(e), "asks": [i["text"] for i in p["issues"] if i["edition_id"] == e["id"]], "url": url_for("plan_doc_view", doc_id=p["id"]),
                 "file": url_for("plan_open", edition_id=e["id"]),
                 "sub": " · ".join(x for x in (p["discipline"], P.edition_fields(e)["sheet_no"], place(p["building_id"]), f"מהדורה {e['edition']}" if e["edition"] else "", R._heb(e["edition_date"] or ""), e["stage"],
-                                              f"במקום מהדורה {p['current']['edition']}" if p["current"] and p["current"]["edition"] else "") if x)}
+                                              f"במקום מהדורה {p['current']['edition']}" + (f" מ-{R._heb(p['current']['edition_date'])}" if p["current"]["edition"] == e["edition"] and p["current"]["edition_date"] else "") if p["current"] and p["current"]["edition"] else "") if x)}
                for p in plans for e in p["wait"]]
     review = [{"id": e["id"], "file": url_for("plan_open", edition_id=e["id"]), "title": e["title"] or e["original_name"], "why": " · ".join(r[1] for r in json.loads(e["reasons"] or "[]")),
                "sub": " · ".join(x for x in (f.get("kind"), f.get("discipline") or no_trade, place(bid, known)) if x)}

@@ -1022,10 +1022,10 @@ def _order_reasons(doc_id, eid, f):
     """An edition that is older than, or numbered the same as, one that is already here."""
     out = []
     for c in db().execute("SELECT * FROM plan_editions WHERE doc_id=? AND id<>? AND state IN ('current','pending')", (doc_id, eid)):
-        order, earlier = R.edition_order(f, edition_fields(c)), R.is_earlier(f, edition_fields(c))
-        if earlier and c["state"] == "current":
+        order = R.edition_order(f, edition_fields(c))
+        if order == -1 and c["state"] == "current":
             out.append(["older", f"המהדורה ישנה מזו שבתוקף ({c['edition'] or R._heb(c['edition_date'] or '')}). אישור ישמור אותה בהיסטוריה"])
-        elif order == 0 and not earlier:
+        elif order == 0:
             out.append(["same_no", f"כבר יש מהדורה {c['edition'] or R._heb(c['edition_date'] or '')} של התוכנית הזאת, עם תוכן אחר"])
     return out[:1]
 
@@ -2508,7 +2508,7 @@ def _go_on_after_start():
         core.app.logger.exception("the plan reader did not start")
 
 
-RULES = "2027-01-11"  # changes when the rules of placing a file do
+RULES = "2027-01-12"  # changes when the rules of placing a file do
 
 
 def floors_as_written():

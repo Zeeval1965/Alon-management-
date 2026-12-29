@@ -288,6 +288,49 @@ class Sets(T.AppTestCase):
                         self.assertEqual("replaced", P.approve(A.db().execute("SELECT * FROM plan_editions WHERE id=2").fetchone(), "מפקח"))
                         A.db().rollback()
 
+    def test_a_whole_set_issued_again_waits_for_one_approval_each(self):
+        """The architect issues the whole set once more, with file names that came out garbled, beside the files of the set before. Two of
+        the sheets already had this edition's number, under an earlier day."""
+        rows = [("26", "30.07.2026"), ("27", "17.09.206"), ("28", "06.10.2026"), ("30", "11.11.2026")]
+        floor = lambda name, *levels: {"floors": [name], "levels": [{"name": name, "rel": x} for x in levels]}
+        sheets = {"47": ("מרתף -3", "קומת מרתף -3", floor("מרתף -3")), "50": ("קומת קרקע",) * 2 + (floor("קומת קרקע"),), "51": ("קומה 1",) * 2 + (floor("קומה 1"),),
+                  "52": ("קומה 2",) * 2 + (floor("קומה 2", "+6.60"),), "56": ("קומת גג",) * 2 + (floor("קומת גג", "+19.80"),), "57": ("קומת גג עליון",) * 2 + (floor("קומת גג עליון", "+23.10"),),
+                  "57 (1)": ("Entrance Area",) * 2 + (floor("קומת קרקע"),), "58": ("חתך 1-1",) * 2 + ({"floors": []},), "59": ("חתך 2-2",) * 2 + ({"floors": []},),
+                  "61": ("חזית מערבית",) * 2 + ({"floors": []},), "61 (1)": ("חזית מערבית ללא תריסים",) * 2 + ({"floors": []},), "67": ("גליון פרטי חזית",) * 2 + ({"floors": []},),
+                  "ST01+ST02": ("גליון מדרגות",) * 2 + ({"floors": []},)}
+        items = [{"code": f"4.{n}A", "description": "דלת", "qty": "1"} for n in range(1, 9)]
+
+        def sheet(no, title, more, edition, changes):
+            return {"kind": "תוכנית", "title": title, "discipline": "אדריכל", "office": "משרד אדריכל", "stages": ["לביצוע"], "sheet_no": no, "project": "התבור 44", "building": "התבור 44",
+                    "edition": edition, "edition_date": changes[-1][1], "doc_date": "", "changes": [{"no": n, "date": d, "text": "עדכון תוכניות לביצוע"} for n, d in changes], **more}
+        before, after = {}, {}
+        for no, (new, old, more) in sheets.items():
+            had = "30" if no in ("52", "56") else "26" if no.startswith("ST") else "28"
+            before["אדריכלות/התבור 44", f"{no}-{old}-.pdf"] = sheet(no, old, more, had, [r for r in rows if r[0] <= had])
+            after[f"{no}-ùàÄä-.pdf"] = sheet(no, new, more, "30", [*rows[:3], ("30", "17.12.2026")])
+        metal = {"kind": "רשימה", "items": items}
+        before["אדריכלות/התבור 44/רשימות", "LST_MAS.pdf"] = sheet("", "רשימת מסגרות", metal, "27", rows[:2])
+        after["LST_MAS_20-12-26.pdf"] = sheet("", "רשימת מסגרות", {**metal, "items": [*items, {"code": "8.1A", "qty": "4"}]}, "30", [*rows[:2], ("30", "17.12.2026")])
+        got = self.take_in(before, ("משרד אדריכל",))
+        self.assertEqual({"current"}, {v[4] for v in got.values()})
+        plans = {f.get("sheet_no") or "list": self.doc[k[1]] for k, f in before.items()}
+        for i, (name, f) in enumerate(after.items()):
+            self.sheets[b"%PDF new " + str(i).encode()] = f
+        self.drive([{"id": f"n{i}", "name": name, "size": "9", "md5Checksum": f"x{i}", "folders": ["אדריכלות", "התבור 44"]} for i, name in enumerate(after)],
+                   {f"n{i}": b"%PDF new " + str(i).encode() for i in range(len(after))})
+        c = self.login("sup@test")
+        c.post("/sites/1/plans/scan")
+        got = self.taken()
+        self.assertEqual({k: ("44", "אדריכל", "30", "2026-12-17", "pending", []) for k in after}, {k: (*got[k], self.why[k]) for k in after})
+        self.assertEqual(plans, {f["sheet_no"] or "list": self.doc[k] for k, f in after.items()})
+        page = c.get("/sites/1/plans?show=wait").get_data(as_text=True)
+        self.assertIn(f"הכול ברור: {len(after)}", page)
+        self.assertEqual(2, page.count("במקום מהדורה 30 מ-11.11.26"))  # one number on two days: the day tells which is which
+        c.post("/sites/1/plans/approve", data={"edition": [str(i) for (i,) in self.rows("SELECT id FROM plan_editions WHERE state='pending'")]})
+        got = self.taken()
+        self.assertEqual({"current"}, {got[k][4] for k in after})
+        self.assertEqual({"replaced"}, {got[k[1]][4] for k in before})
+
     def test_a_number_the_index_had_changed_is_the_sheets_own_again(self):
         self.take_in({("חשמל", "list.pdf"): POWER_LIST, ("חשמל", "a.pdf"): power("12", "תבור 44", "קומה ב'")})
         with A.app.app_context():
