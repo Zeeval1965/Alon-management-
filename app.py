@@ -7726,7 +7726,10 @@ def site_search(site_id, embed=False):
         for d in decisions:
             everything.append({"type": "החלטה", "date": thread_engine.parse_date(d["decided_on"]), "topic": d["topic"] or "",
                                "text": d["text"] or "", "status": "", "no": ""})
+        drafts = sees_drafts(current_contact(), site_id)
         for m in (db().execute("SELECT * FROM meetings WHERE site_id=? ORDER BY id", (site_id,)).fetchall() if terms else []):
+            if m["status"] != "published" and not drafts:
+                continue  # an unpublished protocol is found only by whoever may see drafts, as in site_protocol_search
             for r in json.loads(m["staged_rows"] or "[]"):
                 text = " ".join(str(r.get(k) or "") for k in ("number", "topic", "task", "target", "meeting_date", "subject"))
                 if search_engine.matches(terms, search_engine.haystack([text], words), words):
