@@ -12,6 +12,7 @@ import threading
 import uuid
 from collections import Counter
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import openpyxl
 from flask import get_flashed_messages, has_request_context, Flask, abort, flash, g, jsonify, redirect, render_template_string, request, send_from_directory, session, url_for
@@ -8770,10 +8771,11 @@ ROLE_GUIDES = {
 
 def role_guide(contact, site_id):
     """(title, lines) of the first explanation that fits the person's role on this site."""
-    roles = roles_on_site(contact, site_id)
-    if contact["is_admin"]:
-        key = "admin"
-    elif roles & set(SITE_LEAD_ROLES):
+    return ROLE_GUIDES["admin"] if contact["is_admin"] else guide_of_roles(roles_on_site(contact, site_id))
+
+
+def guide_of_roles(roles):
+    if roles & set(SITE_LEAD_ROLES):
         key = "supervisor"
     elif PM_DEV in roles:
         key = "pm_dev"
@@ -8787,7 +8789,22 @@ def role_guide(contact, site_id):
 
 
 def role_guide_text(contact, site_id):
-    title, lines = role_guide(contact, site_id)
+    return guide_text(*role_guide(contact, site_id))
+
+
+def invitation_text(first_name, site_name, email, password, guide):
+    """The one wording of an invitation: what is mailed, copied, and shown to the administrator beforehand."""
+    return (f"שלום {first_name},\nנפתחה לך כניסה למערכת ניהול הפרוטוקולים של {site_name}.\n"
+            f"כתובת: {url_for('login', _external=True)}\nשם משתמש (דוא\"ל): {email}\nסיסמה ראשונה: {password}\n"
+            "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n\n" + guide)
+
+
+def sample_invitation(role, site_name):
+    """The invitation a person of this role gets, with no real person or password in it."""
+    return invitation_text("[שם]", site_name, "[הדוא\"ל של המוזמן]", "[סיסמה זמנית, נוצרת בשליחה]", guide_text(*guide_of_roles({role})))
+
+
+def guide_text(title, lines):
     return f"איך מתחילים ({title}):\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(lines, 1))
 
 
@@ -8850,8 +8867,10 @@ def invite_mail_check(site_id):
     try:
         if not mail_sender.has_mailbox():
             raise KeyError("GMAIL_USER")
-        mail_sender.deliver(to, "בדיקת שליחת הזמנות - מערכת ניהול הפרוטוקולים",
-                            "זו הודעת בדיקה. אם היא הגיעה, הזמנות למערכת יישלחו במייל לאנשים שמזמינים.", enabled=True)
+        # the hour in the subject: Gmail hides the text of a mail that repeats the one before it in the same conversation
+        mail_sender.deliver(to, f"בדיקת שליחת הזמנות, {dt.datetime.now(ZoneInfo('Asia/Jerusalem')):%H:%M:%S}",
+                            "זו הודעת בדיקה, והשליחה עובדת. כך נראית הזמנה, לדוגמה לתפקיד " + PM_CON + ":\n\n"
+                            + sample_invitation(PM_CON, s["name"]), enabled=True)
     except Exception as e:
         app.logger.warning("invitation test mail not sent: %s", type(e).__name__)
         flash(f"מייל הבדיקה לא נשלח: {mail_error_words(e)}. עד שזה יתוקן אפשר להעביר הזמנות בוואטסאפ או במייל שלך, מהמסך שנפתח אחרי ההזמנה.")
@@ -8909,10 +8928,10 @@ def open_login(s, c, chosen=""):
     roles = ", ".join(sorted(roles_on_site(c, s['id'])))
     login_url = url_for("login", _external=True)
     seen, unseen = login_sites(c['id'])
-    message = (f"שלום {c['first_name'] or name},\nנפתחה לך כניסה למערכת ניהול הפרוטוקולים של {s['name']}.\n"
-               f"כתובת: {login_url}\nשם משתמש (דוא\"ל): {c['email']}\nסיסמה ראשונה: {pw}\n"
-               "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n\n" + role_guide_text(c, s['id']))
+    message = invitation_text(c['first_name'] or name, s['name'], c['email'], pw, role_guide_text(c, s['id']))
     subject = f"כניסה למערכת ניהול הפרוטוקולים - {s['name']}"
+    if had:  # a second invitation: under the same subject Gmail hides the part that repeats the first one
+        subject += f" ({dt.datetime.now(ZoneInfo('Asia/Jerusalem')):%d.%m %H:%M})"
     sent, sent_to, send_error = send_login_mail(c, subject, message)
     # without the explanation of the role: a mail program on a computer cuts a link that holds the whole message
     short = message.split("\n\n", 1)[0]

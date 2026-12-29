@@ -101,7 +101,9 @@ TPL = """
 {% for title, items in (('מה רואה', a.see), ('במה יכול לטפל', a.do)) %}<section><h3>{{ title }}</h3><ul>
 {% for label, ok, note in items|sort(attribute='1', reverse=True) %}<li class="{{ 'y' if ok else 'n' }}"><b aria-label="{{ 'כן' if ok else 'לא' }}">{{ '✓' if ok else '✕' }}</b><span>{{ label }}{% if ok and note %}<small>{{ note }}</small>{% endif %}</span></li>{% endfor %}</ul></section>{% endfor %}
 </div>
-<details style="margin-top:16px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span><b>השוואה בין כל התפקידים</b></span></summary>
+<details style="margin-top:16px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span><b>ההזמנה שנשלחת לתפקיד הזה</b></span></summary>
+<section style="white-space:pre-line;overflow-wrap:anywhere">{{ invitation }}</section></details>
+<details style="margin-top:8px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span><b>השוואה בין כל התפקידים</b></span></summary>
 {% for title, kind in (('מה רואה', 'see'), ('במה יכול לטפל', 'do')) %}<h3>{{ title }}</h3>
 <table><tr><th></th>{% for r, label in roles %}<th>{{ label }}</th>{% endfor %}</tr>
 {% for i in range(a[kind]|length) %}<tr><td>{{ a[kind][i][0] }}</td>{% for r, _ in roles %}{% set x = every[r][kind][i] %}<td>{{ ('חלקי' if x[2] and i != skip.get(kind) else '✓') if x[1] else '–' }}</td>{% endfor %}</tr>{% endfor %}</table>{% endfor %}
@@ -121,7 +123,7 @@ def role_view(site_id):
     # a note that only adds to a full ✓ (protocols that wait for approval are seen as well) is not "partly"
     skip = {"see": [x[0] for x in every[role]["see"]].index("פרוטוקולים")}
     return core.page("מה כל תפקיד רואה ועושה - " + s["name"], TPL, s=s, roles=core.SYSTEM_ROLE_LABELS, labels=labels, role=role,
-                     who=WHO[role], a=every[role], every=every, skip=skip, url_for=url_for)
+                     who=WHO[role], a=every[role], every=every, skip=skip, invitation=core.sample_invitation(role, s["name"]), url_for=url_for)
 
 
 def register(app, module):
