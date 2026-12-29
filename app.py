@@ -17781,10 +17781,8 @@ def site_bar(me, site_id):
                 out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
                             "small": f"{x['name']} · לפי חשבון {pos['month']}", "url": site_home_url(me, x["id"])})
         return out
-    if site_id is None or not may_open(me, site_id, "site_view"):
+    if site_id is None or request.endpoint not in BAR_PAGES or not may_open(me, site_id, "site_view"):
         return []
-    if request.endpoint not in BAR_PAGES and not (request.endpoint == "site_view" and not may_open(me, site_id, "site_today")):
-        return []  # whoever has no "היום" sees the position on the site's page, which is their home
     full, out = sees_home(me, site_id), []
     pos = schedule_position(site_id)
     if pos:
