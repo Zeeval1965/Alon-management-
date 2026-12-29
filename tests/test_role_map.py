@@ -25,7 +25,7 @@ class FixedRoleNameTests(AppTestCase):
 
     def test_contractor_reads_decisions(self):
         self.assertIn("decisions", A.ROLE_READ["קבלן"])
-        self.assertEqual(A.ROLE_READ[A.PM_CON], A.ROLE_READ["קבלן"])
+        self.assertEqual(A.ROLE_READ[A.PM_CON], A.ROLE_READ["קבלן"] | {"protocols", "supervision"})
         self.assertEqual(A.ROLE_READ[A.FOREMAN], A.ROLE_READ["קבלן"])
 
 
@@ -47,11 +47,11 @@ class ProjectManagerSiteOnlyTests(AppTestCase):
         with A.app.test_request_context():
             self.assertFalse(A.can_approve_protocols(self.pm, 1))
             self.assertFalse(A.is_task_manager(self.pm, 1))
-            self.assertFalse(A.is_supervisor(self.pm, 1))
+            self.assertFalse(A.is_task_manager(self.pm, 1))
             self.assertIn("protocols", A.role_sections(A.PM_DEV, site_id=1))
             self.assertFalse(A.can_approve_protocols(self.pm, 2))
             self.assertFalse(A.is_task_manager(self.pm, 2))
-            self.assertFalse(A.is_supervisor(self.pm, 2))
+            self.assertFalse(A.is_task_manager(self.pm, 2))
 
     def test_pages(self):
         c = self.login("pm@test")

@@ -337,11 +337,14 @@ class InviteDeliveryTests(AppTestCase):
     def test_test_mail_and_page_show_the_invitation_that_is_sent(self):
         """The administrator reads the wording first: the test mail and the role's page hold what is really sent."""
         with mock.patch("mail_sender.smtplib.SMTP_SSL") as smtp:
+            with A.app.app_context():
+                A.db().execute("UPDATE memberships SET site_role=? WHERE contact_id IN (?,?)", (A.PM_CON, *self.ids[:2]))
+                A.db().commit()
             self.switch_on()
             send = smtp.return_value.__enter__.return_value.send_message
             self.invite()
             test, real = (send.call_args_list[i][0][0].get_content().replace("\r\n", "\n") for i in (0, 1))
-        guide = real[real.index("איך מתחילים (קבלן)"):].strip()
+        guide = real[real.index("איך מתחילים (מנהל פרויקט (קבלן))"):].strip()
         page = self.login("admin@test").get("/sites/1/roles", query_string={"role": A.PM_CON}).get_data(as_text=True)
         for said in (test, html.unescape(page)):
             self.assertIn(guide, said)
