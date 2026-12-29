@@ -5,7 +5,7 @@ import role_view
 from werkzeug.security import generate_password_hash
 
 SEE = {"כל המשימות של האתר, כולל של אחרים": "search", "אינדקס ההחלטות": "recipients", "רישום ההחלטות לפי נושא": "decisions",
-       "תוכניות": "plans", "התקדמות לפי קומה ושלב": "progress", "פרוטוקולים": "protocols", "דוחות פיקוח": "supervision",
+       "תוכניות": "plans", "התקדמות לפי קומה ושלב": "progress", "פרוטוקולים שאושרו": "protocols", "דוחות פיקוח": "supervision",
        "חשבונות, לוח זמנים ומפת בניינים": "payments", "לוח בקרה מפקח": "supervisor-board", "מסך \"היום\"": "today"}
 
 
@@ -27,7 +27,7 @@ class RoleViewTests(AppTestCase):
     def abilities(self, role):
         with A.app.test_request_context():
             a = role_view.abilities(role, 1)
-        return {x[0]: x[1] for x in a["see"]}, {x[0]: x[1] for x in a["do"]}, a["first"]
+        return {x[1]: x[2] for x in a["see"]}, {x[1]: x[2] for x in a["do"]}, a["first"]
 
     def check(self, role, i):
         c = A.app.test_client()

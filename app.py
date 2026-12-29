@@ -12,6 +12,7 @@ import threading
 import uuid
 from collections import Counter
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import openpyxl
 from flask import get_flashed_messages, has_request_context, Flask, abort, flash, g, jsonify, redirect, render_template_string, request, send_from_directory, session, url_for
@@ -34,6 +35,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              scan_picture_tables, guess_columns)
 import bar_news
 import remind
+import role_caps
 import role_view
 import check_docs
 import plan_docs
@@ -701,6 +703,22 @@ def _seed_topic_equivalences(c):
                       "VALUES (?,?,?,?,'ממתין',?)", (row[0], kind, variant, canonical, now))
 
 
+def open_pm_contractor_reading(c):
+    """Once (2026-12-29, the user's pick): a site whose role permissions were saved before keeps its own list, so the
+    protocols and the supervision reports are added there for the contractor's project manager too."""
+    if c.execute("SELECT 1 FROM app_settings WHERE key='pm_con_reading'").fetchone():
+        return
+    for key, value in c.execute("SELECT key, value FROM app_settings WHERE key LIKE 'perm:%'").fetchall():
+        try:
+            rules = json.loads(value)
+            rule = rules[PM_CON]
+            rule["read"] = list(dict.fromkeys(rule.get("read", []) + ["protocols", "supervision"]))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue  # no saved rule for the role: the default applies
+        c.execute("UPDATE app_settings SET value=? WHERE key=?", (json.dumps(rules, ensure_ascii=False), key))
+    c.execute("INSERT INTO app_settings(key, value) VALUES ('pm_con_reading', ?)", (dt.datetime.now().isoformat(timespec="minutes"),))
+
+
 def limit_opened_logins(c):
     """Once: people whose login was opened from a site's contacts list before access followed the site
     (2026-12-17) keep access only to the sites it was opened from, as the administrator expected."""
@@ -870,6 +888,7 @@ def init_db():
     c.execute("""UPDATE sites SET name = TRIM(name) WHERE name != TRIM(name)
                  AND NOT EXISTS (SELECT 1 FROM sites o WHERE o.id != sites.id AND o.name = TRIM(sites.name))""")
     limit_opened_logins(c)
+    open_pm_contractor_reading(c)
     if not c.execute("SELECT 1 FROM app_settings WHERE key='all_users_admin'").fetchone():
         c.execute("UPDATE contacts SET is_admin=1 WHERE password_hash IS NOT NULL")
         c.execute("INSERT INTO app_settings(key, value) VALUES ('all_users_admin', ?)",
@@ -3262,7 +3281,7 @@ def protocol_dates(site_id):
     saved, the date written in its file name, its kind and its rows. Only rows that were changed are saved;
     each change is logged and the date counts as confirmed."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     meetings = db().execute(
         """SELECT m.id, m.kind, m.meeting_date, m.source_name, m.status, COALESCE(m.date_confirmed, 0) AS confirmed,
@@ -3515,7 +3534,7 @@ ROLE_READ = {
     "יועצים": {"tasks", "decisions", "plans", "progress"},
     "קבלן": {"tasks", "decisions", "plans", "progress"},
     PM_DEV: {"tasks", "decisions", "supervision", "plans", "protocols", "progress"},
-    PM_CON: {"tasks", "decisions", "plans", "progress"},
+    PM_CON: {"tasks", "decisions", "supervision", "plans", "protocols", "progress"},  # the user's pick, 29.12.2026
     FOREMAN: {"tasks", "decisions", "plans", "progress"},
 }
 DEFAULT_READ_SECTIONS = {"tasks"}
@@ -3552,14 +3571,10 @@ CONTACT_EDIT_FIELDS = [("first_name", "שם פרטי"), ("last_name", "שם מש
 
 
 def is_manager(contact):
-    """Administrator, or anyone who is a supervisor (מפקח) on some site."""
+    """Administrator, or anyone who may edit the contacts of some site (by default the supervisor)."""
     if contact is None:
         return False
-    if contact["is_admin"]:
-        return True
-    marks = ",".join("?" * len(SITE_LEAD_ROLES))
-    return db().execute(f"SELECT 1 FROM memberships WHERE contact_id=? AND COALESCE(no_access,0)=0 AND site_role IN ({marks})",
-                        (contact["id"], *SITE_LEAD_ROLES)).fetchone() is not None
+    return bool(contact["is_admin"]) or bool(role_caps.sites_where(contact, "contacts_edit"))
 
 
 # A sign-in lasts while it is used: after SESSION_IDLE_HOURS without a request, or SESSION_MAX_HOURS after
@@ -3634,23 +3649,20 @@ def _confirmed_cached(contact, task_id):
     return task_id in cache[contact["id"]]
 
 
-EMAIL_ROLES = {"מפקח", "יזם", "נציגות", "מנהל פרויקט (יזם)"}
+EMAIL_ROLES = {"מפקח", "יזם", "נציגות", PM_DEV, PM_CON}
+PHONE_ROLES = {*SITE_LEAD_ROLES, PM_CON}
+HOME_ROLES = {PM_DEV, PM_CON}  # see the home ("היום") of a site they do not run
 
 
 def can_see_phones(site_id):
-    """Phone numbers are shown only to administrators and to this site's supervisor; contractors,
-    other participants and guests see name and role only."""
-    me = current_contact()
-    return me is not None and is_supervisor(me, site_id)
+    """Phone numbers are shown by the person's role (role_caps)."""
+    return role_caps.can(current_contact(), "phones", site_id)
 
 
 def can_see_emails(site_id):
-    """Participants' email addresses are shown only to administrators and to the supervisor,
-    the developer and the committee on this site."""
+    """Participants' email addresses are shown by the person's role (role_caps), and never to a guest."""
     me = current_contact()
-    if me is None:
-        return False
-    return bool(me["is_admin"]) or bool(roles_on_site(me, site_id) & EMAIL_ROLES)
+    return me is not None and not me["is_guest"] and role_caps.can(me, "emails", site_id)
 
 
 LINK_DAYS = 14
@@ -3697,23 +3709,26 @@ def remember_site(contact, site_id):
 
 
 def is_task_manager(contact, site_id):
-    """May change tasks on this site: an administrator, or anyone whose site role is allowed to
-    edit the tasks section (the per-site permission rules, which default to the supervisor)."""
-    if contact["is_admin"] or _guest_sees(contact, site_id):
-        return True
-    return any("tasks" in role_sections(role, write=True, site_id=site_id)
-               for role in roles_on_site(contact, site_id))
+    """May change tasks on this site: an administrator, or anyone whose role there may (role_caps; by default the
+    supervisor)."""
+    return role_caps.can(contact, "tasks_edit", site_id)
 
 
 def sees_home(contact, site_id):
-    """Opens the site's home ("היום") and the full bar: whoever runs the site, and the developer's project manager, who
-    sees the same information (decided 21.12.2026) and changes nothing."""
-    return is_task_manager(contact, site_id) or PM_DEV in _roles_cached(contact, site_id)
+    """Opens the site's home ("היום") and the full bar: by default whoever runs the site, and the project managers of the
+    developer (decided 21.12.2026) and of the contractor (29.12.2026), who change nothing."""
+    return role_caps.can(contact, "today", site_id)
 
 
-def is_supervisor(contact, site_id):
-    """Supervisor of this site, or an administrator. Used for actions reserved to the supervisor."""
-    return bool(contact["is_admin"]) or _guest_sees(contact, site_id) or bool(set(SITE_LEAD_ROLES) & roles_on_site(contact, site_id))
+def sees_drafts(contact, site_id):
+    """Sees protocols that nobody approved yet: by default whoever approves them, and the developer's project manager.
+    Anyone else who reads protocols sees them once they are published."""
+    return role_caps.can(contact, "drafts", site_id)
+
+
+def _is_draft(meeting_id):
+    row = db().execute("SELECT status FROM meetings WHERE id=?", (meeting_id,)).fetchone() if meeting_id is not None else None
+    return row is not None and row[0] != "published"
 
 
 def _sites_of_contact(contact_id):
@@ -3721,9 +3736,8 @@ def _sites_of_contact(contact_id):
 
 
 def _supervised_sites(contact):
-    marks = ",".join("?" * len(SITE_LEAD_ROLES))
-    return {r[0] for r in db().execute(f"SELECT site_id FROM memberships WHERE contact_id=? AND COALESCE(no_access,0)=0 AND site_role IN ({marks})",
-                                       (contact["id"], *SITE_LEAD_ROLES)).fetchall()}
+    """The sites whose contacts this person may edit (by default the supervisor's)."""
+    return role_caps.sites_where(contact, "contacts_edit")
 
 
 def can_manage_contact(contact, contact_id):
@@ -3970,18 +3984,22 @@ def access_decision(me, endpoint, view_args, method):
     task_id = (view_args or {}).get("task_id")
     if endpoint == "task_attachment_file" and _confirmed_cached(me, task_id):
         return None  # the handler checks the rule itself
-    if endpoint == "task_comment_add" and _assigned_cached(me, task_id):
-        return None  # a person may add a comment on their own task
     section = SECTION_OF.get(endpoint)
     if section is None:
         return 403  # administrator-only screen
     site_id = _site_of_args(view_args)
     if site_id is None:
         return 404
+    if endpoint == "task_comment_add":  # on a person's own task, or on any task for whoever changes them
+        return None if role_caps.can(me, "comment", site_id) and (_assigned_cached(me, task_id) or role_caps.can(me, "tasks_edit", site_id)) else 403
+    if endpoint == "task_view" and method != "POST" and _assigned_cached(me, task_id) and _roles_cached(me, site_id):
+        return None  # a person always reads their own task
     if endpoint == "plan_upload":  # a planner uploads in the disciplines assigned to them, and nothing more
         return None if plan_docs.upload_disciplines(me, site_id) != [] else 403
-    write = method == "POST" or endpoint in MANAGER_PAGES
-    if not any(section in role_sections(r, write, site_id) for r in _roles_cached(me, site_id)):
+    write = method == "POST" or endpoint in MANAGER_PAGES and endpoint not in role_caps.READ
+    if not role_caps.can(me, role_caps.cap_of(endpoint, section, write), site_id):
+        return 403
+    if section == "protocols" and not write and _is_draft((view_args or {}).get("meeting_id")) and not sees_drafts(me, site_id):
         return 403
     return None
 
@@ -4001,13 +4019,15 @@ def require_access():
         if len(mine) > 1:
             return redirect(url_for("choose_site"))
         if mine:
-            return redirect(url_for("site_view", site_id=mine[0]["id"]))
+            return redirect(site_home_url(me, mine[0]["id"]))
     if me is not None and me["must_change_password"] and request.endpoint not in (
             "change_password", "logout", "login", "static") and request.endpoint not in PUBLIC_ENDPOINTS:
         return redirect(url_for("change_password"))  # signed in with a temporary password: choose one first
     decision = access_decision(me, request.endpoint, request.view_args, request.method)
     if decision == "login":
         return redirect(url_for("login"))
+    if decision == 403 and request.endpoint in ("site_today", "baskets_view") and request.method == "GET" and _roles_cached(me, request.view_args["site_id"]):
+        return redirect(site_home_url(me, request.view_args["site_id"]))  # an old link to a home that is not theirs
     if decision is not None:
         abort(decision)
     return _active_site_lock(me)
@@ -4268,13 +4288,10 @@ def _who_may_open():
         return " קישור לשעה מיועד לצפייה בלבד באתר אחד."
     if access_decision(me, endpoint, request.view_args, request.method) != 403:
         return ""
-    if endpoint in MANAGER_ENDPOINTS:
-        roles = list(SITE_LEAD_ROLES)
-    else:
-        section, site_id = SECTION_OF.get(endpoint), _site_of_args(request.view_args)
-        write = request.method == "POST" or endpoint in MANAGER_PAGES
-        known = set(ROLE_READ) | set(ROLE_WRITE) | set(EDIT_ROLES)
-        roles = sorted(r for r in known if section and section in role_sections(r, write, site_id))
+    site_id, section = _site_of_args(request.view_args), SECTION_OF.get(endpoint)
+    write = request.method == "POST" or endpoint in MANAGER_PAGES and endpoint not in role_caps.READ
+    cap = "contacts_edit" if endpoint in MANAGER_ENDPOINTS else role_caps.cap_of(endpoint, section, write) if section else None
+    roles = [r for r in ROLE_READ if cap and role_caps.role_can(r, cap, site_id)]
     return " מי שרשאי: " + ", ".join(roles + ["מנהל האפליקציה"]) + "."
 
 
@@ -4323,6 +4340,8 @@ def first_logins(days=30):
 def site_home_url(me, site_id):
     """Where a site opens for this person: the Today screen for those who run it, the site's dashboard for the rest."""
     home = me is not None and sees_home(me, site_id)
+    if me is not None and not home and not may_open(me, site_id, "site_view"):
+        return url_for("my_items")  # the site's tasks are closed to their role: their own ones are not
     return url_for("site_today" if home else "site_view", site_id=site_id)
 
 
@@ -4395,7 +4414,7 @@ def my_items_of(me, today=None, managed=False):
     today = today or dt.date.today().isoformat()
     week_end = (dt.date.fromisoformat(today) + dt.timedelta(days=7)).isoformat()
     out = {k: [] for k, _, _ in MY_BUCKETS}
-    sites = [x for x in my_sites(me) if me["is_admin"] or any("tasks" in role_sections(r, site_id=x["id"]) for r in x["roles"])]
+    sites = my_sites(me)  # their own tasks, whatever else is open to their role
     all_sites = sites
     if managed:  # every open task of the sites this person manages (supervisor, developer's PM, administrator)
         sites = [x for x in sites if is_task_manager(me, x["id"])]
@@ -4518,10 +4537,16 @@ def _desk_menu(me, kind, site_id):
     sid = _desk_site(me, site_id)
     items = [("בית", "desk", None), ("המשימות שלי", "my_items", None)]
     if sid is not None:
+        items.insert(1, ("היום", "site_today", sid))
+    if sid is not None:
         items += [("החלטות במקצוע שלי" if kind == "consultant" else "החלטות ולידיעה", "recipient_file", sid),
                   ("תוכניות", "plans_view", sid)]
         if kind == "contractor":
             items.append(("לוח זמנים וקומות", "progress_view", sid))
+        items += [("פרוטוקולים", "site_protocols", sid), ("פיקוח", "supervision_view", sid),
+                  ("ביצוע וכסף", "site_payments", sid), ("לוח בקרה מפקח", "supervisor_board", sid)]
+        if role_caps.can(me, "phones", sid) or role_caps.can(me, "emails", sid):
+            items.append(("אנשי קשר", "site_contacts", sid))
     side = []
     for label, ep, s_id in items:
         if s_id is not None and not may_open(me, s_id, ep):
@@ -5562,7 +5587,7 @@ def site_inbox(site_id):
 def inbox_accept(site_id):
     """'Accept all suggestions' of one group: each row that was shown (form 'row' = kind:id) and still has a
     suggestion gets it. A new task needs its form, so those rows are left for one by one."""
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "tasks_close", site_id):
         abort(403)
     group = request.form.get("group")
     if group not in ("new", "gone", "who"):
@@ -6099,7 +6124,7 @@ def task_dash_flag(task_id):
 def task_cancel(task_id):
     """'Delete' from the list: the task is set to בוטלה and kept in the database, so it can be restored."""
     t = db().execute("SELECT site_id, status FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), t["site_id"]):
+    if not role_caps.can(current_contact(), "tasks_close", t["site_id"]):
         abort(403)
     if t["status"] != "בוטלה":
         db().execute("UPDATE tasks SET status='בוטלה' WHERE id=?", (task_id,))
@@ -6115,7 +6140,7 @@ def task_desk(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
     manage = is_task_manager(me, site_id)
-    sup = is_supervisor(me, site_id)
+    sup = manage
     every = db().execute(
         "SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND COALESCE(status,'') NOT IN ('בוצע','בוטלה') "
         "ORDER BY COALESCE(target_date,'9999-12-31'), id", (site_id,)).fetchall()
@@ -6171,7 +6196,7 @@ def task_release(task_id):
     The task keeps its own text, status and person, and becomes a task of its own. parent_manual=1
     keeps the automatic grouping from linking it again."""
     t = db().execute("SELECT site_id, parent_task_id, status FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
-    if not is_supervisor(current_contact(), t["site_id"]):
+    if not is_task_manager(current_contact(), t["site_id"]):
         abort(403)
     if t["parent_task_id"]:
         db().execute("UPDATE tasks SET parent_task_id=NULL, parent_manual=1 WHERE id=?", (task_id,))
@@ -6195,6 +6220,8 @@ def task_edit(task_id):
         status = request.form.get("status") or ""
         if not text or status not in task_status_names():
             abort(400)
+        if status in CLOSED_STATUSES and status != t["status"] and not role_caps.can(current_contact(), "tasks_close", t["site_id"]):
+            abort(403)
         topic = (request.form.get("topic") or "").strip()
         target = (request.form.get("target_text") or "").strip()
         day = (request.form.get("target_day") or "").strip()
@@ -6387,7 +6414,7 @@ TASK_CARD_TPL = """
 <form method="post" enctype="multipart/form-data" action="{{ url_for('task_attach', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ here }}">
 <label class="sr" for="tk-f">קובץ</label><input id="tk-f" type="file" name="file" required><label class="sr" for="tk-cap">כיתוב</label><input id="tk-cap" name="caption" maxlength="200" placeholder="כיתוב קצר (לא חובה)"><button>צירוף</button></form></section>{% endif %}
 """ + baskets.CARD_TPL + """
-{% if c.same_topic %}<section class="tk-box"><h2 class="tk-h">עוד פתוחות בנושא ({{ c.same_topic_n }})</h2><ul class="tk-list">{% for x in c.same_topic %}<li><a href="{{ url_for('task_view', task_id=x['id']) }}">{{ (plan_task(x) or x)['text'] }}</a></li>{% endfor %}</ul></section>{% endif %}
+{% if others and c.same_topic %}<section class="tk-box"><h2 class="tk-h">עוד פתוחות בנושא ({{ c.same_topic_n }})</h2><ul class="tk-list">{% for x in c.same_topic %}<li><a href="{{ url_for('task_view', task_id=x['id']) }}">{{ (plan_task(x) or x)['text'] }}</a></li>{% endfor %}</ul></section>{% endif %}
 </aside>
 </div></div>
 <style>
@@ -6430,7 +6457,7 @@ def task_view(task_id):
     here = url_for("task_view", task_id=task_id, next=back)  # what is saved on the card keeps the way back
     return page(f"משימה {task_label(t)}", TASK_CARD_TPL, t=t, asked=plan_task(t), s=s, c=task_card_data(t, me), trade_names=[n for n, _ in MAIN_TOPICS],
                 manage=is_task_manager(me, t["site_id"]), assigned=_assigned_cached(me, task_id),
-                live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(), **baskets.card_context(t, me),
+                live=t["status"] not in CLOSED_STATUSES + INFO_STATUSES, statuses=task_status_names(), others=role_caps.can(me, "tasks", t["site_id"]), **baskets.card_context(t, me),
                 sclass=STATUS_CLASS, here=here, back=back, defer_status=DEFERRED_STATUS, defer_label=defer_label,
                 floor_label=FLOOR_LABEL, home=sees_home(me, t["site_id"]), see_plans=may_open(me, t["site_id"], "plans_view"))
 
@@ -6479,7 +6506,10 @@ def meetings_index(site_id):
     d_from = _meeting_day(request.args.get("from"))
     d_to = _meeting_day(request.args.get("to"))
     rows = []
+    drafts = sees_drafts(current_contact(), site_id)
     for m in db().execute("SELECT * FROM meetings WHERE site_id=?", (site_id,)).fetchall():
+        if m["status"] != "published" and not drafts:
+            continue
         day = _meeting_day(m["meeting_date"])
         if q and q not in ((m["kind"] or "") + " " + (m["source_name"] or "")):
             continue
@@ -6570,7 +6600,7 @@ def role_map_plan():
                     "name": f"{r['first_name'] or ''} {r['last_name'] or ''}".strip(), "org": r["org"] or "",
                     "card_role": r["role"] or "", "current": r["site_role"], "to": fixed, "ambiguous": ambiguous,
                     "gets": sorted(SECTION_NAMES[k] for k in ROLE_READ.get(fixed, set())),
-                    "had": sorted(SECTION_NAMES[k] for k in role_sections(r["site_role"], site_id=r["site_id"]))})
+                    "had": sorted(SECTION_NAMES[k] for k in SECTION_NAMES if role_caps.role_can(r["site_role"], k, r["site_id"]))})
     return out
 
 
@@ -6960,9 +6990,9 @@ def _task_reply(task_id, redirect_to, message="", hide=False, **extra):
 def task_triage(task_id):
     """For a task with no one to assign: 'info' marks it for information only, 'delete' cancels it (status בוטלה)."""
     t = db().execute("SELECT site_id FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), t["site_id"]):
-        abort(403)
     action = request.form.get("action")
+    if not role_caps.can(current_contact(), "tasks_close" if action == "delete" else "tasks_edit", t["site_id"]):
+        abort(403)
     who = " ".join((request.form.get("info_for") or "").split())[:60]
     if action == "info":
         db().execute("UPDATE tasks SET status='לידיעה', info_for=? WHERE id=?", (who or None, task_id))
@@ -7164,13 +7194,14 @@ def task_status(task_id):
     me = current_contact()
     if not is_task_manager(me, t["site_id"]):
         abort(403)  # for now only the supervisor changes status; the person handling it adds a comment
-    if new_status in CLOSED_STATUSES and not may_close_follow_up(me, t):
+    may_close = role_caps.can(me, "tasks_close", t["site_id"])
+    if new_status in CLOSED_STATUSES and not (may_close and may_close_follow_up(me, t)):
         db().execute("INSERT OR IGNORE INTO task_closure_pending(task_id, meeting_id, created_at) VALUES (?,?,?)",
                      (task_id, t["last_meeting_id"], dt.datetime.now().isoformat(timespec="minutes")))
-        log_task_status(task_id, new_status, "בקשת סגירה של משימת מעקב, ממתינה לאישור")
+        log_task_status(task_id, new_status, "בקשת סגירה של משימת מעקב, ממתינה לאישור" if may_close else "בקשת סגירה, ממתינה לאישור")
         db().commit()
         return _task_reply(task_id, _safe_next(request.form.get("next"), url_for("site_view", site_id=t["site_id"])),
-                           message=FOLLOW_UP_HELD)
+                           message=FOLLOW_UP_HELD if may_close else "התפקיד שלך לא סוגר משימות. נשלחה בקשת סגירה לאישור.")
     # who handled it: what was typed, else the person signed in
     by_name = (request.form.get("by") or "").strip() or (
         f"{me['first_name'] or ''} {me['last_name'] or ''}".strip() if me else "") or "לא צוין"
@@ -7937,7 +7968,7 @@ def site_search(site_id, embed=False):
 {% endif %}
 """
     ctx = dict(embed=embed, can_manage=is_task_manager(current_contact(), site_id),
-               is_supervisor=is_supervisor(current_contact(), site_id), q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
+               is_supervisor=is_task_manager(current_contact(), site_id), q=q, kind=kind, view=view, status=status, topic=topic, contact_id=contact_id, terms=terms,
         active=active, statuses=statuses, topics=topics, contacts=contacts, tasks=tasks, decisions=decisions,
         shown=shown, everything=everything, task_groups=task_groups, dec_rows=dec_rows, draft_rows=draft_rows,
         task_page=paginate(task_groups, "tp", per=20, anchor="groups-h"), task_rows=paginate(tasks, "tp", anchor="rows-h"),
@@ -8031,7 +8062,7 @@ def meeting_update(meeting_id):
 def site_drafts_delete(site_id):
     """Delete the drafts ticked on the protocols page: the platform admin, or a supervisor of this site.
     Published protocols are never touched here."""
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     d = db()
     for raw in request.form.getlist("ids"):
@@ -8080,7 +8111,7 @@ def task_closure(task_id, action):
     if action not in ("approve", "keep"):
         abort(400)
     t = db().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), t["site_id"]):
+    if not role_caps.can(current_contact(), "tasks_close", t["site_id"]):
         abort(403)
     if action == "approve" and not may_close_follow_up(current_contact(), t):
         return _task_reply(task_id, _safe_next(request.form.get("next"), url_for("site_inbox", site_id=t["site_id"])),
@@ -8100,7 +8131,7 @@ def task_closure(task_id, action):
 @app.route("/sites/<int:site_id>/closure-bulk", methods=["POST"])
 def closure_bulk(site_id):
     """Decide many waiting closures at once: close as done, keep open, or mark for information."""
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "tasks_close", site_id):
         abort(403)
     action = request.form.get("action")
     if action not in ("approve", "keep", "info"):
@@ -8206,6 +8237,9 @@ def task_link_view(token):
     name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() or c["email"]
     message = ""
     if request.method == "POST":
+        roles = roles_on_site(c, t["site_id"])
+        if roles and not any(role_caps.role_can(x, "comment", t["site_id"]) for x in roles):
+            abort(403)
         comment = (request.form.get("comment") or "").strip()
         doc = (request.form.get("doc") or "").strip()
         if doc:
@@ -8242,7 +8276,7 @@ def site_send_links(site_id):
     """Send each responsible person a personal link per task, by the channel chosen in the table."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
-    if not is_supervisor(me, site_id):
+    if not role_caps.can(me, "remind", site_id):
         abort(403)
     rows = db().execute(
         """SELECT a.contact_id, c.first_name, c.last_name, c.email, t.id AS task_id, t.public_no, t.topic, t.text
@@ -8295,7 +8329,10 @@ def site_protocol_search(site_id):
     terms = [x.lower() for x in search_terms(q)]
     hits = []
     if terms:
+        drafts = sees_drafts(current_contact(), site_id)
         for m in db().execute("SELECT * FROM meetings WHERE site_id=? ORDER BY id", (site_id,)).fetchall():
+            if m["status"] != "published" and not drafts:
+                continue
             for r in json.loads(m["staged_rows"] or "[]"):
                 text = " ".join(str(r.get(k) or "") for k in ("number", "topic", "task", "target", "meeting_date", "subject"))
                 if all(search_engine.term_in(term, text.lower()) for term in terms):
@@ -8566,6 +8603,8 @@ def contact_card(site_id, contact_id):
         """SELECT t.id, t.public_no, t.topic, t.text, t.target_text, t.status, a.confirmed, a.is_responsible, a.is_cc FROM task_assignments a
            JOIN tasks t ON t.id = a.task_id WHERE t.site_id=? AND a.contact_id=? ORDER BY t.public_no""",
         (site_id, contact_id)).fetchall()
+    if contact_id != current_contact()["id"] and not role_caps.can(current_contact(), "tasks", site_id):
+        tasks = []  # another person's tasks are not open to their role
     f = request.args.get("f", "open")
     closed = CLOSED_STATUSES + INFO_STATUSES
     counts = {"open": sum(1 for t in tasks if t["status"] not in closed), "all": len(tasks)}
@@ -8611,7 +8650,7 @@ def site_contacts(site_id):
                   GROUP_CONCAT(m.site_role, ', ') AS site_roles
            FROM contacts c JOIN memberships m ON m.contact_id = c.id
            WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
-    can_edit = is_task_manager(current_contact(), site_id)
+    can_edit = role_caps.can(current_contact(), "contacts_edit", site_id)
     missing = sum(1 for f in missing_people(site_id) if f["likely"]) if can_edit else 0
     open_by = dict(db().execute(
         f"""SELECT a.contact_id, COUNT(DISTINCT t.id) FROM task_assignments a JOIN tasks t ON t.id = a.task_id
@@ -8723,71 +8762,118 @@ def temp_password():
 # A first explanation by role, sent with the first password (and shown on the screen that opens the login).
 ROLE_GUIDES = {
     "supervisor": ("מפקח", [
-        "אחרי הכניסה נפתח לוח הבקרה של האתר. פס אדום בראש הדף מראה פרוטוקול חדש שממתין לאישורך.",
-        "פרוטוקולים לאישור: עוברים על הפרוטוקול פריט אחר פריט, מכריעים בכפילויות ובהמשכיות, ומאשרים. רק אחרי האישור המשימות מתפרסמות לכולם.",
-        "יעדים השבוע (בלוח הבקרה): משימות שהיעד שלהן ב-7 הימים הקרובים. משם עוברים ל\"הכנה לישיבה הבאה\", סדר יום לפי נושא שאפשר להדפיס.",
-        "לוח בקרה מפקח: נושאים בסיכון, משימות קריטיות, ומי צריך לטפל.",
-        "משימות וחיפוש: כל סעיפי הפרוטוקולים, עם סינון לפי סטטוס, נושא ואחראי.",
-        "ביצוע וכסף: חשבונות חודשיים, לוח זמנים ומפת בניינים. פיקוח: דוחות הפיקוח.",
-        "ניהול אתר: כל שאר המסכים, כמו אנשי קשר, קליטת פרוטוקולים, כפילויות ושליחת קישורים.",
+        (None, "אחרי הכניסה נפתח מסך \"היום\": מה לאשר, מה באיחור ומה היעד שלו מתקרב."),
+        ("protocols_edit", "פרוטוקולים לאישור: עוברים על הפרוטוקול פריט אחר פריט, מכריעים בכפילויות ובהמשכיות, ומאשרים. רק אחרי האישור המשימות מתפרסמות לכולם."),
+        ("tasks_edit", "יעדים השבוע (בלוח הבקרה): משימות שהיעד שלהן ב-7 הימים הקרובים. משם עוברים ל\"הכנה לישיבה הבאה\", סדר יום לפי נושא שאפשר להדפיס."),
+        ("board", "לוח בקרה מפקח: נושאים בסיכון, משימות קריטיות, ומי צריך לטפל."),
+        ("tasks", "משימות וחיפוש: כל סעיפי הפרוטוקולים, עם סינון לפי סטטוס, נושא ואחראי."),
+        ("money", "ביצוע וכסף: חשבונות חודשיים, לוח זמנים ומפת בניינים."),
+        ("supervision", "פיקוח: דוחות הפיקוח."),
+        ("tasks_edit", "ניהול אתר: כל שאר המסכים, כמו אנשי קשר, קליטת פרוטוקולים, כפילויות ושליחת קישורים."),
     ]),
     "pm_dev": ("מנהל פרויקט (יזם)", [
-        "אחרי הכניסה נפתח לוח הבקרה של האתר: נושאים למעקב, משימות פתוחות ומה באיחור.",
-        "אינדקס החלטות: כל ההחלטות והסעיפים לידיעה, לפי גורם.",
-        "פרוטוקולים: כל הפרוטוקולים שפורסמו באתר, לקריאה.",
-        "פיקוח: דוחות הפיקוח. תוכניות: הגרסאות האחרונות לפי מקצוע.",
+        (None, "אחרי הכניסה נפתח מסך \"היום\": תמונת המצב של האתר, מה באיחור ומה היעד שלו מתקרב."),
+        ("index", "אינדקס החלטות: כל ההחלטות והסעיפים לידיעה, לפי גורם."),
+        ("protocols", "פרוטוקולים: כל הפרוטוקולים שפורסמו באתר, לקריאה."),
+        ("supervision", "פיקוח: דוחות הפיקוח."),
+        ("plans", "תוכניות: הגרסאות האחרונות לפי מקצוע."),
     ]),
     "contractor": ("קבלן", [
-        "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך.",
-        "השבוע: משימות שלך שהיעד שלהן בשבוע הקרוב. באיחור אצלי: משימות שעבר היעד שלהן.",
-        "מחכה לאחרים: משימות שכתוב בהן שהן ממתינות לתוכנית, לאישור או לתשובה.",
-        "החלטות ולידיעה: מה שהוחלט בפרוטוקולים ונוגע אליך. החלטה מחייבת גם בלי אישור קבלה.",
-        "המשימות שלי: הרשימה המלאה מכל האתרים. בכל משימה אפשר להוסיף הערה (מה נעשה, מה חסר, מתי יסתיים), וההערה נשלחת למפקח.",
-        "תוכניות, ולוח זמנים וקומות: הגרסה האחרונה של כל תוכנית, ומצב הביצוע לפי קומה.",
+        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך."),
+        (None, "השבוע: משימות שלך שהיעד שלהן בשבוע הקרוב. באיחור אצלי: משימות שעבר היעד שלהן."),
+        (None, "מחכה לאחרים: משימות שכתוב בהן שהן ממתינות לתוכנית, לאישור או לתשובה."),
+        ("index", "החלטות ולידיעה: מה שהוחלט בפרוטוקולים ונוגע אליך. החלטה מחייבת גם בלי אישור קבלה."),
+        (None, "המשימות שלי: הרשימה המלאה מכל האתרים."),
+        ("comment", "בכל משימה שלך אפשר להוסיף הערה (מה נעשה, מה חסר, מתי יסתיים), וההערה נשלחת למפקח."),
+        ("plans", "תוכניות: הגרסה האחרונה של כל תוכנית."),
+        ("progress", "לוח זמנים וקומות: מצב הביצוע לפי קומה."),
+    ]),
+    "pm_con": ("מנהל פרויקט (קבלן)", [
+        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך: מה השבוע, מה באיחור אצלך ומה מחכה לאחרים."),
+        ("today", "היום: תמונת המצב של האתר, המשימות שבאיחור וההחלטות לשלב הקרוב."),
+        (None, "המשימות שלי: הרשימה המלאה."),
+        ("comment", "בכל משימה שלך אפשר להוסיף הערה (מה נעשה, מה חסר, מתי יסתיים), וההערה נשלחת למפקח."),
+        ("index", "החלטות ולידיעה: מה שהוחלט בפרוטוקולים ונוגע אליך. החלטה מחייבת גם בלי אישור קבלה."),
+        ("protocols", "פרוטוקולים: הפרוטוקולים שאושרו, לקריאה."),
+        ("supervision", "פיקוח: דוחות הפיקוח, לקריאה."),
+        ("plans", "תוכניות: הגרסה האחרונה של כל תוכנית."),
+        ("progress", "לוח זמנים וקומות: מצב הביצוע לפי קומה."),
+        ("contacts", "אנשי קשר: הטלפונים וכתובות המייל של אנשי האתר."),
     ]),
     "consultant": ("יועץ", [
-        "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך.",
-        "שאלות מהשטח: משימות שלך שעלו בפרוטוקולי ביצוע ומחכות לתשובתך.",
-        "הגשות לאישור: מפרטים, דוגמאות ותוכניות שעליך להגיש. מהתכנון: משימות שלך מפרוטוקולי תכנון.",
-        "החלטות במקצוע שלי: מה שהוחלט בפרוטוקולים ונוגע למקצוע שלך.",
-        "המשימות שלי: הרשימה המלאה מכל האתרים. בכל משימה אפשר להוסיף הערה, וההערה נשלחת למפקח.",
-        "תוכניות: הגרסה האחרונה של כל תוכנית.",
+        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך."),
+        (None, "שאלות מהשטח: משימות שלך שעלו בפרוטוקולי ביצוע ומחכות לתשובתך."),
+        (None, "הגשות לאישור: מפרטים, דוגמאות ותוכניות שעליך להגיש. מהתכנון: משימות שלך מפרוטוקולי תכנון."),
+        ("index", "החלטות במקצוע שלי: מה שהוחלט בפרוטוקולים ונוגע למקצוע שלך."),
+        (None, "המשימות שלי: הרשימה המלאה מכל האתרים."),
+        ("comment", "בכל משימה שלך אפשר להוסיף הערה, וההערה נשלחת למפקח."),
+        ("plans", "תוכניות: הגרסה האחרונה של כל תוכנית."),
     ]),
     "viewer": ("צופה", [
-        "אחרי הכניסה נפתח לוח הבקרה של האתר: נושאים למעקב, משימות פתוחות ומה באיחור.",
-        "אינדקס החלטות: ההחלטות והסעיפים לידיעה מהפרוטוקולים.",
-        "תוכניות: הגרסאות האחרונות. התקדמות: מצב הבנייה לפי קומה ושלב.",
-        "כשפרוטוקול חדש מתפרסם, מופיעה על כך הודעה בראש הדף.",
+        (None, "אחרי הכניסה נפתח לוח הבקרה של האתר: נושאים למעקב, משימות פתוחות ומה באיחור."),
+        ("index", "אינדקס החלטות: ההחלטות והסעיפים לידיעה מהפרוטוקולים."),
+        ("plans", "תוכניות: הגרסאות האחרונות."),
+        ("progress", "התקדמות: מצב הבנייה לפי קומה ושלב."),
+        (None, "כשפרוטוקול חדש מתפרסם, מופיעה על כך הודעה בראש הדף."),
     ]),
     "admin": ("מנהל מערכת", [
-        "אחרי הכניסה נפתח \"בית מנהל מערכת\": מה תקוע בקליטה ומה מחכה לך, וטבלה של כל האתרים.",
-        "ניהול כללי: ייבוא אנשי קשר, מיפוי תפקידים, יומן קליטה, תור מנהל והגדרות.",
-        "בכל אתר: לוח הבקרה, פרוטוקולים לאישור וניהול אתר, כמו המפקח.",
-        "פתיחת כניסה לאדם: ניהול אתר ← אנשי קשר ← \"פתיחת כניסה\" בשורה שלו.",
+        (None, "אחרי הכניסה נפתח \"בית מנהל מערכת\": מה תקוע בקליטה ומה מחכה לך, וטבלה של כל האתרים."),
+        (None, "ניהול כללי: ייבוא אנשי קשר, מיפוי תפקידים, יומן קליטה, תור מנהל והגדרות."),
+        (None, "בכל אתר: לוח הבקרה, פרוטוקולים לאישור וניהול אתר, כמו המפקח."),
+        (None, "פתיחת כניסה לאדם: ניהול אתר ← אנשי קשר ← \"פתיחת כניסה\" בשורה שלו."),
     ]),
 }
 
 
 def role_guide(contact, site_id):
     """(title, lines) of the first explanation that fits the person's role on this site."""
-    roles = roles_on_site(contact, site_id)
     if contact["is_admin"]:
-        key = "admin"
-    elif roles & set(SITE_LEAD_ROLES):
+        return ROLE_GUIDES["admin"][0], [line for _, line in ROLE_GUIDES["admin"][1]]
+    return guide_of_roles(roles_on_site(contact, site_id), site_id)
+
+
+def guide_of_roles(roles, site_id=None):
+    """The explanation says what these roles really open (role_caps): a line about something the administrator closed is
+    left out, and what was opened to them beyond the usual is named at the end."""
+    if roles & set(SITE_LEAD_ROLES):
         key = "supervisor"
     elif PM_DEV in roles:
         key = "pm_dev"
+    elif PM_CON in roles:
+        key = "pm_con"
     elif roles & DESK_CONTRACTOR_ROLES:
         key = "contractor"
     elif roles & DESK_CONSULTANT_ROLES:
         key = "consultant"
     else:
         key = "viewer"
-    return ROLE_GUIDES[key]
+    title, lines = ROLE_GUIDES[key]
+    has = {c for c in role_caps.ALL if any(role_caps.role_can(r, c, site_id) for r in roles)}
+    usual = {c for c in role_caps.ALL if any(role_caps.default(r, c) for r in roles)}
+    out = [line for cap, line in lines if cap is None or cap in has]
+    if "tasks_edit" in has - usual or usual & {"tasks", "today"} - has or "today" in has - usual:
+        out[0] = f"אחרי הכניסה נפתח {role_view.first_screen(roles, has)}."
+    more = [role_caps.LABEL[c] for c in role_caps.ALL if c in has - usual]
+    return title, out + (["פתוח לך גם: " + ", ".join(more) + "."] if more else [])
 
 
 def role_guide_text(contact, site_id):
-    title, lines = role_guide(contact, site_id)
+    return guide_text(*role_guide(contact, site_id))
+
+
+def invitation_text(first_name, site_name, email, password, guide):
+    """The one wording of an invitation: what is mailed, copied, and shown to the administrator beforehand."""
+    return (f"שלום {first_name},\nנפתחה לך כניסה למערכת ניהול הפרוטוקולים של {site_name}.\n"
+            f"כתובת: {url_for('login', _external=True)}\nשם משתמש (דוא\"ל): {email}\nסיסמה ראשונה: {password}\n"
+            "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n\n" + guide)
+
+
+def sample_invitation(role, site_name):
+    """The invitation a person of this role gets, with no real person or password in it."""
+    return invitation_text("[שם]", site_name, "[הדוא\"ל של המוזמן]", "[סיסמה זמנית, נוצרת בשליחה]", guide_text(*guide_of_roles({role})))
+
+
+def guide_text(title, lines):
     return f"איך מתחילים ({title}):\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(lines, 1))
 
 
@@ -8850,8 +8936,10 @@ def invite_mail_check(site_id):
     try:
         if not mail_sender.has_mailbox():
             raise KeyError("GMAIL_USER")
-        mail_sender.deliver(to, "בדיקת שליחת הזמנות - מערכת ניהול הפרוטוקולים",
-                            "זו הודעת בדיקה. אם היא הגיעה, הזמנות למערכת יישלחו במייל לאנשים שמזמינים.", enabled=True)
+        # the hour in the subject: Gmail hides the text of a mail that repeats the one before it in the same conversation
+        mail_sender.deliver(to, f"בדיקת שליחת הזמנות, {dt.datetime.now(ZoneInfo('Asia/Jerusalem')):%H:%M:%S}",
+                            "זו הודעת בדיקה, והשליחה עובדת. כך נראית הזמנה, לדוגמה לתפקיד " + PM_CON + ":\n\n"
+                            + sample_invitation(PM_CON, s["name"]), enabled=True)
     except Exception as e:
         app.logger.warning("invitation test mail not sent: %s", type(e).__name__)
         flash(f"מייל הבדיקה לא נשלח: {mail_error_words(e)}. עד שזה יתוקן אפשר להעביר הזמנות בוואטסאפ או במייל שלך, מהמסך שנפתח אחרי ההזמנה.")
@@ -8909,10 +8997,10 @@ def open_login(s, c, chosen=""):
     roles = ", ".join(sorted(roles_on_site(c, s['id'])))
     login_url = url_for("login", _external=True)
     seen, unseen = login_sites(c['id'])
-    message = (f"שלום {c['first_name'] or name},\nנפתחה לך כניסה למערכת ניהול הפרוטוקולים של {s['name']}.\n"
-               f"כתובת: {login_url}\nשם משתמש (דוא\"ל): {c['email']}\nסיסמה ראשונה: {pw}\n"
-               "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n\n" + role_guide_text(c, s['id']))
+    message = invitation_text(c['first_name'] or name, s['name'], c['email'], pw, role_guide_text(c, s['id']))
     subject = f"כניסה למערכת ניהול הפרוטוקולים - {s['name']}"
+    if had:  # a second invitation: under the same subject Gmail hides the part that repeats the first one
+        subject += f" ({dt.datetime.now(ZoneInfo('Asia/Jerusalem')):%d.%m %H:%M})"
     sent, sent_to, send_error = send_login_mail(c, subject, message)
     # without the explanation of the role: a mail program on a computer cuts a link that holds the whole message
     short = message.split("\n\n", 1)[0]
@@ -9537,8 +9625,7 @@ SITE_HUB = [
         ("אחראים שחסרים באנשי הקשר", "missing_people_view", "שמות מעמודת \"לטיפול\" שאינם ברשימה: הוספה פעם אחת ושיוך המשימות", None),
         ("דוח CC", "cc_report", "", None),
         ("שליחת קישורים", "site_send_links", "קישור אישי לכל אחראי", None),
-        ("מה כל תפקיד רואה ועושה", "role_view", "לכל תפקיד: מה מותר לו לראות ובמה לטפל", None),
-        ("הרשאות לפי תפקיד", "site_role_permissions", "שינוי מה שכל תפקיד רואה באתר", None),
+        ("מה כל תפקיד רואה ועושה", "role_view", "לכל תפקיד: מה מותר לו לראות ובמה לטפל, ושינוי ההרשאות", None),
     ]),
     ("דוחות ומסמכים", [
         ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
@@ -9679,21 +9766,15 @@ def _side_menu():
         row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
         if row is not None:
             title = row["name"]
-            sections = set()
-            if not me["is_admin"]:
-                for role in roles_on_site(me, site_id):
-                    sections |= role_sections(role, site_id=site_id)
             seen_labels = set()
             manager = is_task_manager(me, site_id)
             home_item = [] if manager or not sees_home(me, site_id) else SIDE_MANAGER_ITEMS[:1]
-            for group, label, endpoint, section in (SIDE_MANAGER_ITEMS if manager else home_item + SIDE_SITE_ITEMS):
+            for group, label, endpoint, _section in (SIDE_MANAGER_ITEMS if manager else home_item + SIDE_SITE_ITEMS):
                 if endpoint == "site_inbox" and (not is_task_manager(me, site_id) or can_approve_protocols(me, site_id)):
                     continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
                     continue
-                if endpoint in ("supervisor_board", "site_payments") and not is_task_manager(me, site_id):
-                    continue
-                if (me["is_admin"] or me["is_guest"] or section in sections) and label not in seen_labels:
+                if may_open(me, site_id, endpoint) and label not in seen_labels:
                     seen_labels.add(label)
                     side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "on": request.endpoint == endpoint or (endpoint == "site_payments" and request.endpoint in
@@ -10227,7 +10308,7 @@ def contact_role_add(contact_id):
     role = _site_role_of(request.form.get("site_role", ""))
     if not site_id or not role or not db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone():
         abort(400)
-    if not can_add_role(current_contact(), contact_id, site_id):
+    if not can_add_role(current_contact(), contact_id, site_id) or not role_caps.may_give_role(current_contact(), role, site_id):
         abort(403)
     db().execute("INSERT OR IGNORE INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)",
                  (site_id, contact_id, role))
@@ -10249,7 +10330,7 @@ def contact_role_remove(contact_id):
 def site_contact_detach(site_id, contact_id):
     """Removes a person from this site only. The person stays on the other sites, and their assignments on this
     site's tasks are removed. Allowed for the supervisor of this site and the administrator."""
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "contacts_edit", site_id):
         abort(403)
     db().execute("SELECT 1 FROM contacts WHERE id=?", (contact_id,)).fetchone() or abort(404)
     d = db()
@@ -10330,7 +10411,7 @@ def _import_rows_file(token):
 def contacts_import_preview():
     f = request.files.get("file")
     site_id = request.form.get("site_id", type=int)
-    if site_id and not is_task_manager(current_contact(), site_id):
+    if site_id and not role_caps.can(current_contact(), "contacts_edit", site_id):
         abort(403)
     if not f or not site_id:
         flash("יש לבחור אתר וקובץ")
@@ -10393,7 +10474,7 @@ def contacts_import_preview():
 def contacts_import_confirm():
     token = request.form.get("token", "")
     site_id = request.form.get("site_id", type=int)
-    if site_id and not is_task_manager(current_contact(), site_id):
+    if site_id and not role_caps.can(current_contact(), "contacts_edit", site_id):
         abort(403)
     if not _valid_token(token) or not site_id:
         flash("הבדיקה פגה, העלה את הקובץ שוב")
@@ -10423,7 +10504,9 @@ def contacts_import_confirm():
         for row in chosen:
             email = (row.get("email") or "").strip().lower()
             found = db().execute("SELECT id FROM contacts WHERE email=?", (email,)).fetchone()
-            if found and not can_add_role(me, found["id"], site_id):
+            roles = [_site_role_of(p) for p in (row.get("role") or "").split(",")]
+            if found and (not can_add_role(me, found["id"], site_id)
+                          or not all(role_caps.may_give_role(me, x, site_id) for x in roles if x)):
                 blocked += 1
             else:
                 allowed.append(row)
@@ -11357,7 +11440,7 @@ def site_view(site_id):
     # for information only, once it is approved (for a week).
     approver = can_approve_protocols(me, site_id)
     awaiting = protocols_waiting(site_id) if approver else 0
-    invoice_wanted = invoice_due(site_id) if can_manage else None
+    invoice_wanted = invoice_due(site_id) if role_caps.can(me, 'money_edit', site_id) else None
     week_ago = (dt.datetime.now() - dt.timedelta(days=PUBLISHED_NOTICE_DAYS)).isoformat(timespec="minutes")
     published_notice = [] if approver else [
         _ddmmyy_dot(r["meeting_date"]) for r in db().execute(
@@ -11368,7 +11451,7 @@ def site_view(site_id):
 {% if awaiting %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:var(--brand);color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:1.125rem"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:0.9375rem">לטיפול ←</span></a>{% endif %}
 {% for d in published_notice %}<p class="protnote" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 14px;margin:0 0 8px">לידיעה: פרוטוקול {{ d }} פורסם באתר {{ s['name'] }}.</p>{% endfor %}
 {% if kind_links %}<nav class="chips kindsw" aria-label="ביצוע או תכנון">{% for c in kind_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}<span class="note">פתוחות לפי סוג העבודה. הבחירה נשמרת לאתר הזה.</span></nav>{% endif %}
-<p class="sumlink" style="margin:0 0 12px"><a class="pdfx" href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">סיכומי נושא{% if summaries_n %} <b>&nbsp;{{ summaries_n }}</b>{% endif %}</a> <a class="note" href="#sum-h">האחרונים בתחתית הדף</a></p>
+<p class="sumlink" style="margin:0 0 12px"{% if not see_summaries %} hidden{% endif %}><a class="pdfx" href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">סיכומי נושא{% if summaries_n %} <b>&nbsp;{{ summaries_n }}</b>{% endif %}</a> <a class="note" href="#sum-h">האחרונים בתחתית הדף</a></p>
 {% set site_top %}<div class="sitetop"><div class="sitemain">
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים למעקב <span class="note">מהבעייתי ביותר</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
@@ -11400,10 +11483,10 @@ def site_view(site_id):
 {% if ball_cards|length > ball_more %}<details class="more"><summary>המשך: עוד {{ ball_cards|length - ball_more }} גורמים עם משימות קריטיות</summary>{% for c in ball_cards[ball_more:] %}{{ party(c) }}{% endfor %}</details>{% endif %}
 {% else %}<p class="note">אין משימות קריטיות פתוחות.</p>{% endif %}
 </section>{% endif %}
-<section aria-labelledby="sum-h"><h2 id="sum-h">סיכומי נושא <span class="note"><a href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">כל הסיכומים</a> · <a href="{{ url_for('topic_model_view', site_id=s['id']) }}">זיהוי נושאים</a></span></h2>
+{% if see_summaries %}<section aria-labelledby="sum-h"><h2 id="sum-h">סיכומי נושא <span class="note"><a href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">כל הסיכומים</a> · <a href="{{ url_for('topic_model_view', site_id=s['id']) }}">זיהוי נושאים</a></span></h2>
 {% if summaries %}<div class="panel" style="padding:6px 14px">{% for x in summaries %}<div style="display:flex;gap:8px;align-items:baseline;padding:6px 0;border-top:{{ '0' if loop.first else '1px solid #F0F1F3' }}"><a href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=x['id']) }}">{{ x['title'] }}</a> <a class="note" href="{{ url_for('topic_summary_pdf', site_id=s['id'], summary_id=x['id']) }}" download>PDF</a><small class="note" style="margin-inline-start:auto;white-space:nowrap">{{ x['created_at'][:10]|ddmmyy }}</small></div>{% endfor %}</div>
 {% else %}<p class="note">עדיין אין סיכומים. מסמנים סעיפים במסך זיהוי נושאים ושומרים אותם כסיכום.</p>{% endif %}
-</section>
+</section>{% endif %}
 </div>
 <aside class="sitestats" aria-labelledby="wait-h">
 <h2 id="wait-h">מחכה לטיפולך</h2>
@@ -11740,7 +11823,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         can_see_protocol=bool(latest) and may_open(me, site_id, "meeting_view"),
         kind_links=kind_links, work_kind=work_kind, kind_on=kind_on, comments=task_comments_map([t["id"] for t in open_t]), bundles=task_bundles(site_id),
         ball_cards=ball_cards, ball_more=BALL_CARDS_SHOWN, who=who, held=held, ball_led=BALL_LED,
-        crit_seen=CRITICAL_SEEN, crit_merges=CRITICAL_MERGES, summaries=topic_summaries_latest(site_id),
+        crit_seen=CRITICAL_SEEN, crit_merges=CRITICAL_MERGES, summaries=topic_summaries_latest(site_id), see_summaries=role_caps.can(me, 'summaries', site_id),
         summaries_n=db().execute("SELECT COUNT(*) FROM topic_summaries WHERE site_id=?", (site_id,)).fetchone()[0],
         clear_who=url_for("site_view", site_id=site_id, f=f, sort=sort or None) + "#open-h",
         topic_cards=topic_cards, watch_cards=watch_cards, quiet_cards=quiet_cards, watch_more=WATCH_CARDS_SHOWN, topic=topic, topic_more=TOPIC_CARDS_SHOWN, unit=unit, unit_links=unit_links,
@@ -12487,46 +12570,10 @@ def mail_poll(token):
         return jsonify({"error": str(exc)}), 500
 
 
-@app.route("/sites/<int:site_id>/role-permissions", methods=["GET", "POST"])
+@app.route("/sites/<int:site_id>/role-permissions")
 def site_role_permissions(site_id):
-    """Administrator only (not in SECTION_OF): what each site role may view and change on this site."""
-    if not current_contact()["is_admin"]:
-        abort(403)
-    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    roles = list(ROLE_READ.keys()) + [r for r in ROLE_WRITE if r not in ROLE_READ]
-    if request.method == "POST":
-        rules = {}
-        for role in roles:
-            rules[role] = {
-                "read": [k for k, _ in SECTION_LABELS if request.form.get(f"read|{role}|{k}")],
-                "write": [k for k, _ in SECTION_LABELS if request.form.get(f"write|{role}|{k}")],
-            }
-        db().execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?,?)",
-                     (f"perm:{site_id}", json.dumps(rules, ensure_ascii=False)))
-        db().commit()
-        return redirect(url_for("site_role_permissions", site_id=site_id))
-    current = site_role_rules(site_id)
-
-    def checked(role, mode, key):
-        rule = current.get(role)
-        if rule is None:  # no rule for this site yet: show the default
-            return key in role_sections(role, write=(mode == "write"))
-        return key in rule.get(mode, [])
-
-    return page("הרשאות לפי תפקיד - " + s["name"], """
-<p><a href="{{ url_for('admin_overview') }}">חזרה לניהול</a></p>
-<p class="note">מה כל תפקיד רואה ומשנה באתר הזה. תפקיד שלא נשמר לו שינוי מקבל את ברירת המחדל.</p>
-<p class="note">בשלב הזה רק המפקח (ומנהל המערכת) עורכים. כל השאר רואים ומקבלים דוחות, ומי שמשימה מוטלת עליו יכול להוסיף לה הערה.</p>
-<form method="post">
-<div class="fgrid">
-{% for role in roles %}<fieldset style="margin:8px 0"><legend><b>{{ role }}</b></legend>
-{% for key, label in sections %}<div>{{ label }}: <label><input type="checkbox" name="read|{{ role }}|{{ key }}" {% if checked(role, 'read', key) %}checked{% endif %}> ראייה</label>
-<label{% if role not in edit_roles %} title="כרגע רק המפקח עורך"{% endif %}><input type="checkbox" name="write|{{ role }}|{{ key }}" {% if checked(role, 'write', key) and role in edit_roles %}checked{% endif %}{% if role not in edit_roles %} disabled{% endif %}> עריכה</label></div>{% endfor %}
-</fieldset>{% endfor %}
-</div>
-<button>שמירה</button>
-</form>
-""", s=s, roles=roles, sections=SECTION_LABELS, checked=checked, edit_roles=EDIT_ROLES)
+    """The older page of permissions for one site. They are now set in one place, for all the sites: the roles page."""
+    return redirect(url_for("role_view", site_id=site_id))
 
 
 # ---------- word and topic pairings: only the site's supervisor approves or separates ----------
@@ -12901,7 +12948,7 @@ details.thread[open]{padding-bottom:10px}</style>
 def progress_board(site_id):
     """One row per topic, compared with the previous protocol. Drafts are not counted. Every site."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     meetings = [{"id": r["id"], "date": r["meeting_date"]} for r in db().execute(
         "SELECT id, meeting_date FROM meetings WHERE site_id=? AND status != 'draft'", (site_id,)).fetchall()]
@@ -12931,7 +12978,7 @@ def _contact_label(contact):
 @app.route("/sites/<int:site_id>/equivalences")
 def site_equivalences(site_id):
     """Supervisor's table: pairs waiting for approval, approved pairs (can be separated), rejected or separated."""
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     rows = db().execute("SELECT * FROM equivalences WHERE site_id=? ORDER BY kind, variant",
@@ -12978,7 +13025,7 @@ def site_equivalences(site_id):
 def equivalence_add(site_id):
     """Supervisor adds a pair by hand: it is approved at once, and replaces an earlier decision on the same variant."""
     me = current_contact()
-    if not is_task_manager(me, site_id):
+    if not role_caps.can(me, "protocols_edit", site_id):
         abort(403)
     db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     kind = request.form.get("kind") or ""
@@ -13003,7 +13050,7 @@ def equivalence_add(site_id):
 def equivalence_decide(site_id, eid, action):
     """Approve, reject or separate one pairing. Only the site's supervisor; every decision is logged."""
     me = current_contact()
-    if not is_task_manager(me, site_id):
+    if not role_caps.can(me, "protocols_edit", site_id):
         abort(403)
     if action not in EQUIV_TRANSITIONS:
         abort(400)
@@ -13306,7 +13353,7 @@ def review_columns(review_id):
     if site_id is None:
         if not current_contact()["is_admin"]:
             abort(403)
-    elif not is_task_manager(current_contact(), site_id):
+    elif not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() if site_id else None
     back = url_for("protocol_desk", site_id=site_id) if site_id else url_for("admin_overview")
@@ -13422,7 +13469,7 @@ def mail_review_ingest(review_id):
         mode = "keep_both"
     if not site_id or kind not in PROTOCOL_KINDS or mode not in ("replace", "keep_both"):
         abort(400)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     path = upload_file(r["file_path"])
     if path is None:
@@ -13621,7 +13668,7 @@ def catch_up(site_id):
     """The catch-up wizard: (1) sort the held files once, a whole group at a time; (2) take them in and approve
     the drafts in date order, each continuing the tasks of the one before; (3) stop only where a person decides."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not can_approve_protocols(current_contact(), site_id) or not is_task_manager(current_contact(), site_id):
+    if not can_approve_protocols(current_contact(), site_id) or not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     if request.method == "POST":
         if request.form.get("action") == "sort":
@@ -13707,7 +13754,7 @@ def site_held_retry_dates(site_id):
     """Reads again, through the intake queue, every file of the site held only because no date was found:
     the engine has learned more ways to find the date since. Each file becomes a draft, or is held again
     with the reason found now."""
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     me = current_contact()
     who = f"{me['first_name'] or ''} {me['last_name'] or ''}".strip()
@@ -13734,7 +13781,7 @@ def site_held_retry_dates(site_id):
 @app.route("/sites/<int:site_id>/held/dismiss", methods=["POST"])
 def site_held_dismiss(site_id):
     """'Ignore' for several held files of one site at once (the site's task managers)."""
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()]
     done = 0
@@ -13752,7 +13799,7 @@ def mail_review_dismiss(review_id):
     if r["site_id"] is None:
         if not current_contact()["is_admin"]:
             abort(403)
-    elif not is_task_manager(current_contact(), r["site_id"]):
+    elif not role_caps.can(current_contact(), "protocols_edit", r["site_id"]):
         abort(403)
     db().execute("UPDATE mail_review SET status='נדחה' WHERE id=? AND status='ממתין'", (review_id,))
     db().commit()
@@ -14091,14 +14138,14 @@ def site_protocols(site_id):
         items.sort(key=lambda i: (i["m"]["published_at"] or "", i["m"]["id"]), reverse=True)
     else:
         items.sort(key=lambda i: (i["m"]["meeting_date"] or "", i["m"]["published_at"] or ""), reverse=True)
-    drafts = []
+    drafts, full = [], sees_drafts(current_contact(), site_id)
     for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' ORDER BY id DESC", (site_id,)).fetchall():
         drafts.append({"m": m, "rows": len([r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")])})
     jobs = intake_jobs_of(site_id)
     if any(j["status"] in ("waiting", "working") for j in jobs):
         kick_intake_worker()  # a queue cut off by a restart goes on
         jobs = intake_jobs_of(site_id)
-    return page("מאגר פרוטוקולים - " + s["name"], INTAKE_QUEUE_TPL + """
+    return page("מאגר פרוטוקולים - " + s["name"], ("{% if full %}" + INTAKE_QUEUE_TPL + "{% endif %}") + """
 <p>
 <a href="{{ url_for('site_protocols', site_id=s['id'], sort=sort) }}" {% if not this_month %}style="font-weight:bold"{% endif %}>כל הפרוטוקולים</a> · <a href="{{ url_for('protocol_desk', site_id=s['id']) }}"><b>מסך הפרוטוקולים (קליטה, תיקון, פרסום)</b></a> · <a href="{{ url_for('site_images', site_id=s['id']) }}">תמונות לפי נושא</a> ·
 <a href="{{ url_for('site_protocols', site_id=s['id'], sort=sort, month='current') }}" {% if this_month %}style="font-weight:bold"{% endif %}>החודש</a>
@@ -14136,7 +14183,7 @@ def site_protocols(site_id):
 <p style="margin:6px 0"><button name="mode" value="replace" class="secondary">קלוט והחלף טיוטה קיימת</button> <span class="note">גרסה מתוקנת: מחליפה טיוטה קודמת של אותו תאריך</span></p></details>
 </form>
 </div>{% endfor %}{% endif %}
-<h3>הועלו ולא פורסמו (טיוטות)</h3>
+{% if full %}<h3>הועלו ולא פורסמו (טיוטות)</h3>
 <form method="post" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">
 <p><button>פרסם את הנבחרים</button> <button name="all" value="1" onclick="return confirm('לפרסם את כל הטיוטות לפי סדר התאריכים?')">פרסם הכל</button> <span class="note">מסומנים: הפרוטוקולים יפורסמו מהישן לחדש.</span>
 {% if can_manage %} <button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הטיוטות שסומנו</button>{% endif %}</p>
@@ -14144,15 +14191,15 @@ def site_protocols(site_id):
 {% for d in drafts %}<tr><td data-label="בחירה"><input type="checkbox" name="ids" value="{{ d['m']['id'] }}"></td><td data-label="סוג">{{ d['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ d['m']['meeting_date'] or 'לא זוהה' }}</td>
 <td data-label="קובץ"><b>{{ protocol_title(d['m']) }}</b><div class="note"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></div></td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
 <td data-label=""><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}">פתח ובדוק</a></td></tr>
-{% else %}<tr><td colspan="6">אין טיוטות</td></tr>{% endfor %}</table></form>
+{% else %}<tr><td colspan="6">אין טיוטות</td></tr>{% endfor %}</table></form>{% endif %}
 {% if is_admin %}<h3>מחיקת כל הפרוטוקולים (למנהל בלבד)</h3>
 <form method="post" action="{{ url_for('site_protocols_reset', site_id=s['id']) }}" onsubmit="return confirm('למחוק את כל הפרוטוקולים והמשימות של האתר? הפעולה אינה הפיכה.')">
 <p class="note">ימחקו כל הפרוטוקולים והטיוטות, המשימות שנוצרו מהם, ההיסטוריה, השיוכים, ההערות והקבצים המקושרים למשימות. אנשי הקשר, האתר, התוכניות והחלטות שנרשמו ידנית נשארים.</p>
 <input name="confirm" placeholder='כתבו "מחק הכול"'> <button>מחיקה</button></form>{% endif %}
-""", s=s, items=items, sort=sort, this_month=this_month, drafts=drafts, on_date=on_date, ym=ym, jobs=jobs,
+""", s=s, full=full, items=items, sort=sort, this_month=this_month, drafts=drafts, on_date=on_date, ym=ym, jobs=jobs,
     is_admin=current_contact()["is_admin"], can_manage=is_task_manager(current_contact(), site_id),
     site_pending=db().execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id DESC",
-                              (site_id,)).fetchall())
+                              (site_id,)).fetchall() if full else [])
 
 
 FILE_DATE = re.compile(r"(?<!\d)(\d{2})\.(\d{2})\.(\d{4}|\d{2})(?!\d)")
@@ -14361,15 +14408,16 @@ def meeting_view(meeting_id):
 <p class="subnav"><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">מאגר הפרוטוקולים</a><a href="{{ url_for('protocol_dates', site_id=m['site_id']) }}">תיקון תאריך וסוג</a></p>
 <p><b>{{ protocol_title(m) }}</b></p>
 <p>סוג: {{ m['kind'] }} · תאריך: {{ date_txt }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></p>
-<p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>
+{% if manage %}<p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>{% endif %}
 <style>.qstat{margin:0}.qstat select.qsel{min-height:36px;border:1px solid var(--gray-line);border-radius:999px;padding:4px 12px;font-size:0.9375rem;font-weight:700;cursor:pointer}</style>
 <table class="cards"><tr><th>#</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס היום</th></tr>
 {% for r in rows %}<tr><td data-label="#">{{ r['number'] }}</td><td data-label="נושא">{{ r['topic'] or '' }}</td>
 <td data-label="משימה" style="width:100%">{{ r['text'] }}{{ pic_mark(r['task_id']) }}{% for f in pics.get(r['task_id'], []) %} <a href="{{ url_for('protocol_image', site_id=m['site_id'], name=f) }}" target="_blank"><img src="{{ url_for('protocol_image', site_id=m['site_id'], name=f) }}" style="max-width:160px;max-height:110px;display:block;margin-top:4px;border:1px solid #ddd"></a>{% endfor %}</td><td data-label="יעד">{{ r['target'] or '' }}</td>
-<td data-label="סטטוס היום" style="white-space:nowrap"><form method="post" action="{{ url_for('task_status', task_id=r['task_id']) }}" data-ajax class="qstat">
-<select name="status" class="qsel {{ sclass.get(r['status'], '') }}" aria-label="סטטוס" onchange="this.className='qsel';this.form.requestSubmit()">{% for o in options %}<option {% if o == r['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></form></td></tr>
+<td data-label="סטטוס היום" style="white-space:nowrap">{% if manage %}<form method="post" action="{{ url_for('task_status', task_id=r['task_id']) }}" data-ajax class="qstat">
+<select name="status" class="qsel {{ sclass.get(r['status'], '') }}" aria-label="סטטוס" onchange="this.className='qsel';this.form.requestSubmit()">{% for o in options %}<option {% if o == r['status'] %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></form>{% else %}<span class="pill {{ sclass.get(r['status'], '') }}">{{ r['status'] }}</span>{% endif %}</td></tr>
 {% else %}<tr><td colspan="5">אין שורות בפרוטוקול זה</td></tr>{% endfor %}</table>""",
-        m=m, rows=rows, date_txt=date_txt, sclass=STATUS_CLASS, options=task_status_names(), pics=pics)
+        m=m, rows=rows, date_txt=date_txt, sclass=STATUS_CLASS, options=task_status_names(), pics=pics,
+        manage=is_task_manager(current_contact(), m["site_id"]))
 
 
 @app.route("/meetings/<int:meeting_id>/original")
@@ -14402,14 +14450,9 @@ def _ddmmyy_dot(iso):
 
 
 def can_approve_protocols(contact, site_id):
-    """Takes in and approves the site's protocols: an administrator, or a site role allowed to change
-    the protocols section (by default the supervisor; a site manager once given that permission)."""
-    if contact is None:
-        return False
-    if contact["is_admin"] or _guest_sees(contact, site_id):
-        return True
-    return any("protocols" in role_sections(role, write=True, site_id=site_id)
-               for role in roles_on_site(contact, site_id))
+    """Takes in and approves the site's protocols: an administrator, or a role that may (role_caps; by default the
+    supervisor)."""
+    return role_caps.can(contact, "protocols_edit", site_id)
 
 
 def protocols_waiting(site_id):
@@ -14919,7 +14962,7 @@ def missing_people_view(site_id):
     """Responsible people named on the site's tasks who are not in its contacts: add them once, and their tasks
     are linked to them, so each person's tasks can be listed."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "contacts_edit", site_id):
         abort(403)
     if fold_name_duplicates(site_id):
         _relink_site_tasks(site_id)
@@ -15004,7 +15047,7 @@ def missing_people_view(site_id):
 def contact_quick_add(site_id):
     """A responsible person named in a protocol who is not among the site's contacts: added from the protocol
     screen with a name, organization and role. Without an email they cannot sign in until one is added."""
-    if not (is_task_manager(current_contact(), site_id) or can_approve_protocols(current_contact(), site_id)):
+    if not (role_caps.can(current_contact(), "contacts_edit", site_id) or can_approve_protocols(current_contact(), site_id)):
         abort(403)
     first = " ".join((request.form.get("first_name") or "").split())[:60]
     last = " ".join((request.form.get("last_name") or "").split())[:60]
@@ -15355,7 +15398,7 @@ def _yellow_rows(site_id):
 
 def _draft_meeting_for_row(meeting_id):
     m = db().execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone() or abort(404)
-    if m["status"] == "published" or not is_task_manager(current_contact(), m["site_id"]):
+    if m["status"] == "published" or not role_caps.can(current_contact(), "protocols_edit", m["site_id"]):
         abort(403 if m["status"] != "published" else 404)
     return m
 
@@ -15364,7 +15407,7 @@ def _draft_meeting_for_row(meeting_id):
 def yellow_view(site_id):
     """Yellow rows waiting in unpublished protocols: release a row, or delete it."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "protocols_edit", site_id):
         abort(403)
     # Old screen: yellow rows are decided on the one protocol screen, item by item.
     return redirect(url_for("protocol_desk", site_id=site_id))
@@ -15996,7 +16039,7 @@ def site_payments(site_id):
     chapters as read are shown for confirmation; then the chapters and their totals are shown as the invoice has them.
     The forecast ties chapters to the protocols' topics by itself, by the topics' names and their tasks' wording."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "money", site_id):
         abort(403)
     if request.method == "POST":
         if request.form.get("action") == "advances":
@@ -17077,7 +17120,7 @@ def invoice_changes(site_id, hist):
 @app.route("/sites/<int:site_id>/payments/refine", methods=["GET", "POST"])
 def invoice_refine(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "money_edit", site_id):
         abort(403)
     hist = approved_history(site_id)
     if not hist:
@@ -17169,7 +17212,7 @@ def plan_headline(pvp):
 @app.route("/sites/<int:site_id>/plan-vs-paid")
 def plan_vs_paid_page(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "money", site_id):
         abort(403)
     pvp = plan_vs_paid(site_id)
     procs = next_processes(site_id, pvp) if pvp else []
@@ -17238,7 +17281,7 @@ def _short_trade(label):
 @app.route("/sites/<int:site_id>/building-map", methods=["GET", "POST"])
 def building_map_page(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not role_caps.can(current_contact(), "money", site_id):
         abort(403)
     bm = building_map(site_id)
     b_sel, f_sel, ch_sel = (request.values.get("b", ""), request.values.get("f", ""), request.values.get("ch", ""))
@@ -17481,7 +17524,7 @@ def next_meeting_view(site_id):
 def supervisor_board(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     me = current_contact()
-    if not is_task_manager(me, site_id):
+    if not role_caps.can(me, "board", site_id):
         abort(403)
     tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
     today = dt.date.today().isoformat()
@@ -17704,7 +17747,7 @@ def site_bar(me, site_id):
     pos = schedule_position(site_id)
     if pos:
         n = len(pos["behind"])
-        pvp = url_for("plan_vs_paid_page", site_id=site_id) if is_task_manager(me, site_id) else ""
+        pvp = url_for("plan_vs_paid_page", site_id=site_id) if role_caps.can(me, "money", site_id) else ""
         out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
                     "small": f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
         if n:
@@ -17802,7 +17845,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
 
     sv = lambda f: url_for("site_view", site_id=site_id, f=f) + "#open-h"
     # one way in to the reminders, which cover both groups
-    remind_url = url_for("remind_view", site_id=site_id) if is_task_manager(me, site_id) else ""
+    remind_url = url_for("remind_view", site_id=site_id) if role_caps.can(me, "remind", site_id) else ""
     # What has a date comes first (the user, 27.12.2026): the target has passed, then the target is near.
     undated = undated_open(open_t, parked)
     groups = [{"key": "late", "title": "באיחור", "why": "היעד עבר, או שנכתב מיידי. הוותיקות קודם",
@@ -17853,7 +17896,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
                                  for k, n in n_who.most_common(TODAY_SHOWN)], "n": sum(n_who.values()), "more_url": sv("all")})
         groups.append({"key": "forecast", "title": "צפויים להיתקע", "why": "נושאים שהניבוי צופה שיחזרו תקועים לישיבה הבאה",
                        "topics": topics, "rows": [], "n": len(topics),
-                       "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h" if is_task_manager(me, site_id) else ""})
+                       "more_url": url_for("supervisor_board", site_id=site_id) + "#fc-h" if role_caps.can(me, "board", site_id) else ""})
     return groups
 
 
@@ -18104,6 +18147,7 @@ def admin_today_groups(me, today=None):
 plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
+role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])
 baskets.register(app, sys.modules[__name__])
 same_items.register(app, sys.modules[__name__])

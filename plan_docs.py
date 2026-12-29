@@ -135,14 +135,14 @@ def can_manage(me, site_id):
         return False
     if me["is_guest"]:
         return core._guest_sees(me, site_id)  # a one-hour guest sees the supervisor's view and changes nothing
-    return bool(me["is_admin"]) or any("plans" in core.role_sections(r, True, site_id) for r in core._roles_cached(me, site_id))
+    return core.role_caps.can(me, "plans_edit", site_id)
 
 
 def upload_disciplines(me, site_id):
     """The disciplines this person may upload in: all (None) for who manages the plans, else the ones assigned to them."""
     if can_manage(me, site_id):
         return None
-    if me is None or me["is_guest"] or not core.may_open(me, site_id, "plans_view"):
+    if me is None or me["is_guest"] or not core.role_caps.can(me, "plans_upload", site_id):
         return []
     return [r[0] for r in db().execute("SELECT discipline FROM plan_people WHERE site_id=? AND contact_id=? ORDER BY discipline",
                                        (site_id, me["id"]))]

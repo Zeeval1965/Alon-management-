@@ -1,7 +1,8 @@
-"""What each role may see and do on a site, shown to the administrator before a person is invited. Nothing is written
-by hand per role: every line asks the rules that open and refuse the screens themselves (access_decision), with the
-site's own permission rules, so the page cannot say something else than what happens."""
-from flask import abort, g, request, url_for
+"""What each role may see and do, and the switches that change it. Administrator only. The page shows the switches the
+application itself asks (role_caps), so it cannot say something else than what happens; a change holds for all the sites."""
+from flask import abort, flash, redirect, request, url_for
+
+import role_caps
 
 core = None  # the application module, set by register()
 
@@ -18,67 +19,37 @@ WHO = {
 }
 
 
-def _may(role, site_id, endpoint, method="GET"):
-    """The gate's own answer for a person with this one role on this site."""
-    fake = -1000 - list(WHO).index(role)
-    g.setdefault("_roles", {})[(fake, site_id)] = {role}
-    return core.access_decision({"id": fake, "is_admin": 0, "is_guest": 0}, endpoint, {"site_id": site_id}, method) is None
+def first_screen(roles, has):
+    """What opens after signing in, for these roles with these switches (as desk_kind and site_home_url decide)."""
+    if "tasks_edit" not in has and roles <= core.DESK_CONTRACTOR_ROLES | core.DESK_CONSULTANT_ROLES:
+        return "\"שולחן העבודה שלי\""
+    return "מסך \"היום\"" if "today" in has else "לוח הבקרה של האתר" if "tasks" in has else "\"הפריטים שלי\""
+
+
+def _note(cap, has):
+    if cap == "index" and "tasks_edit" not in has:
+        return "רק מה שנוגע לתפקיד או לאדם עצמו"
+    if cap == "comment" and "tasks_edit" not in has:
+        return "רק במשימה שמשויכת לאדם. ההערה נשלחת למפקח"
+    if cap == "plans_upload" and "plans_edit" not in has:
+        return "רק למי שהוגדר לו מקצוע בהגדרות התוכניות"
+    return ""
 
 
 def abilities(role, site_id):
-    """{"first": the first screen, "see": [(label, allowed, note)], "do": [(label, allowed, note)]}"""
-    def sees(endpoint):
-        return _may(role, site_id, endpoint)
-
-    def does(endpoint):
-        return _may(role, site_id, endpoint, "POST")
-    manager, lead = does("task_status"), role in core.SITE_LEAD_ROLES
-    home = manager or role == core.PM_DEV  # as in sees_home
-    desk = not manager and role in core.DESK_CONTRACTOR_ROLES | core.DESK_CONSULTANT_ROLES
-    plans = sees("plans_view")
-    see = [
-        ("כל המשימות של האתר, כולל של אחרים", sees("site_search"), ""),
-        ("אינדקס ההחלטות", sees("recipient_file"), "" if manager else "רק מה שנוגע אליו"),
-        ("סיכומי נושא", sees("topic_summaries_view"), ""),
-        ("רישום ההחלטות לפי נושא", sees("decisions_view"), ""),
-        ("תוכניות", plans, ""),
-        ("התקדמות לפי קומה ושלב", sees("progress_view"), ""),
-        ("פרוטוקולים", sees("site_protocols"), "" if does("meeting_review") else "כולל כאלה שעוד לא אושרו"),
-        ("דוחות פיקוח", sees("supervision_view"), ""),
-        ("מסך \"היום\"", home, ""),
-        ("חשבונות, לוח זמנים ומפת בניינים", sees("site_payments"), ""),
-        ("לוח בקרה מפקח", sees("supervisor_board"), ""),
-        ("שמות אנשי הקשר והתפקידים שלהם", sees("site_contacts"), ""),
-        ("כתובות המייל של אנשי הקשר", role in core.EMAIL_ROLES, ""),
-        ("מספרי הטלפון של אנשי הקשר", lead, ""),
-    ]
-    do = [
-        ("הוספת הערה למשימה", True, "" if manager else "רק במשימה שמשויכת אליו. ההערה נשלחת למפקח"),
-        ("שינוי סטטוס, יעד ואחראי של משימה", manager, ""),
-        ("סגירה ומחיקה של משימות", does("closure_bulk"), ""),
-        ("קליטה ואישור של פרוטוקולים", does("meeting_review"), ""),
-        ("רישום החלטות", does("decisions_view"), ""),
-        ("העלאת תוכניות", does("plan_decide") or plans, "" if does("plan_decide") else "רק אם הוגדר לו מקצוע בהגדרות התוכניות"),
-        ("אישור תוכניות והכרעה בשאלות עליהן", does("plan_decide"), ""),
-        ("העלאת דוחות פיקוח", does("supervision_view"), ""),
-        ("עדכון התקדמות", does("progress_view"), ""),
-        ("העלאת חשבונות", does("site_payments"), ""),
-        ("תזכורות לאחראים", does("remind_opened"), ""),
-        ("עריכת אנשי קשר", lead, ""),
-        ("הזמנת אנשים וקביעת הרשאות", False, ""),
-    ]
-    return {"first": "שולחן העבודה שלי" if desk else "מסך \"היום\"" if home else "לוח הבקרה של האתר", "see": see, "do": do}
+    """{"first": the first screen, "see": [(switch, label, on, note)], "do": [(switch, label, on, note)]}"""
+    has = role_caps.caps_of(role, site_id)
+    return {"first": first_screen({role}, has),
+            **{kind: [(c, label, c in has, _note(c, has)) for c, label in rows] for kind, rows in (("see", role_caps.SEE), ("do", role_caps.DO))}}
 
 
 def in_short(role, site_id):
     """One role in two lines, beside the role picker of the contacts page."""
-    a = abilities(role, site_id)
-    short = {"כל המשימות של האתר, כולל של אחרים": "משימות", "אינדקס ההחלטות": "החלטות", "תוכניות": "תוכניות",
-             "התקדמות לפי קומה ושלב": "התקדמות", "פרוטוקולים": "פרוטוקולים", "דוחות פיקוח": "דוחות פיקוח",
-             "חשבונות, לוח זמנים ומפת בניינים": "חשבונות"}
-    manager = dict((x[0], x[1]) for x in a["do"])["שינוי סטטוס, יעד ואחראי של משימה"]
-    return {"see": ", ".join(short[x[0]] for x in a["see"] if x[1] and x[0] in short),
-            "do": "עורך משימות" if manager else "רק הערה על משימה שלו"}
+    has = role_caps.caps_of(role, site_id)
+    short = {"tasks": "משימות", "index": "החלטות", "plans": "תוכניות", "progress": "התקדמות", "protocols": "פרוטוקולים",
+             "supervision": "דוחות פיקוח", "money": "חשבונות"}
+    return {"see": ", ".join(v for k, v in short.items() if k in has),
+            "do": "עורך משימות" if "tasks_edit" in has else "רק הערה על משימה שלו" if "comment" in has else "צפייה בלבד"}
 
 
 TPL = """
@@ -88,43 +59,87 @@ TPL = """
 .rv .pick a[aria-current]{background:var(--brand);color:#fff;border-color:var(--brand);font-weight:700}
 .rv .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:14px;align-items:start}
 .rv section{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px}.rv section h3{margin:0 0 6px;font-size:1.0625rem}
-.rv ul{list-style:none;margin:0;padding:0}.rv li{display:flex;gap:10px;padding:8px 0;border-top:1px solid #EEF0F3}.rv li:first-child{border-top:0}
-.rv li>b{flex:none;width:1.25rem;text-align:center}.rv .y>b{color:#1B5E20}.rv .n{color:#5B6470}.rv .n>b{color:#9B1C1C}.rv li small{display:block;color:#8A4B00;font-size:.875rem}
+.rv .sw{display:flex;gap:12px;align-items:center;min-height:44px;padding:4px 0;border-top:1px solid #EEF0F3;cursor:pointer}.rv h3+.sw{border-top:0}
+.rv .sw>span{flex:1}.rv .sw small{display:block;color:#8A4B00;font-size:.875rem}.rv .sw.lock{cursor:default;color:#5B6470}
+.rv .sw input{appearance:none;-webkit-appearance:none;flex:none;box-sizing:border-box;width:2.75rem;height:1.5rem;min-height:0;margin:0;padding:0;border:2px solid #6B7480;border-radius:999px;background:#fff;position:relative;cursor:pointer}
+.rv .sw input::after{content:"";position:absolute;top:50%;inset-inline-start:.1875rem;width:.9375rem;height:.9375rem;border-radius:50%;background:#6B7480;transform:translateY(-50%)}
+.rv .sw input:checked{background:#1E7A46;border-color:#1E7A46}.rv .sw input:checked::after{inset-inline-start:auto;inset-inline-end:.1875rem;background:#fff}
+.rv .sw input:focus-visible{outline:3px solid #1E6FD9;outline-offset:2px}.rv .sw.ch{background:#FFF6E0;box-shadow:0 0 0 6px #FFF6E0}
+.rv .bar{position:sticky;bottom:0;z-index:5;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin:14px 0;box-shadow:0 -4px 14px rgba(0,0,0,.08);display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.rv .bar p{margin:0;flex:1 1 16rem}.rv .bar button{min-height:44px}
+@media(max-width:640px){.rv .bar.on{position:fixed;inset-inline:0;bottom:0;margin:0;border-radius:14px 14px 0 0}.rv:has(.bar.on){padding-bottom:9rem}.rv .bar button{width:100%}.rv .bar p{flex-basis:100%;max-height:30vh;overflow:auto}}
 .rv table td,.rv table th{text-align:center}.rv table td:first-child,.rv table th:first-child{text-align:right;min-width:11rem}
 </style>
 <div class="rv">
-<p class="note">כך ההרשאות פועלות עכשיו באתר {{ s['name'] }}. כל אדם מקבל אותן רק באתרים שנפתחו לו.</p>
+<p class="note">מה כל תפקיד רואה ובמה הוא יכול לטפל. מנהל המערכת מדליק ומכבה כל שורה, והשינוי חל על התפקיד <b>בכל האתרים</b>. כל אדם נכנס רק לאתרים שנפתחו לו.</p>
 <nav class="pick" aria-label="בחירת תפקיד">{% for r, label in roles %}<a href="{{ url_for('role_view', site_id=s['id'], role=r) }}"{% if r == role %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
 <h2 style="margin:0">{{ labels[role] }}</h2>
-<p style="margin:4px 0 14px">{{ who }} אחרי הכניסה נפתח לו: <b>{{ a.first }}</b>.</p>
+<p style="margin:4px 0 14px">{{ who }} אחרי הכניסה נפתח: <b>{{ a.first }}</b>.</p>
+{% if differs %}<p class="flash">באתרים אחרים נשמרו בעבר הרשאות שונות לתפקיד הזה ({{ differs|join(', ') }}). שמירה כאן תשווה אותן לטבלה הזו.</p>{% endif %}
+<form method="post" id="rvf"><input type="hidden" name="role" value="{{ role }}">
 <div class="two">
-{% for title, items in (('מה רואה', a.see), ('במה יכול לטפל', a.do)) %}<section><h3>{{ title }}</h3><ul>
-{% for label, ok, note in items|sort(attribute='1', reverse=True) %}<li class="{{ 'y' if ok else 'n' }}"><b aria-label="{{ 'כן' if ok else 'לא' }}">{{ '✓' if ok else '✕' }}</b><span>{{ label }}{% if ok and note %}<small>{{ note }}</small>{% endif %}</span></li>{% endfor %}</ul></section>{% endfor %}
+{% for title, items in (('מה רואה', a.see), ('במה יכול לטפל', a.do)) %}<section><h3>{{ title }}</h3>
+{% for cap, label, on, note in items %}<label class="sw"><input type="checkbox" role="switch" name="cap" value="{{ cap }}"{% if on %} checked{% endif %}><span><span class="t">{{ label }}</span>{% if note %}<small>{{ note }}</small>{% endif %}</span></label>
+{% endfor %}{% if loop.last %}<div class="sw lock"><span>הזמנת אנשים וקביעת הרשאות<small style="color:inherit">מנהל המערכת בלבד</small></span></div>{% endif %}</section>{% endfor %}
 </div>
-<details style="margin-top:16px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span><b>השוואה בין כל התפקידים</b></span></summary>
+<div class="bar"><p id="rvs" role="status">לא שונה דבר.</p><button class="primary">שמירה לכל האתרים</button></div>
+</form>
+{% if changed %}<form method="post"><input type="hidden" name="role" value="{{ role }}"><button class="secondary" name="reset" value="1" style="min-height:44px">החזרת {{ labels[role] }} לברירת המחדל</button></form>{% endif %}
+<details style="margin-top:16px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span><b>ההזמנה שנשלחת לתפקיד הזה</b></span></summary>
+<section style="white-space:pre-line;overflow-wrap:anywhere">{{ invitation }}</section></details>
+<details style="margin-top:8px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span><b>השוואה בין כל התפקידים</b></span></summary>
 {% for title, kind in (('מה רואה', 'see'), ('במה יכול לטפל', 'do')) %}<h3>{{ title }}</h3>
 <table><tr><th></th>{% for r, label in roles %}<th>{{ label }}</th>{% endfor %}</tr>
-{% for i in range(a[kind]|length) %}<tr><td>{{ a[kind][i][0] }}</td>{% for r, _ in roles %}{% set x = every[r][kind][i] %}<td>{{ ('חלקי' if x[2] and i != skip.get(kind) else '✓') if x[1] else '–' }}</td>{% endfor %}</tr>{% endfor %}</table>{% endfor %}
+{% for i in range(a[kind]|length) %}<tr><td>{{ a[kind][i][1] }}</td>{% for r, _ in roles %}{% set x = every[r][kind][i] %}<td>{{ ('חלקי' if x[3] else '✓') if x[2] else '–' }}</td>{% endfor %}</tr>{% endfor %}</table>{% endfor %}
 </details>
-<p class="note" style="margin-top:14px">מנהל המערכת רואה ומטפל בהכול, בכל האתרים. לשינוי מה שתפקיד רואה באתר הזה: <a href="{{ url_for('site_role_permissions', site_id=s['id']) }}">הרשאות לפי תפקיד</a>.</p>
 <p><a href="{{ url_for('site_contacts', site_id=s['id']) }}">לאנשי הקשר ולהזמנה</a></p></div>
+<script>
+(function(){var needs={{ needs|tojson }},f=document.getElementById("rvf"),out=document.getElementById("rvs"),box={};
+f.querySelectorAll('input[name=cap]').forEach(function(x){box[x.value]=x;});
+function on(c){(needs[c]||[]).forEach(function(n){if(!box[n].checked){box[n].checked=true;on(n);}});}
+function off(c){Object.keys(needs).forEach(function(k){if(needs[k].indexOf(c)>=0&&box[k].checked){box[k].checked=false;off(k);}});}
+function show(){var a=[],z=[];Object.keys(box).forEach(function(c){var x=box[c],l=x.closest("label"),d=x.checked!==x.defaultChecked;
+l.classList.toggle("ch",d);if(d)(x.checked?a:z).push(l.querySelector(".t").textContent);});
+out.textContent=(a.length?"ייפתח: "+a.join(", ")+". ":"")+(z.length?"ייסגר: "+z.join(", ")+".":"")||"לא שונה דבר.";out.parentNode.classList.toggle("on",a.length+z.length>0);return a.length+z.length;}
+f.addEventListener("change",function(e){if(e.target.name==="cap"){(e.target.checked?on:off)(e.target.value);show();}});
+var sent=false;f.addEventListener("submit",function(){sent=true;});
+addEventListener("pageshow",show);addEventListener("beforeunload",function(e){if(!sent&&show())e.preventDefault();});})();
+</script>
 """
 
 
 def role_view(site_id):
     """Administrator only (not in SECTION_OF)."""
+    if not core.current_contact()["is_admin"]:
+        abort(403)
     s = core.db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     labels = dict(core.SYSTEM_ROLE_LABELS)
+    if request.method == "POST":
+        role = request.form.get("role")
+        if role not in labels:
+            abort(400)
+        want = {c for c in role_caps.ALL if role_caps.default(role, c)} if request.form.get("reset") else \
+            role_caps.settle(role_caps.caps_of(role, site_id), set(request.form.getlist("cap")) & set(role_caps.ALL))
+        changed = role_caps.save(role, want)
+        words = " ".join(f"{w}: {', '.join(x)}." for w, x in (("נפתח", [n for n, on in changed if on]), ("נסגר", [n for n, on in changed if not on])) if x)
+        if changed:
+            for (other,) in core.db().execute("SELECT id FROM sites").fetchall():
+                core.audit(other, "שינוי הרשאות", f"{labels[role]}, בכל האתרים. {words}")
+        core.db().commit()
+        flash(f"נשמר ל{labels[role]}, בכל האתרים. {words}" if changed else "לא שונה דבר.")
+        return redirect(url_for("role_view", site_id=site_id, role=role))
     role = request.args.get("role")
     role = role if role in labels else core.SYSTEM_ROLE_LABELS[0][0]
     every = {r: abilities(r, site_id) for r in labels}
-    # a note that only adds to a full ✓ (protocols that wait for approval are seen as well) is not "partly"
-    skip = {"see": [x[0] for x in every[role]["see"]].index("פרוטוקולים")}
-    return core.page("מה כל תפקיד רואה ועושה - " + s["name"], TPL, s=s, roles=core.SYSTEM_ROLE_LABELS, labels=labels, role=role,
-                     who=WHO[role], a=every[role], every=every, skip=skip, url_for=url_for)
+    here = role_caps.caps_of(role, site_id)
+    return core.page("מה כל תפקיד רואה ועושה", TPL, s=s, roles=core.SYSTEM_ROLE_LABELS, labels=labels, role=role,
+                     who=WHO[role], a=every[role], every=every, needs=role_caps.NEEDS,
+                     differs=[x["name"] for x in core.db().execute("SELECT id, name FROM sites ORDER BY id") if role_caps.caps_of(role, x["id"]) != here],
+                     changed=here != {c for c in role_caps.ALL if role_caps.default(role, c)},
+                     invitation=core.sample_invitation(role, s["name"]), url_for=url_for)
 
 
 def register(app, module):
     global core
     core = module
-    app.add_url_rule("/sites/<int:site_id>/roles", "role_view", role_view)
+    app.add_url_rule("/sites/<int:site_id>/roles", "role_view", role_view, methods=["GET", "POST"])
