@@ -87,6 +87,21 @@ class TasksPageTests(AppTestCase):
         for words in ("להזמין לוח ראשי", "הלוח יוצב במרתף", "לוח שהוצג בישיבה", "לוח שממתין לאישור"):
             self.assertIn(words, h)
 
+    def test_other_forms_of_the_word_are_found_after_the_word_itself(self):
+        with A.app.app_context():
+            d = A.db()
+            for no, text in (("s1", "צלונים נסתרים בפנטהאוז"), ("s2", "פתרון לצאלונים ברשימות"), ("s3", "לעדכן את הרשימות " * 12 + "חלון עם צאלון כלוא")):
+                d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,?,'אדריכל',?,'בוצע')", (no, text))
+            d.commit()
+        h = self.html({"q": "צאלון"})
+        self.assertIn("<mark>צלונים</mark>", h)
+        self.assertLess(h.index("<mark>צאלון</mark> כלוא"), h.index("נסתרים"))  # as typed comes first
+        self.assertIn("ברשימות", h)
+        row = h[h.index("<b>"):h.index("</b>")]
+        self.assertTrue(row.startswith("<b>… "), row)       # a long text opens near the found word
+        self.assertLess(row.index("<mark>"), 60)
+        self.assertIn("כלוא", self.html({"q": "צאלונים כלואים"}))
+
     def test_a_draft_is_not_found_by_whoever_may_not_see_drafts(self):
         for who in ("owner@test", "cons@test"):
             h = re.sub(r"</?mark>", "", self.html({"q": "לוח"}, who))

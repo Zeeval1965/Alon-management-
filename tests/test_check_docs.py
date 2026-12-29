@@ -232,7 +232,7 @@ class Documents(AppTestCase):
             self.assertNotIn("רשימת נגרות", page, url)
         for url in urls[:3]:
             self.assertIn("לתקן אריח שבור", self.html(url), url)
-        self.assertIn("רשימת נגרות", self.html("/sites/1/search?q=05B"))  # looked for by its words, it is found
+        self.assertIn("<mark>05B</mark>: בטבלה", self.html("/sites/1/search?q=05B"))  # looked for by its words, it is found
         self.assertIn("רשימת נגרות", self.html("/sites/1/plans?show=ask"))
         with A.app.app_context():  # a person wrote in it: it is a task like any other
             A.db().execute("UPDATE tasks SET text=text || ' דיברתי עם האדריכל' WHERE public_no<>'z9'")

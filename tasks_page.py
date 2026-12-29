@@ -4,6 +4,7 @@ the protocols write are often who handles ("אדריכל", "קבלן") and not w
 read from the wording. A search looks at
 everything at once: tasks, decisions and rows of protocols. A row opens the task card, where every action is."""
 import json
+import re
 
 from flask import abort, request, url_for
 
@@ -12,6 +13,9 @@ core = None  # app.py, set by register()
 NO_TRADE = "תחום לא זוהה"
 VIEWS = {"done": "", "open": "", "repeat3": "חזרו 3 פעמים ומעלה", "repeat2": "חזרו פעמיים ומעלה", "aged": "פתוחות מעל 30 יום",
          "info": "לידיעה", "awaiting": "ממתינות לאישור"}
+CUT = 90  # a search result opens near the found word when that word stands further in than this many letters
+OPEN, DONE, INFO, DECISIONS = "משימות פתוחות", "הושלמו", "לידיעה", "החלטות"  # the headings of a search's results
+PROTOCOLS, DRAFTS, PARTLY = "סעיפים בפרוטוקולים", "בפרוטוקולים שעוד לא פורסמו", "מתאים לחלק מהמילים"
 FIRST = 20  # results of one kind that show before 'עוד'
 
 
@@ -62,35 +66,54 @@ def _by_trade(rows):
 
 
 def _found(site_id, me, tasks, q, topic_of):
-    """Everything on the site that holds the words: [(title, kind, rows)], only what this person may see."""
+    """Everything on the site that speaks of what was typed (search_engine.free_search), only what this person may
+    see: ([(title, rows)], the search's result). Rows with only some of the words stand last, together."""
     d, se = core.db(), core.search_engine
-    terms, words = core.search_terms(q), core.approved_equivalents(site_id, kind="word")
-    hit = lambda parts: se.matches(terms, se.haystack(parts, words), words)
+    words = core.approved_equivalents(site_id, kind="word")
     history = core._task_history(site_id)
     open_names, closed_names = set(core.task_status_names("open")), set(core.task_status_names("closed"))
-    rows = _rows(site_id, [t for t in tasks if hit(core.task_search_parts(t, history))], topic_of)
-    rows.sort(key=lambda r: (not r["late"], r["t"]["target_date"] or "9999", r["id"]))
-    out = [("משימות פתוחות", "task", [r for r in rows if r["t"]["status"] in open_names]),
-           ("הושלמו", "task", [r for r in rows if r["t"]["status"] in closed_names]),
-           ("לידיעה", "task", [r for r in rows if r["t"]["status"] not in open_names | closed_names])]
     seen = {text.strip() for lines in history.values() for _, text in lines}  # a line that a task already shows
-    out.append(("החלטות", "line", [
-        {"text": x["text"] or "", "sub": " · ".join(p for p in (x["topic"], x["decided_on"], x["source"]) if p), "url": ""}
-        for x in d.execute("SELECT * FROM decisions WHERE site_id=? ORDER BY decided_on DESC, id DESC", (site_id,)).fetchall()
-        if (x["text"] or "").strip() not in seen and hit([x[k] for k in ("topic", "text", "source", "decided_on")])]))
+    rows, texts = [], []
+
+    def add(row, title, parts):
+        rows.append(dict(row, title=title))
+        texts.append(se.haystack(parts, words))
+
+    for r in _rows(site_id, tasks, topic_of):
+        st = r["t"]["status"]
+        add(dict(r, kind="task"), OPEN if st in open_names else DONE if st in closed_names else INFO, core.task_search_parts(r["t"], history))
+    for x in d.execute("SELECT * FROM decisions WHERE site_id=? ORDER BY decided_on DESC, id DESC", (site_id,)).fetchall():
+        if (x["text"] or "").strip() not in seen:
+            add({"kind": "line", "text": x["text"] or "", "url": "", "sub": " · ".join(p for p in (x["topic"], x["decided_on"], x["source"]) if p)},
+                DECISIONS, [x[k] for k in ("topic", "text", "source", "decided_on")])
     # rows of published protocols are found by everyone who has this page, as before; a protocol opens only for whoever reads protocols
-    drafts, opens, lines, waiting = core.sees_drafts(me, site_id), core.may_open(me, site_id, "site_protocol_search"), [], []
+    drafts, opens = core.sees_drafts(me, site_id), core.may_open(me, site_id, "site_protocol_search")
     for m in d.execute("SELECT * FROM meetings WHERE site_id=? ORDER BY id DESC", (site_id,)).fetchall():
         draft = m["status"] != "published"
         if draft and not drafts:
             continue
         for r in json.loads(m["staged_rows"] or "[]"):
             text = (r.get("task") or "").strip()
-            if (draft or text not in seen) and hit([str(r.get(k) or "") for k in ("number", "topic", "task", "target", "meeting_date", "subject")]):
-                sub = " · ".join(p for p in (r.get("topic"), core.protocol_title(m), m["meeting_date"]) if p)
-                (waiting if draft else lines).append({"text": text, "sub": sub, "url": url_for("meeting_view", meeting_id=m["id"]) if opens else ""})
-    out += [("סעיפים בפרוטוקולים", "line", lines), ("בפרוטוקולים שעוד לא פורסמו", "line", waiting)]
-    return [x for x in out if x[2]], terms
+            if draft or text not in seen:
+                add({"kind": "line", "text": text, "url": url_for("meeting_view", meeting_id=m["id"]) if opens else "",
+                     "sub": " · ".join(p for p in (r.get("topic"), core.protocol_title(m), m["meeting_date"]) if p)},
+                    DRAFTS if draft else PROTOCOLS, [str(r.get(k) or "") for k in ("number", "topic", "task", "target", "meeting_date", "subject")])
+    res = se.free_search(q, texts, words)
+    order = lambda i: (-res["found"][i][1], not rows[i].get("late"), (rows[i]["t"]["target_date"] or "9999") if "t" in rows[i] else "9999", i)
+    sections = {title: [] for title in (OPEN, DONE, INFO, DECISIONS, PROTOCOLS, DRAFTS, PARTLY)}
+    for i in sorted(res["found"], key=order):
+        rows[i]["text"] = _from_the_word(rows[i]["text"], res["marks"])
+        sections[rows[i]["title"] if res["found"][i][0] else PARTLY].append(rows[i])
+    return [x for x in sections.items() if x[1]], res
+
+
+def _from_the_word(text, marks):
+    """A long text from a little before the first found word, so that the three lines a result shows hold it."""
+    m = re.search("|".join(re.escape(v) for t in marks for v in core.search_engine.variants(t)) or "$", text, re.I)
+    if not m or m.start() <= CUT or m.start() == len(text):
+        return text
+    start = text.rfind(" ", 0, m.start() - 30) + 1
+    return "… " + text[start:]
 
 
 def view(site_id):
@@ -106,8 +129,8 @@ def view(site_id):
     ctx = dict(s=s, q=q, view=show, who=who, nobody=nobody, topic=topic, hl=core.highlight, first=FIRST,
                here=request.full_path.rstrip("?"), pdf=core.may_open(me, site_id, "site_tasks_pdf"))
     if q:
-        found, terms = _found(site_id, me, every, q, topic_of)
-        return core.page("משימות - " + s["name"], TPL, found=found, terms=terms, chips=[], groups=[], people=[], filters=0, **ctx)
+        found, res = _found(site_id, me, every, q, topic_of)
+        return core.page("משימות - " + s["name"], TPL, found=found, terms=res["marks"], res=res, chips=[], groups=[], people=[], filters=0, **ctx)
 
     # what only asks about a plan is on the plans page; it is still found by its words
     rows = _rows(site_id, core.outside_plans(site_id, every), topic_of)
@@ -172,15 +195,16 @@ main>.crumbs{display:none}main>h1{position:absolute;width:1px;height:1px;overflo
 @media (min-width:900px){a.tp-r{display:grid;grid-template-columns:minmax(0,1fr) 22rem;gap:16px;align-items:center}a.tp-r small{margin:0}}
 </style>
 {% macro task(r, topic) %}<a class="tp-r" href="{{ url_for('task_view', task_id=r.id, next=here) }}"><b>{{ hl(r.text, terms) }}</b><small>{% if r.due %}<span{% if r.late %} class="late"{% endif %}>{{ r.due }}</span> · {% endif %}{% if topic and r.topic %}{{ hl(r.topic, terms) }} · {% endif %}{{ hl(r.who, terms) if r.who else 'בלי אחראי' }}{% if r.status %} · {{ r.status }}{% endif %} · <span class="no">{{ r.t['public_no']|pubno }}</span></small></a>{% if terms %}{{ merged_tree(r.id) }}{% endif %}{% endmacro %}
-{% macro found_row(kind, r) %}{% if kind == 'task' %}{{ task(r, true) }}{% elif r.url %}<a class="tp-r" href="{{ r.url }}"><b>{{ hl(r.text, terms) }}</b><small>{{ hl(r.sub, terms) }}</small></a>{% else %}<div class="tp-r"><b>{{ hl(r.text, terms) }}</b><small>{{ hl(r.sub, terms) }}</small></div>{% endif %}{% endmacro %}
+{% macro found_row(r) %}{% if r.kind == 'task' %}{{ task(r, true) }}{% elif r.url %}<a class="tp-r" href="{{ r.url }}"><b>{{ hl(r.text, terms) }}</b><small>{{ hl(r.sub, terms) }}</small></a>{% else %}<div class="tp-r"><b>{{ hl(r.text, terms) }}</b><small>{{ hl(r.sub, terms) }}</small></div>{% endif %}{% endmacro %}
 <div class="tp">
 <div class="tp-s"><form method="get" action="{{ url_for('site_search', site_id=s['id']) }}" role="search"><input type="search" name="q" value="{{ q }}" maxlength="200" enterkeyhint="search" aria-label="חיפוש במשימות, בהחלטות ובפרוטוקולים" placeholder="חיפוש בכל האתר"><button class="primary">חיפוש</button></form>
 {% if pdf %}<details class="tp-m"><summary aria-label="עוד פעולות">⋯</summary><div><a href="{{ url_for('site_tasks_pdf', site_id=s['id']) }}" download>ייצוא כל המשימות ל-PDF</a></div></details>{% endif %}</div>
 {% if q %}
 <div class="tp-c"><a href="{{ url_for('site_search', site_id=s['id']) }}">ניקוי החיפוש ✕</a></div>
-{% for title, kind, rows in found %}<h2>{{ title }} <span>{{ rows|length }}</span></h2>
-<div class="tp-l">{% for r in rows[:first] %}{{ found_row(kind, r) }}{% endfor %}{% if rows|length > first %}<details class="tp-x"><summary>עוד {{ rows|length - first }}</summary>{% for r in rows[first:] %}{{ found_row(kind, r) }}{% endfor %}</details>{% endif %}</div>
-{% else %}<p>לא נמצא דבר על "{{ q }}". אפשר לנסות מילה אחת או חלק ממילה.</p>{% endfor %}
+{% for typed, forms in res.guessed.items() %}<p>"{{ typed }}" לא נמצאה באתר. חיפשנו במקומה: {{ forms[:4]|join(', ') }}.</p>{% endfor %}{% if res.missing and found %}<p>לא נמצא באתר: {{ res.missing|join(', ') }}. התוצאות הן לשאר המילים.</p>{% endif %}
+{% for title, rows in found %}<h2>{{ title }} <span>{{ rows|length }}</span></h2>
+<div class="tp-l">{% for r in rows[:first] %}{{ found_row(r) }}{% endfor %}{% if rows|length > first %}<details class="tp-x"><summary>עוד {{ rows|length - first }}</summary>{% for r in rows[first:] %}{{ found_row(r) }}{% endfor %}</details>{% endif %}</div>
+{% else %}<p>לא נמצא דבר על "{{ q }}". אפשר לנסות מילה אחרת.</p>{% endfor %}
 {% else %}
 <div class="tp-b"><nav class="tp-t" aria-label="רשימות המשימות">{% for label, url, n, on in tabs %}<a href="{{ url }}"{% if on %} class="on" aria-current="page"{% endif %}>{{ label }} <span>{{ n }}</span></a>{% endfor %}</nav>
 <button type="button" aria-expanded="false" aria-controls="tp-f"{% if filters %} class="on"{% endif %} onclick="var f=document.getElementById('tp-f');f.hidden=!f.hidden;this.setAttribute('aria-expanded',!f.hidden)">סינון{% if filters %} {{ filters }}{% endif %}</button>
