@@ -1,6 +1,10 @@
 """Opening a login from the site's contacts table: the administrator gives a contact a first password, which is
 emailed to them; at the first sign-in they must choose their own."""
+import os
+import re
+import smtplib
 from unittest import mock
+from urllib.parse import unquote
 
 from test_app import AppTestCase
 import app as A
@@ -228,3 +232,103 @@ class FirstLoginTests(AppTestCase):
         h = self.login("sup@test").get("/")  # an existing user, no invitation
         h = self.login("admin@test").get("/admin").get_data(as_text=True)
         self.assertIn("אף משתמש שהוזמן לא נכנס לראשונה", h)
+
+
+class InviteDeliveryTests(AppTestCase):
+    """The invitation reaches the person: by mail once the administrator turned it on with a test mail, else passed on
+    by hand in WhatsApp or the administrator's own mail."""
+    BOX = {"GMAIL_USER": "box@test", "GMAIL_APP_PASSWORD": "pw"}
+
+    def setUp(self):
+        super().setUp()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GMAIL_", "APP_MAIL_"))}
+        p = mock.patch.dict(os.environ, {**env, **self.BOX}, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        with A.app.app_context():
+            d = A.db()
+            self.ids = []
+            for n, mobile in (("אבי", "052-1234567"), ("בני", "")):
+                cid = d.execute("INSERT INTO contacts(email, first_name, mobile) VALUES (?,?,?)", (f"p{len(self.ids)}@test", n, mobile)).lastrowid
+                d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (1,?,'קבלן')", (cid,))
+                self.ids.append(cid)
+            d.commit()
+
+    def invite(self):
+        return self.login("admin@test").post("/sites/1/contacts/invite", data={"ids": [str(i) for i in self.ids]}).get_data(as_text=True)
+
+    def switch_on(self):
+        return self.login("admin@test").post("/sites/1/contacts/invite-mail", follow_redirects=True).get_data(as_text=True)
+
+    def test_off_nothing_sent_and_passed_on_by_hand(self):
+        with mock.patch("mail_sender.smtplib.SMTP_SSL") as smtp:
+            h = self.invite()
+        smtp.assert_not_called()
+        self.assertEqual(h.count("https://wa.me/972521234567?text="), 1)
+        self.assertIn("אין מספר נייד", h)
+        for i in (0, 1):
+            link = re.search(rf'href="(mailto:p{i}@test[^"]+)"', h).group(1)
+            self.assertLess(len(link), 1900)  # longer is cut by mail programs on a computer
+            pw = unquote(link).split("סיסמה ראשונה: ")[1].split("\r\n")[0]
+            r = A.app.test_client().post("/login", data={"email": f"p{i}@test", "password": f" {pw} "})  # copied with spaces
+            self.assertTrue(r.headers["Location"].endswith("/change-password"))
+
+    def test_switch_on_sends_test_mail_then_invitations(self):
+        with mock.patch("mail_sender.smtplib.SMTP_SSL") as smtp:
+            h = self.switch_on()
+            send = smtp.return_value.__enter__.return_value.send_message
+            self.assertEqual([c[0][0]["To"] for c in send.call_args_list], ["admin@test"])
+            self.assertIn("ההזמנות נשלחות במייל", h)
+            h = self.invite()
+            self.assertEqual([c[0][0]["To"] for c in send.call_args_list][1:], ["p0@test", "p1@test"])
+        self.assertIn("✓ נשלח", h)
+        self.assertNotIn("wa.me", h)
+
+    def test_queued_notices_stay_off(self):
+        import mail_sender
+        with mock.patch("mail_sender.smtplib.SMTP_SSL"):
+            self.switch_on()
+            self.assertEqual(mail_sender.deliver("x@test", "s", "b"), ("dry_run", None))
+
+    def test_failed_test_mail_leaves_it_off(self):
+        with mock.patch("mail_sender.smtplib.SMTP_SSL") as smtp:
+            smtp.return_value.__enter__.return_value.login.side_effect = smtplib.SMTPAuthenticationError(535, b"no")
+            h = self.switch_on()
+        self.assertIn("סיסמת האפליקציה", h)
+        self.assertIn("הפעלת הזמנות במייל", h)
+        os.environ.pop("GMAIL_USER")
+        self.assertIn("חסרים ב-Render", self.switch_on())
+
+    def test_gmail_unreachable_tried_once(self):
+        with mock.patch("mail_sender.smtplib.SMTP_SSL"):
+            self.switch_on()
+        with mock.patch("mail_sender.smtplib.SMTP_SSL", side_effect=TimeoutError) as smtp:
+            h = self.invite()
+        self.assertEqual(smtp.call_count, 1)
+        self.assertEqual(h.count("לא נשלח: השרת לא הצליח להתחבר"), 2)
+
+    def test_switch_admin_only(self):
+        self.assertEqual(self.login("sup@test").post("/sites/1/contacts/invite-mail").status_code, 403)
+        self.assertNotIn("invite-mail", self.login("sup@test").get("/sites/1/contacts").get_data(as_text=True))
+
+    def test_job_title_is_not_a_role(self):
+        """A job title from a contacts file gives almost no access: a system role is picked before the invitation."""
+        cid = self.ids[0]
+        with A.app.app_context():
+            A.db().execute("UPDATE memberships SET site_role='מהנדס ביצוע' WHERE contact_id=?", (cid,))
+            A.db().commit()
+        admin = self.login("admin@test")
+        h = admin.post("/sites/1/contacts/invite", data={"ids": [str(cid)]}).get_data(as_text=True)
+        self.assertIn("לא נבחר תפקיד במערכת", h)
+        h = admin.post(f"/sites/1/contacts/{cid}/login", follow_redirects=True).get_data(as_text=True)
+        self.assertIn("לא נבחר תפקיד במערכת", h)
+        with A.app.app_context():
+            self.assertIsNone(A.db().execute("SELECT password_hash FROM contacts WHERE id=?", (cid,)).fetchone()[0])
+        h = admin.post(f"/sites/1/contacts/{cid}/login", data={f"sysrole_{cid}": A.PM_CON}).get_data(as_text=True)
+        self.assertIn(A.PM_CON, h)
+        pw = unquote(re.search(r'href="(mailto:[^"]+)"', h).group(1)).split("סיסמה ראשונה: ")[1].split("\r\n")[0]
+        c = A.app.test_client()
+        c.post("/login", data={"email": "p0@test", "password": pw})
+        c.post("/change-password", data={"new": "my-own-pass", "again": "my-own-pass"})
+        self.assertEqual(c.get("/desk").status_code, 200)
+        self.assertEqual(c.get("/sites/1").status_code, 200)
