@@ -161,7 +161,7 @@ main>.crumbs{display:none}main>h1{position:absolute;width:1px;height:1px;overflo
 .tp-g>summary::after{content:"";width:9px;height:9px;border:solid var(--gray);border-width:0 2px 2px 0;transform:rotate(45deg);margin:-5px 2px 0;flex:none}.tp-g[open]>summary::after{transform:rotate(-135deg);margin-top:5px}
 .tp-g[open]>summary{background:var(--brand-light)}
 .tp-r{display:block;padding:11px 14px;border-top:1px solid #E9ECEF;color:var(--ink);overflow-wrap:anywhere}.tp-l>.tp-r:first-child{border-top:0}a.tp-r:hover{background:#F4F8FC}
-.tp-r b{display:block;font-weight:600;line-height:1.4}.tp-r small{display:block;color:var(--gray);font-size:.875rem;margin-top:3px}
+.tp-r b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-weight:600;line-height:1.4}.tp-r small{display:block;color:var(--gray);font-size:.875rem;margin-top:3px}
 .tp-r .no{white-space:nowrap;unicode-bidi:isolate}.tp-l .mtree{padding:0 14px 10px}.tp h2{font-size:1.0625rem;margin:18px 4px 8px;display:flex;justify-content:space-between}.tp h2 span{font-weight:400;color:var(--gray)}
 .tp-x>summary{list-style:none;cursor:pointer;min-height:48px;display:flex;align-items:center;justify-content:center;color:var(--brand-dark);border-top:1px solid #E9ECEF}.tp-x[open]>summary{display:none}
 .tp summary:focus-visible,.tp a:focus-visible{outline:3px solid #F0A020;outline-offset:-3px}
@@ -189,7 +189,7 @@ main>.crumbs{display:none}main>h1{position:absolute;width:1px;height:1px;overflo
 {% if groups %}<div class="tp-l">{% for name, rows, late in groups %}<details class="tp-g" data-k="{{ name }}"{% if groups|length == 1 %} open{% endif %}><summary><b>{{ name }}</b>{% if late %}<span class="late">{{ late }} באיחור</span>{% endif %}<span>{{ rows|length }}</span></summary>{% for r in rows %}{{ task(r, false) }}{% endfor %}</details>{% endfor %}</div>
 {% else %}<p>אין משימות {{ 'בסינון הזה' if filters else 'ברשימה הזו' }}.</p>{% endif %}
 <script>(function(){ // the topics that were open stay open on the way back from a task card
-  var key = 'tp-open-{{ s['id'] }}', all = document.querySelectorAll('.tp-g');
+  var key = 'tp-open-{{ s['id'] }}-{{ 'done' if view == 'done' else 'open' }}', all = document.querySelectorAll('.tp-g');
   try {
     var was = JSON.parse(sessionStorage.getItem(key) || '[]');
     all.forEach(function(x){ if (was.indexOf(x.dataset.k) >= 0) { x.open = true; } });

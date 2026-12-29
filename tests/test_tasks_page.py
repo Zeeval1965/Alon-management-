@@ -53,6 +53,10 @@ class TasksPageTests(AppTestCase):
         self.assertNotIn("באיחור", h)
         self.assertNotIn("להזמין לוח", h)
 
+    def test_each_list_remembers_its_own_open_topics(self):
+        self.assertIn("'tp-open-1-open'", self.html())
+        self.assertIn("'tp-open-1-done'", self.html({"view": "done"}))
+
     def test_filters_and_taking_one_off(self):
         h = self.html({"nobody": 1})
         self.assertIn("תאורת מבואה", h)
