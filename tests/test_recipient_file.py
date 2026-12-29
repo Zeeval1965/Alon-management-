@@ -2,6 +2,7 @@
 under a side, by role (מהנדס ביצוע, מנהל פרויקט...). The side is set on the contact card or follows the role."""
 import json
 import unittest
+from unittest import mock
 
 from test_app import AppTestCase
 import app as A
@@ -53,25 +54,19 @@ class DecisionIndexTests(AppTestCase):
         html = c.get("/sites/1/recipients?who=קבלן").get_data(as_text=True)
         for text in ("ריצוף לובי בגרניט פורצלן", "המפקח בחופשה", "חלונות בגוון 7016"):
             self.assertIn(text, html)
-        # an open task is not a decision: it may stand only in the list of baskets, never among the entries
-        entries = html[:html.index('<details class="dxg" id="baskets">')] + html[html.index("<h2>", html.index("</section></details>")):]
-        self.assertIn("ריצוף לובי בגרניט פורצלן", entries)
-        self.assertNotIn("להזמין בדיקת מעבדה", entries)
+        self.assertNotIn("להזמין בדיקת מעבדה", html)  # an open task is not a decision
         self.assertNotIn("חיפוי אבן", html)
         # 20.12.26: every contractor role is one group "קבלן"; the role shows beside each item, not as a chip
         self.assertNotIn("כל קבלן", html)
-        self.assertIn("קבלן כולל את כל בעלי התפקידים של הקבלן", html)
         for role in ("מהנדס ביצוע", "מנהל פרויקט (קבלן)", "הנדסה"):
             self.assertIn(role, html)
         # items are grouped by main topic, and a topic's summary sits in its group
-        self.assertIn("<h2>אלומיניום</h2>", html)
-        self.assertIn("<h2>ריצוף וחיפוי</h2>", html)
-        self.assertIn("<h2>איטום</h2>", html)
+        self.assertIn('data-k="אלומיניום"', html)
+        self.assertIn('data-k="ריצוף וחיפוי"', html)
+        self.assertIn('data-k="איטום"', html)
         self.assertIn("סיכום: איטום גגות", html)
-        self.assertIn("סיכומים 1", html)
-        self.assertIn("קבלן 3</a>", html)
-        self.assertIn("אדריכל 1</a>", html)
-        self.assertIn("יזם 1</a>", html)  # a for-information mark goes to its side
+        for side in ("קבלן (3)", "אדריכל (1)", "יזם (1)"):
+            self.assertIn(side + "</option>", html)  # a for-information mark goes to its side
         html = c.get("/sites/1/recipients?who=קבלן&role=מהנדס ביצוע").get_data(as_text=True)
         self.assertIn("ריצוף לובי", html)
         self.assertNotIn("המפקח בחופשה", html)
@@ -108,7 +103,44 @@ class DecisionIndexTests(AppTestCase):
 
     def test_the_index_is_in_the_menu_after_the_dashboard(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertLess(html.index(">היום<"), html.index("אינדקס החלטות"))
+        self.assertLess(html.index(">היום<"), html.index("משימות והחלטות"))
+        self.assertNotIn("אינדקס החלטות", html)  # a tab of the tasks page, not a page of its own (the user, 29.12.2026)
+
+    def test_all_sides_together_show_an_item_once(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO task_assignments(task_id, contact_id, confirmed) VALUES (?,?,1)", (self.t1, self.arch))
+            d.commit()
+        c = self.login("sup@test")
+        html = c.get("/sites/1/recipients").get_data(as_text=True)
+        entries = html[html.index("data-k="):]  # below the folded line of the baskets
+        for text in ("ריצוף לובי בגרניט פורצלן", "המפקח בחופשה", "חלונות בגוון 7016", "חיפוי אבן", "לוח זמנים מעודכן"):
+            self.assertEqual(entries.count(text), 1, text)
+        self.assertIn('class="on" aria-current="page">החלטות ולידיעה <span>5</span>', html)
+        self.assertIn("החלטות ולידיעה <span>5</span>", c.get("/sites/1/search").get_data(as_text=True))
+        html = c.get("/sites/1/recipients?tab=info").get_data(as_text=True)
+        self.assertIn("המפקח בחופשה", html)
+        self.assertNotIn("ריצוף לובי", html)
+        self.assertTrue(c.get("/sites/1/recipients.pdf").data.startswith(b"%PDF"))
+
+    def test_a_decision_is_not_among_the_done_tasks(self):
+        c = self.login("sup@test")
+        self.assertNotIn("ריצוף לובי", c.get("/sites/1/search?view=done").get_data(as_text=True))
+        html = c.get("/sites/1/search?q=פורצלן").get_data(as_text=True)
+        self.assertIn("<h2>החלטות ולידיעה <span>1</span>", html)
+
+    def test_whoever_has_the_index_without_the_tasks_searches_in_it(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE contacts SET org='משרד כהן' WHERE email='cons@test'")
+            A.db().commit()
+        with mock.patch.object(A.role_caps, "can", side_effect=lambda me, cap, *a: cap == "index"):
+            c = self.login("cons@test")
+            self.assertIn("חיפוי אבן", c.get("/sites/1/recipients").get_data(as_text=True))
+            self.assertNotIn("צפונית", c.get("/sites/1/recipients?q=גרניט").get_data(as_text=True))
+            html = c.get("/sites/1/recipients?q=צפוני").get_data(as_text=True)
+            self.assertIn('action="/sites/1/recipients" role="search"', html)
+            self.assertIn("חיפוי אבן", html)
+            self.assertNotIn(">פתוחות <span>", html)
 
 
 class MainTopicTests(unittest.TestCase):

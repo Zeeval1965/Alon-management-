@@ -96,5 +96,5 @@ class SixFixes(AppTestCase):
                            "VALUES (1,'x','חשמל','הוחלט','החלטה','דני לוי','2026-11-01')")
             A.db().commit()
         c = self.login("sup@test")
-        self.assertIn("המספר ליד כל צד", c.get("/sites/1/recipients").get_data(as_text=True))
+        self.assertIn("החלטות ולידיעה <span>1</span>", c.get("/sites/1/recipients").get_data(as_text=True))
         self.assertIn("המספרים בשני הדפים שונים", c.get("/sites/1/decisions").get_data(as_text=True))

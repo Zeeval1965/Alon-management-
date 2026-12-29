@@ -356,9 +356,9 @@ class IndexUnsureTests(InboxSeed):
             A.db().commit()
         c = self.login("sup@test")
         h = c.get("/sites/1/recipients?who=" + "קבלן").get_data(as_text=True)
-        if "נושא ראשי לא זוהה" not in h:
+        if "תחום לא זוהה" not in h:
             h = c.get("/sites/1/recipients").get_data(as_text=True)
-        self.assertIn("נושא ראשי לא זוהה", h)
+        self.assertIn("תחום לא זוהה", h)
         c.post(f"/tasks/{tid}/main-topic", data={"main": "היתרים ורשויות", "next": "/sites/1/recipients"})
         with A.app.app_context():
             self.assertEqual(A.db().execute("SELECT main_topic_set FROM tasks WHERE id=?", (tid,)).fetchone()[0], "היתרים ורשויות")

@@ -251,8 +251,8 @@ MACROS = """
 
 # On the decisions index: the site's baskets, folded in one line above the topics (the user, 2026-12-28).
 INDEX_TPL = CSS + MACROS + """<style>#baskets .bk{margin:10px 14px}#baskets>.note{margin:0;padding:0 14px}</style>
-{% set index_baskets %}{% if bk_found %}<details class="dxg" id="baskets"><summary><h2>סלי משימות</h2><span>{{ bk_found|length }}</span></summary>
-<p class="note">משימות באותו נושא, פתוחות וסגורות, מכל הצדדים. הן לא נספרות באינדקס.</p>{{ bk_list(bk_found) }}</details>{% endif %}{% endset %}"""
+{% set index_baskets %}{% if bk_found %}<details class="tp-g" id="baskets"><summary><b>סלי משימות</b><span>{{ bk_found|length }}</span></summary>
+<p class="note">משימות באותו נושא, פתוחות וסגורות, מכל הצדדים. הן לא נספרות ברשימה הזו.</p>{{ bk_list(bk_found) }}</details>{% endif %}{% endset %}"""
 
 PAGE_TPL = CSS + MACROS + """
 <p class="note">משימות שעוסקות באותו דבר, תחת כותרת אחת. לכל ענף נשארים האחראי, היעד והסטטוס שלו. הסל נשאר עד שכל המשימות שבו נסגרות.</p>

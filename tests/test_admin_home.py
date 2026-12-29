@@ -49,7 +49,7 @@ class SupervisorMenuTests(AppTestCase):
     def test_supervisor_menu_order(self):
         nav = self.nav("sup@test")
         # the short menu of those who run the site (2026-12-20); the old dashboards moved under "כלים"
-        labels = ["היום", "משימות", "תוכניות", "פרוטוקולים", "אינדקס החלטות", "ביצוע וכסף", "כלים"]
+        labels = ["היום", "משימות והחלטות", "תוכניות", "פרוטוקולים", "ביצוע וכסף", "כלים"]
         pos = [nav.index(f">{x}<") for x in labels]
         self.assertEqual(pos, sorted(pos))
 

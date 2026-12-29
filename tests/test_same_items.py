@@ -50,7 +50,7 @@ class SameItemsTests(AppTestCase):
         with A.app.app_context():
             self.assertEqual(A.db().execute("SELECT COUNT(*) FROM task_occurrences WHERE task_id=?", (dec,)).fetchone()[0], 2)
         self.assertEqual(self.found(), [])
-        self.assertEqual(c.get("/sites/1/recipients").get_data(as_text=True).count('class="dxi"'), 1)
+        self.assertEqual(c.get("/sites/1/recipients").get_data(as_text=True).count('class="tp-k '), 1)
 
     def test_which_one_stays(self):
         dec, info = self.add(LIFT, "החלטה"), self.add(LIFT, "לידיעה", 1)

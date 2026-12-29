@@ -67,7 +67,7 @@ class TodayTests(AppTestCase):
     def test_manager_menu_is_short_and_dashboard_moved_to_tools(self):
         h = self.login("sup@test").get("/sites/1/today").get_data(as_text=True)
         nav = h[h.index('class="side"'):h.index("</nav>")]
-        for label in ("היום", "משימות", "אינדקס החלטות", "כלים"):
+        for label in ("היום", "משימות והחלטות", "כלים"):
             self.assertIn(label, nav)
         self.assertNotIn("לוח בקרה מפקח", nav)
         tools = self.login("sup@test").get("/sites/1/manage").get_data(as_text=True)

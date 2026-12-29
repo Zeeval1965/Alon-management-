@@ -349,7 +349,7 @@ class Register(AppTestCase):
             d.execute("INSERT INTO invoices(site_id, invoice_no, month, created_at) VALUES (1,9,'2026-11','2999-01-01T00:00')")
             d.commit()
         got = bar()
-        self.assertEqual(4, len(got), got)
+        self.assertEqual({"search": "2", "protocol-desk": "1", "payments": "1"}, got)  # the decisions are a tab of the tasks page
         with A.app.app_context():
             pages = {A.app.view_functions[p]: p for p in A.bar_news.PAGES}
         with A.app.test_request_context():
