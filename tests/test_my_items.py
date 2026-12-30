@@ -69,7 +69,7 @@ class MyItemsTests(AppTestCase):
 class ManagedScopeTests(MyItemsTests):
     def test_supervisor_with_nothing_personal_starts_on_managed(self):
         h = self.login("sup@test").get("/my-items").get_data(as_text=True)
-        self.assertIn("כל הפתוחות באתרים שאני מנהל", h)
+        self.assertIn("כל הפתוחות באתר", h)
         self.assertIn("הגשת תכנית אינסטלציה", h)  # someone else's task on the site the supervisor manages
         self.assertIn("של מישהו אחר", h)
         self.assertNotIn("דוגמת חיפוי לאישור", h)  # site 2 is not theirs
@@ -80,4 +80,4 @@ class ManagedScopeTests(MyItemsTests):
         self.assertIn("אין כאן משימות שמשויכות אליך", h)
 
     def test_worker_has_no_switch(self):
-        self.assertNotIn("כל הפתוחות באתרים שאני מנהל", self.html)
+        self.assertNotIn("כל הפתוחות באתר", self.html)
