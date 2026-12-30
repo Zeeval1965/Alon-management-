@@ -2061,7 +2061,8 @@ FREQS = ("מיידי", "יומי", "שבועי", "כבוי")
 def recipients_for_event(site_id):
     rows = db().execute(
         """SELECT m.notify_freq, m.site_role, c.* FROM memberships m
-           JOIN contacts c ON c.id = m.contact_id WHERE m.site_id=?""", (site_id,)).fetchall()
+           JOIN contacts c ON c.id = m.contact_id
+           WHERE m.site_id=? AND COALESCE(m.no_access,0)=0""", (site_id,)).fetchall()  # a site closed to them sends them nothing
     out = []
     for r in rows:
         if r["notify_freq"] == "כבוי":
@@ -3626,6 +3627,12 @@ CONTACT_EDIT_FIELDS = [("first_name", "שם פרטי"), ("last_name", "שם מש
                        ("email", 'דוא"ל'), ("address", "כתובת")]
 
 
+def contact_sites(contact):
+    """The sites this person may put people on. No other site is named to them."""
+    may = None if contact["is_admin"] else role_caps.sites_where(contact, "contacts_edit")
+    return [x for x in db().execute("SELECT id, name FROM sites ORDER BY id").fetchall() if may is None or x["id"] in may]
+
+
 def is_manager(contact):
     """Administrator, or anyone who may edit the contacts of some site (by default the supervisor)."""
     if contact is None:
@@ -4532,10 +4539,10 @@ def my_items():
     managed = manages and scope == "managed"
     buckets, sites = my_items_of(me, managed=managed)
     scopes = [{"label": "שלי", "on": not managed, "url": url_for("my_items", scope="mine")},
-              {"label": "כל הפתוחות באתרים שאני מנהל", "on": managed, "url": url_for("my_items", scope="managed")}] if manages else []
-    return page("הפריטים שלי מכל האתרים", """
+              {"label": "כל הפתוחות באתרים שאני מנהל" if len(sites) > 1 else "כל הפתוחות באתר", "on": managed, "url": url_for("my_items", scope="managed")}] if manages else []
+    return page("הפריטים שלי מכל האתרים" if len(my_sites(me)) > 1 else "המשימות שלי", """
 {% if scopes %}<nav class="chips" aria-label="איזה פריטים">{% for c in scopes %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}</nav>{% endif %}
-<p class="note">{% if managed %}כל המשימות הפתוחות באתרים שאתה מנהל{% else %}המשימות שבאחריותך או שויכו אליך, בכל האתרים שלך{% endif %}{% if sites|length > 1 %} ({{ sites|map(attribute='name')|join(', ') }}){% endif %}. לחיצה פותחת את האתר.</p>
+<p class="note">{% if managed %}כל המשימות הפתוחות {{ 'באתרים שאתה מנהל' if sites|length > 1 else 'באתר' }}{% else %}המשימות שבאחריותך או שויכו אליך{{ ', בכל האתרים שלך' if sites|length > 1 }}{% endif %}{% if sites|length > 1 %} ({{ sites|map(attribute='name')|join(', ') }}){% endif %}. לחיצה פותחת את האתר.</p>
 {% for b in buckets %}<section class="mybox" aria-labelledby="my-{{ b.key }}"><h2 id="my-{{ b.key }}" style="background:{{ b.color }}">{{ b.label }} <span>{{ b.rows|length }}</span></h2>
 {% for r in b.rows %}<a class="myrow" href="{{ r.url }}"><span class="mytop"><span class="sitetag" style="background:{{ r.color }}">{{ r.site }}</span>{% if r.who %}<span class="mywho">{{ r.who }}</span>{% endif %}<small>{{ r.when }}</small></span><span class="mytext">{{ r.text }}</span></a>
 {% else %}<p class="note" style="padding:8px 14px;margin:0">{{ 'אין משימות פתוחות כאן.' if managed else 'אין כאן משימות שמשויכות אליך.' }}</p>{% endfor %}</section>{% endfor %}
@@ -4595,7 +4602,8 @@ def _desk_menu(me, kind, site_id):
     if site_id is not None and site_id != session.get("last_site_id"):
         remember_site(me, site_id)
     sid = _desk_site(me, site_id)
-    items = [("בית", "desk", None), ("המשימות שלי", "my_items", None)]
+    # one site: nowhere to go but their own work, so no "בית"; more than one: בית is the way between them (user, 30.12.2026)
+    items = [("בית" if len(my_sites(me)) > 1 else "שולחן העבודה שלי", "desk", None), ("המשימות שלי", "my_items", None)]
     if sid is not None:
         items.insert(1, ("היום", "site_today", sid))
     if sid is not None:
@@ -4656,7 +4664,7 @@ def desk_data(me, kind, today=None):
 
 
 DESK_TPL = """
-<p class="note">{{ 'מה מחכה לך בכל האתרים שלך' if kind == 'contractor' else 'מה מחכה לתשובה, לתוכנית או לאישור שלך, בכל האתרים שלך' }}. לחיצה על שורה פותחת אותה באתר.</p>
+<p class="note">{{ 'מה מחכה לך' if kind == 'contractor' else 'מה מחכה לתשובה, לתוכנית או לאישור שלך' }}{{ ', בכל האתרים שלך' if multi }}. לחיצה על שורה פותחת אותה באתר.</p>
 {% macro rows(list, empty, limit=6) %}{% for r in list[:limit] %}<a class="myrow" href="{{ r.url }}"><span class="mytop">{% if multi %}<span class="sitetag" style="background:{{ r.color }}">{{ r.site }}</span>{% endif %}<small>{{ r.when }}</small></span><span class="mytext">{{ r.text }}</span></a>
 {% else %}<p class="note dk-empty">{{ empty }}</p>{% endfor %}{% if list|length > limit %}<a class="dk-more" href="{{ url_for('my_items') }}">עוד {{ list|length - limit }} ברשימה המלאה ←</a>{% endif %}{% endmacro %}
 <div class="dk-grid">
@@ -4674,8 +4682,8 @@ DESK_TPL = """
 {% else %}<p class="note dk-empty">אין החלטות או סעיפים לידיעה שנשלחו אליך.</p>{% endfor %}</section>
 {% if d.plans %}<section class="mybox"><h2 style="background:#0A564C">תוכניות חדשות בתוקף <span>{{ d.plans|length }}</span></h2>{% for p in d.plans %}<a class="myrow" href="{{ p.url }}"><span class="mytop">{% if multi %}<span class="sitetag" style="background:#36404D">{{ site_names.get(p.site_id, '') }}</span>{% endif %}<small>{{ p.when }}</small></span><span class="mytext">{{ p.title }}{% if p.edition %}, מהדורה {{ p.edition }}{% endif %}</span></a>{% endfor %}</section>{% endif %}
 </div>
-<h2 class="dk-h">האתרים שלי</h2>
-<div class="sitepick">{% for x in d.sites %}<a href="{{ x.url }}"><b>{{ x.name }}</b><span>{{ x.roles|join(', ') }}</span><small>{{ he_count(x.open, 'פתוחה אחת שלי', 'פתוחות שלי') }}{% if x.late %} · <b style="color:#C62828;font-size:inherit">{{ x.late }} באיחור</b>{% endif %}</small></a>{% endfor %}</div>
+{% if multi %}<h2 class="dk-h">האתרים שלי</h2>
+<div class="sitepick">{% for x in d.sites %}<a href="{{ x.url }}"><b>{{ x.name }}</b><span>{{ x.roles|join(', ') }}</span><small>{{ he_count(x.open, 'פתוחה אחת שלי', 'פתוחות שלי') }}{% if x.late %} · <b style="color:#C62828;font-size:inherit">{{ x.late }} באיחור</b>{% endif %}</small></a>{% endfor %}</div>{% endif %}
 <style>.dk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));gap:14px;align-items:start}
 .dk-grid .mybox{margin:0}.dk-empty{padding:8px 14px;margin:0}.dk-sub{padding:6px 14px 0;margin:0;font-size:0.8125rem}
 .dk-more{display:block;padding:10px 14px;border-top:1px solid #EEF1F5;min-height:24px}
@@ -7011,8 +7019,8 @@ ATTACH_MAX_BYTES = 25 * 1024 * 1024
 
 
 def _can_use_task_files(me, task):
-    """May open the task's files: a task manager of the task's site, or a confirmed assignee of the task."""
-    return is_task_manager(me, task["site_id"]) or is_confirmed_assignee(me, task["id"])
+    """May open the task's files: a task manager of the task's site, or a confirmed assignee of the task who opens that site."""
+    return is_task_manager(me, task["site_id"]) or (bool(_roles_cached(me, task["site_id"])) and is_confirmed_assignee(me, task["id"]))
 
 
 def _can_edit_task_files(me, task):
@@ -8785,17 +8793,17 @@ ROLE_GUIDES = {
         ("plans", "תוכניות: הגרסאות האחרונות לפי מקצוע."),
     ]),
     "contractor": ("קבלן", [
-        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך."),
+        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את מה שמחכה לך."),
         (None, "השבוע: משימות שלך שהיעד שלהן בשבוע הקרוב. באיחור אצלי: משימות שעבר היעד שלהן."),
         (None, "מחכה לאחרים: משימות שכתוב בהן שהן ממתינות לתוכנית, לאישור או לתשובה."),
         ("index", "החלטות ולידיעה: מה שהוחלט בפרוטוקולים ונוגע אליך. החלטה מחייבת גם בלי אישור קבלה."),
-        (None, "המשימות שלי: הרשימה המלאה מכל האתרים."),
+        (None, "המשימות שלי: הרשימה המלאה."),
         ("comment", "בכל משימה שלך אפשר להוסיף הערה (מה נעשה, מה חסר, מתי יסתיים), וההערה נשלחת למפקח."),
         ("plans", "תוכניות: הגרסה האחרונה של כל תוכנית."),
         ("progress", "לוח זמנים וקומות: מצב הביצוע לפי קומה."),
     ]),
     "pm_con": ("מנהל פרויקט (קבלן)", [
-        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך: מה השבוע, מה באיחור אצלך ומה מחכה לאחרים."),
+        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את מה שמחכה לך: מה השבוע, מה באיחור אצלך ומה מחכה לאחרים."),
         ("today", "היום: תמונת המצב של האתר, המשימות שבאיחור וההחלטות לשלב הקרוב."),
         (None, "המשימות שלי: הרשימה המלאה."),
         ("comment", "בכל משימה שלך אפשר להוסיף הערה (מה נעשה, מה חסר, מתי יסתיים), וההערה נשלחת למפקח."),
@@ -8807,11 +8815,11 @@ ROLE_GUIDES = {
         ("contacts", "אנשי קשר: הטלפונים וכתובות המייל של אנשי האתר."),
     ]),
     "consultant": ("יועץ", [
-        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את כל האתרים שלך."),
+        (None, "אחרי הכניסה נפתח \"שולחן העבודה שלי\", שמרכז את מה שמחכה לך."),
         (None, "שאלות מהשטח: משימות שלך שעלו בפרוטוקולי ביצוע ומחכות לתשובתך."),
         (None, "הגשות לאישור: מפרטים, דוגמאות ותוכניות שעליך להגיש. מהתכנון: משימות שלך מפרוטוקולי תכנון."),
         ("index", "החלטות במקצוע שלי: מה שהוחלט בפרוטוקולים ונוגע למקצוע שלך."),
-        (None, "המשימות שלי: הרשימה המלאה מכל האתרים."),
+        (None, "המשימות שלי: הרשימה המלאה."),
         ("comment", "בכל משימה שלך אפשר להוסיף הערה, וההערה נשלחת למפקח."),
         ("plans", "תוכניות: הגרסה האחרונה של כל תוכנית."),
     ]),
@@ -10048,6 +10056,9 @@ def page(title, body, **ctx):
         return render_template_string(embed_body, pic_mark=_pic_mark_maker((request.view_args or {}).get("site_id")), **ctx)
     site = ctx.get("s")
     brand = site["name"] if site is not None and "name" in site.keys() else "ניהול פרויקטים"
+    who = current_contact() if site is None and has_request_context() and request.endpoint not in PUBLIC_ENDPOINTS else None
+    if who is not None and not who["is_admin"] and len(only := my_sites(who)) == 1:
+        brand = only[0]["name"]  # someone with one site is always in it
     crumbs = []
     sid = (request.view_args or {}).get("site_id") if has_request_context() else None
     if sid is not None:
@@ -10361,7 +10372,7 @@ def contact_edit(contact_id):
 <button>מחיקת איש הקשר (מנהל המערכת בלבד)</button></form>
 {% endif %}
 """, fields=CONTACT_EDIT_FIELDS, values=values, error=error, is_admin=bool(me["is_admin"]),
-        memberships=memberships, sites=db().execute("SELECT id, name FROM sites ORDER BY id").fetchall(),
+        memberships=memberships, sites=contact_sites(me),
         cid=contact_id, c=c, sides=PARTY_SIDES, side=c["party_side"] or "",
         auto_side=party_side_of_text(c["role"]) or next((party_side_of_text(m["site_role"]) for m in memberships
                                                          if party_side_of_text(m["site_role"])), ""))
@@ -10431,7 +10442,8 @@ def contact_delete(contact_id):
 def contacts_import():
     # people are always filed under a site chosen on purpose: the site's own link, or a choice here,
     # never the site visited last
-    all_sites, chosen = _admin_site_pick(allow_all=False, follow_last=False)
+    _, chosen = _admin_site_pick(allow_all=False, follow_last=False)
+    all_sites = contact_sites(current_contact())
     return page("ייבוא אנשי קשר", """
 <form method="post" action="{{ url_for('contacts_import_preview') }}" enctype="multipart/form-data">
 <p><label>אתר: <select name="site_id" required>
