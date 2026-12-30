@@ -17823,12 +17823,11 @@ def near_items(site_id):
     return out
 
 
-# the user, 29.12.2026: the position is shown on "היום" and on the money pages, not above every page
-BAR_PAGES = {"site_today", "site_payments", "invoice_refine", "plan_vs_paid_page", "building_map_page"}
+BAR_PAGES = {"site_today"}  # the user, 30.12.2026: the position is on the home screen and on no other page
 
 
 def site_bar(me, site_id):
-    """The narrow bar under the menu, on "היום" and on the money pages (BAR_PAGES): the position against the schedule for everyone who signs
+    """The narrow bar under the menu, on "היום" only (BAR_PAGES): the position against the schedule for everyone who signs
     in, and for the supervisor and the developer's project manager also the late tasks and the coming decisions."""
     if site_id is None and request.endpoint == "desk":  # a home over several sites: each one's position
         out = []
