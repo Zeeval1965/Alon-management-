@@ -8714,9 +8714,11 @@ def site_contacts(site_id):
 {% if show_phone and (r['mobile'] or r['phone']) %}<div class="sub"><bdi>{{ r['mobile'] or '' }}{% if r['mobile'] and r['phone'] %} · {% endif %}{{ r['phone'] or '' }}</bdi></div>{% endif %}</div>
 {% if is_admin and not self_or_admin %}{% set cur = (r['site_roles'] or '').split(', ') %}
 <label style="display:flex;flex-direction:column;gap:4px;font-size:0.875rem;color:var(--gray)">תפקיד במערכת
-<select name="sysrole_{{ r['id'] }}" title="קובע את דף הבית ומה רואים. נשמר מיד" onchange="this.form.requestSubmit(document.getElementById('role-{{ r['id'] }}'))">
+<select name="sysrole_{{ r['id'] }}" title="קובע את דף הבית ומה רואים. נשמר מיד" autocomplete="off" onchange="this.form.requestSubmit(document.getElementById('role-{{ r['id'] }}'))">
 <option value="">{{ r['site_roles'] if cur|length != 1 or cur[0] not in sys_roles else 'בחירת תפקיד' }}</option>
 {% for v, label in sys_role_labels %}<option value="{{ v }}"{% if cur == [v] %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+{% if r['id'] == saved and cur|length == 1 and cur[0] in sys_roles %}<p class="saved" role="status" style="margin:0;padding:8px 12px;border-radius:10px;background:#E3F4EA;color:#1B5E20;font-size:0.9375rem"><b>✓ נשמר: {{ sys_roles[cur[0]] }}</b> באתר {{ s['name'] }}. לא נשלח מייל והסיסמה לא השתנתה.</p>
+{% else %}<div class="note" style="margin:-6px 0 0">בחירה ברשימה נשמרת מיד, רק באתר הזה ובלי לשלוח הזמנה.</div>{% endif %}
 <div style="font-size:0.875rem">{% if cur|length == 1 and cur[0] in role_short %}<b>רואה:</b> {{ role_short[cur[0]].see }}.<br><b>מטפל:</b> {{ role_short[cur[0]].do }}.<br>{% else %}זה תואר ולא תפקיד במערכת: רואה משימות בלבד.<br>{% endif %}
 <a href="{{ url_for('role_view', site_id=s['id'], role=cur[0] if cur[0] in role_short else None) }}">מה כל תפקיד רואה ועושה</a></div>
 <button type="submit" id="role-{{ r['id'] }}" hidden formaction="{{ url_for('contact_system_role', site_id=s['id'], contact_id=r['id']) }}" data-login="role">שמירת תפקיד</button>
@@ -8752,12 +8754,19 @@ def site_contacts(site_id):
   side.querySelectorAll('[data-close]').forEach(function(b){b.addEventListener('click', function(){show('none')})});
   var last=null; try{last=sessionStorage.getItem('pside-{{ s['id'] }}')}catch(e){}
   if(last && document.getElementById('pp-'+last) && window.innerWidth>900) show(last);
+  var saved={{ saved|tojson }};
+  if(saved && document.getElementById('pp-'+saved)){
+    show(saved);
+    var row=document.querySelector('.ct tr.pick-row[data-pid="'+saved+'"]');
+    if(row) row.scrollIntoView({block:'center'});
+    history.replaceState(null,'',location.pathname);  // a refresh does not say "saved" again
+  }
 })();
 </script>
 {% if is_admin %}<input type="hidden" name="site_id" value="{{ s['id'] }}"><p><button class="secondary">הסרת הנבחרים מהאתר</button> <span class="note">ההסרה חלה על האתר {{ s['name'] }} בלבד; האנשים נשארים באתרים האחרים שלהם. מנהל המערכת לא מוסר.</span></p>{% endif %}
 {% if is_admin %}</form>{% elif can_edit %}{% for r in rows %}<form method="post" id="detach-{{ r['id'] }}" action="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" onsubmit="return confirm('להסיר את האדם מהאתר הזה בלבד? הוא יישאר באתרים האחרים.')"></form>{% endfor %}{% endif %}
 """, rows=rows, s=s, url_for=url_for, can_edit=can_edit, missing=missing, open_by=open_by,
-        editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
+        editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])}, saved=request.args.get("saved", type=int),
         show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
         is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"], mail_on=invite_mail_on(), role_short={r: role_view.in_short(r, site_id) for r, _ in SYSTEM_ROLE_LABELS} if current_contact()["is_admin"] else {},
         sys_role_labels=SYSTEM_ROLE_LABELS, sys_roles=dict(SYSTEM_ROLE_LABELS),
@@ -9195,7 +9204,8 @@ def contact_system_role(site_id, contact_id):
     elif set_site_role(site_id, contact_id, role):
         audit(site_id, "שינוי תפקיד במערכת", f"{name} ({c['email']}): {role}")
         db().commit()
-        flash(f"{name}: התפקיד ב{s['name']} הוא עכשיו {role}")
+    if role:  # the person's panel opens again and says so beside the role, where the administrator is looking
+        return redirect(url_for("site_contacts", site_id=site_id, saved=contact_id))
     return redirect(url_for("site_contacts", site_id=site_id))
 
 

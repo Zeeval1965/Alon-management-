@@ -194,6 +194,16 @@ class SystemRoleTests(AppTestCase):
         a.post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "not-a-role"})
         self.assertEqual(self.roles(), {"יועצים"})
 
+    def test_a_saved_role_is_confirmed_beside_it(self):
+        a = self.login("admin@test")
+        with mock.patch("mail_sender.deliver") as m:
+            h = a.post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "מפקח"}, follow_redirects=True).get_data(as_text=True)
+        m.assert_not_called()
+        panel = h[h.index(f'id="pp-{self.cid}"'):]
+        self.assertIn("✓ נשמר: מפקח</b> באתר", panel[:panel.index("שמירת תפקיד")])
+        self.assertEqual(h.count("✓ נשמר:"), 1)
+        self.assertNotIn("✓ נשמר:", a.get("/sites/1/contacts").get_data(as_text=True))
+
     def test_supervisor_cannot_change_role(self):
         r = self.login("sup@test").post(f"/sites/1/contacts/{self.cid}/role", data={f"sysrole_{self.cid}": "מפקח"})
         self.assertEqual(r.status_code, 403)
