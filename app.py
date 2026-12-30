@@ -16370,6 +16370,7 @@ def site_payments(site_id):
 # The schedule's activities of a chapter's trade: a chapter of the invoice is tied to the schedule's activities whose
 # name has one of these words, and, when the chapter names a building, only to that building's schedule.
 _SCHEDULE_TRADES = {
+    "שלד": ("שלד", "טפסנות", "יציקה", "זיון", "קירות ותקרה"),
     "בטון": ("טפסנות", "יציקה", "זיון", "קירות ותקרה"), "טייח": ("טיח", "שפכטל"), "טיח": ("טיח", "שפכטל"),
     "צבע": ("צבע",), "מסגרות": ("מסגרות", "משקופי פלדה"), "נגרות": ("נגרות",), "ריצוף": ("ריצוף",),
     "חיפוי": ("חיפוי",), "איטום": ("איטום",), "אינסטלציה": ("אינסטלציה", "אמבטיה", "אסלות", "מקלחונים"),
@@ -17130,13 +17131,18 @@ def refine_questions(site_id, hist):
             if (ch in sched and not mine) or (mine and mine["invoice_no"] != no) or not any(i["pct"].get(no, 0) for i in its):
                 continue
             word = suggest_schedule_word(site_id, its)
+            text = f"{ch} {its[0].get('label', ch)}"
+            trade = next((k for k, ws in _SCHEDULE_TRADES.items() if k in text and k != word
+                          and any(w in n for n in names for w in ws)), "")
             current = mine["link"] if mine else word
             paid = [i for i in its if i["pct"].get(no, 0)]
-            opts = ([{"v": word, "t": f"פעילויות {word} בלוח", "s": "ההצעה, לפי הנוסח של הסעיפים"}] if word else []) + [
-                {"v": "", "t": "לא מופיע בלוח", "s": "יישאר מחוץ לחישוב המצב מול הלוח" if word else
+            opts = ([{"v": f"trade:{trade}", "t": f"פעילויות {trade} בלוח", "s": "לפי שם הפרק"}] if trade else []) + (
+                [{"v": word, "t": f"פעילויות {word} בלוח", "s": "ההצעה, לפי הנוסח של הסעיפים"}] if word else []) + [
+                {"v": "", "t": "לא מופיע בלוח", "s": "יישאר מחוץ לחישוב המצב מול הלוח" if word or trade else
                  "ההצעה: הסעיפים לא מצביעים על פעילות אחת בלוח"}]
             out.append({"kind": "link", "key": ch, "title": f'לאיזה חלק בלוח הזמנים שייך הפרק "{its[0].get("label", ch) or "ללא פרק"}"?',
-                        "why": "הפרק משולם, ואין בלוח פעילות בשם הזה, ולכן הוא לא נספר במצב מול הלוח. שולמו: "
+                        "why": ("הפרק משולם. התשובה שנשמרה קובעת אם ואיך הוא נספר במצב מול הלוח. שולמו: " if ch in sched or trade else
+                                "הפרק משולם, ואין בלוח פעילות בשם הזה, ולכן הוא לא נספר במצב מול הלוח. שולמו: ")
                                + ", ".join(f"{i['desc']} {i['pct'][no]:g}%" for i in paid[:3]) + ".",
                         "opts": opts, "value": current, "other": current not in [o["v"] for o in opts],
                         "trades": sorted(k for k, ws in _SCHEDULE_TRADES.items() if any(w in n for n in names for w in ws)),
