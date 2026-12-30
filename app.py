@@ -1258,16 +1258,67 @@ def _placeholder_for(site_id, first, last):
     return alone[0] if len(alone) == 1 and last else None
 
 
+def open_sites(contact_id):
+    """The sites this person opens when signed in (any role of theirs there that is not closed)."""
+    return {r[0] for r in db().execute("SELECT DISTINCT site_id FROM memberships WHERE contact_id=? AND COALESCE(no_access,0)=0", (contact_id,))}
+
+
+def keep_access(contact_id, before):
+    """Being added to a site's people (a file, a role, a joined duplicate) opens nothing by itself: someone who already
+    signs in opens a new site only when the administrator approves it. `before`: open_sites() before the change; what
+    was open then stays open. Returns the sites that stayed closed."""
+    c = db().execute("SELECT password_hash, is_admin, is_guest FROM contacts WHERE id=?", (contact_id,)).fetchone()
+    if c is None or c["password_hash"] is None or c["is_admin"] or c["is_guest"]:
+        return set()
+    new = open_sites(contact_id) - before
+    for site_id in new:
+        db().execute("UPDATE memberships SET no_access=1 WHERE contact_id=? AND site_id=?", (contact_id, site_id))
+    return new
+
+
+def other_sites(contact_id, site_id):
+    """The person's other sites, for the invitation: [{"id", "name", "open"}], open = opens it today by signing in."""
+    has = db().execute("SELECT password_hash IS NOT NULL FROM contacts WHERE id=?", (contact_id,)).fetchone()
+    mine = open_sites(contact_id) if has and has[0] else set()
+    return [{"id": x["id"], "name": x["name"], "open": x["id"] in mine} for x in db().execute(
+        "SELECT DISTINCT s.id, s.name FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.contact_id=? AND s.id<>? ORDER BY s.id",
+        (contact_id, site_id))]
+
+
+GRANT_ACTIONS = ("פתיחת כניסה למערכת", "סיסמה זמנית חדשה", "מתן גישה לאתר", "איפוס כניסה למערכת")
+
+
+def access_without_approval():
+    """People who open more than one site, and the sites among them that no line of the audit log says the administrator
+    opened to them (the log is kept a year). Shown for a decision; nothing is changed."""
+    out = []
+    marks = ",".join("?" * len(GRANT_ACTIONS))
+    for c in db().execute("SELECT id, first_name, last_name, email FROM contacts WHERE password_hash IS NOT NULL "
+                          "AND COALESCE(is_admin,0)=0 AND COALESCE(is_guest,0)=0 ORDER BY first_name, last_name").fetchall():
+        mine = open_sites(c["id"])
+        if len(mine) < 2:
+            continue
+        said = {r[0] for r in db().execute(f"SELECT site_id FROM audit_log WHERE action IN ({marks}) AND instr(lower(detail), lower(?))>0",
+                                           (*GRANT_ACTIONS, f"({c['email']})"))}
+        for x in db().execute("SELECT id, name FROM sites ORDER BY id").fetchall():
+            if x["id"] in mine - said:
+                out.append({"id": c["id"], "name": f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() or c["email"],
+                            "email": c["email"], "site_id": x["id"], "site": x["name"]})
+    return out
+
+
 def _fold_contact(src, dst):
     """Everything of contact src (sites, tasks, names, notes) moves to dst, and src is removed."""
     if src == dst:
         return
+    before = open_sites(dst)
     for (table,) in db().execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
         if table == "contacts" or "contact_id" not in {c[1] for c in db().execute(f"PRAGMA table_info({table})")}:
             continue
         db().execute(f"UPDATE OR IGNORE {table} SET contact_id=? WHERE contact_id=?", (dst, src))
         db().execute(f"DELETE FROM {table} WHERE contact_id=?", (src,))
     db().execute("DELETE FROM contacts WHERE id=?", (src,))
+    keep_access(dst, before)
 
 
 def fold_name_duplicates(site_id):
@@ -1344,9 +1395,11 @@ def import_rows(rows, site_id=None, site_role=None):
         membership_roles = [r for r in parts if r] or ([site_role] if site_role else [])
         if site_id and membership_roles:
             cid = db().execute("SELECT id FROM contacts WHERE email=?", (email,)).fetchone()[0]
+            before = open_sites(cid)
             for membership_role in dict.fromkeys(membership_roles):
                 db().execute("INSERT OR IGNORE INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)",
                              (site_id, cid, membership_role))
+            keep_access(cid, before)
         added += 1
     db().commit()
     return added, skipped
@@ -8594,7 +8647,7 @@ def site_contacts(site_id):
     rows = db().execute(
         """SELECT c.id, c.first_name, c.last_name, c.org, c.role AS title, c.phone, c.mobile, c.email,
                   c.password_hash IS NOT NULL AS has_login, COALESCE(c.must_change_password, 0) AS pw_temp, c.is_admin,
-                  MAX(COALESCE(m.no_access, 0)) AS no_access,
+                  MIN(COALESCE(m.no_access, 0)) AS no_access,
                   GROUP_CONCAT(m.site_role, ', ') AS site_roles
            FROM contacts c JOIN memberships m ON m.contact_id = c.id
            WHERE m.site_id=? AND COALESCE(c.is_guest, 0)=0 GROUP BY c.id ORDER BY c.first_name, c.last_name""", (site_id,)).fetchall()
@@ -8604,7 +8657,7 @@ def site_contacts(site_id):
         f"""SELECT a.contact_id, COUNT(DISTINCT t.id) FROM task_assignments a JOIN tasks t ON t.id = a.task_id
             WHERE t.site_id=? AND t.merged_into IS NULL AND t.status NOT IN ({",".join("?" * len(CLOSED_STATUSES + INFO_STATUSES))})
             GROUP BY a.contact_id""", (site_id, *(CLOSED_STATUSES + INFO_STATUSES))).fetchall())
-    return page("אנשי קשר - " + s["name"], """
+    return page("אנשי קשר - " + s["name"], SITES_PICK_TPL + """
 {% if missing %}<p class="flash" style="background:#FFF3E0;color:#8A4B00"><b>{{ missing }} אחראים שכתובים במשימות חסרים ברשימה.</b> <a href="{{ url_for('missing_people_view', site_id=s['id']) }}">הוספה ושיוך המשימות שלהם</a></p>{% endif %}
 {% if can_edit %}<p class="note">מנהל המערכת והמפקח יכולים לערוך פרטים. מחיקת שדות - למנהל המערכת בלבד.</p>
 <p><a href="{{ url_for('contacts_import', site_id=s['id']) }}">ייבוא או עדכון רשימת אנשי הקשר של האתר מקובץ</a></p>
@@ -8661,16 +8714,17 @@ def site_contacts(site_id):
 <button type="submit" id="role-{{ r['id'] }}" hidden formaction="{{ url_for('contact_system_role', site_id=s['id'], contact_id=r['id']) }}" data-login="role">שמירת תפקיד</button>
 <div style="display:flex;align-items:center;gap:8px;font-size:0.875rem">הזמנה: {% if not r['has_login'] %}<span class="chip n">לא הוזמן</span>{% elif r['no_access'] %}<span class="chip x">אין גישה לאתר</span>{% elif r['pw_temp'] %}<span class="chip w">הוזמן · טרם נכנס</span>{% else %}<span class="chip a">פעיל</span>{% endif %}</div>
 {% if noemail %}<p class="flash" style="margin:0">אין כתובת דוא"ל, ולכן אי אפשר להזמין. מוסיפים אותה בעריכת הפרטים.</p>
-{% elif not r['has_login'] %}<button type="submit" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="open">הזמנה למערכת</button>
+{% elif others.get(r['id']) %}{{ sites_pick(r['id'], s['name'], others[r['id']]) }}{% endif %}
+{% if noemail %}{% elif not r['has_login'] %}<button type="submit" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="open">הזמנה למערכת</button>
 {% elif r['pw_temp'] %}<button type="submit" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="resend" title="נשלחת סיסמה זמנית חדשה">שליחת ההזמנה שוב</button>
 {% else %}<button type="submit" class="secondary" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="reset">סיסמה חדשה</button>{% endif %}
 {% if r['has_login'] and not noemail %}<details><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center"><span>איפוס הכניסה והזמנה מחדש</span></summary>
-<p class="note" style="margin:0 0 8px">היסטוריית הכניסה נמחקת, הסיסמה הקודמת מפסיקה לעבוד, ומכשיר שעדיין מחובר מתנתק. נשלח מייל הזמנה עם סיסמה ראשונה חדשה. המשימות, ההערות, התפקיד והגישה לאתרים לא משתנים.</p>
+<p class="note" style="margin:0 0 8px">היסטוריית הכניסה נמחקת, הסיסמה הקודמת מפסיקה לעבוד, ומכשיר שעדיין מחובר מתנתק. נשלח מייל הזמנה עם סיסמה ראשונה חדשה. המשימות, ההערות והתפקיד לא משתנים.{% if others.get(r['id']) %} הגישה לאתרים היא לפי הסימון שלמעלה.{% endif %}</p>
 <button type="submit" name="reset" value="1" formaction="{{ url_for('contact_login_open', site_id=s['id'], contact_id=r['id']) }}" data-login="restart">איפוס ושליחת הזמנה</button></details>{% endif %}
 {% endif %}
 {% if r['id'] in editable %}<a class="btn" href="{{ url_for('contact_edit', contact_id=r['id']) }}">עריכת פרטים</a>{% endif %}
 <a class="btn" href="{{ url_for('contact_card', site_id=s['id'], contact_id=r['id']) }}">כרטיס ומשימות</a>
-{% if is_admin and r['has_login'] and not self_or_admin %}<button type="submit" class="secondary" formaction="{{ url_for('contact_site_access', site_id=s['id'], contact_id=r['id']) }}" data-login="access">{{ 'תן גישה לאתר' if r['no_access'] else 'בטל גישה לאתר' }}</button>{% endif %}
+{% if is_admin and r['has_login'] and not self_or_admin %}<button type="submit" class="secondary" formaction="{{ url_for('contact_site_access', site_id=s['id'], contact_id=r['id']) }}" name="access" value="{{ 'open' if r['no_access'] else 'close' }}" data-login="access">{{ 'תן גישה לאתר' if r['no_access'] else 'בטל גישה לאתר' }}</button>{% endif %}
 {% if is_admin %}<button type="submit" class="secondary" formaction="{{ url_for('site_contact_detach', site_id=s['id'], contact_id=r['id']) }}" data-detach="1">הסר מהאתר</button>
 {% else %}<button type="submit" class="secondary" form="detach-{{ r['id'] }}">הסר מהאתר</button>{% endif %}
 </div>{% endfor %}
@@ -8698,7 +8752,8 @@ def site_contacts(site_id):
         editable={r["id"] for r in rows if can_manage_contact(current_contact(), r["id"])},
         show_email=can_see_emails(site_id), show_phone=can_see_phones(site_id),
         is_admin=bool(current_contact()["is_admin"]), me_id=current_contact()["id"], mail_on=invite_mail_on(), role_short={r: role_view.in_short(r, site_id) for r, _ in SYSTEM_ROLE_LABELS} if current_contact()["is_admin"] else {},
-        sys_role_labels=SYSTEM_ROLE_LABELS, sys_roles=dict(SYSTEM_ROLE_LABELS))
+        sys_role_labels=SYSTEM_ROLE_LABELS, sys_roles=dict(SYSTEM_ROLE_LABELS),
+        others={r["id"]: other_sites(r["id"], site_id) for r in rows} if current_contact()["is_admin"] else {})
 
 
 # ---------- opening a login for a contact (from the site's contacts table) ----------
@@ -8935,10 +8990,26 @@ def forget_sign_ins(s, c):
     audit(s["id"], "איפוס כניסה למערכת", f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() + f" ({c['email']})")
 
 
-def open_login(s, c, chosen=""):
+def _chosen_sites(contact_id):
+    """The other sites marked beside the invitation; None when the form did not show them."""
+    if not request.form.get(f"sites_shown_{contact_id}"):
+        return None
+    return {int(x) for x in request.form.getlist(f"sites_{contact_id}") if x.isdigit()}
+
+
+SITES_PICK_TPL = """{% macro sites_pick(cid, here, others) %}<fieldset style="border:1px solid var(--line);border-radius:10px;margin:0;padding:8px 12px;font-size:.9375rem"><legend style="font-weight:700">אתרים שיהיו פתוחים אחרי ההזמנה</legend>
+<input type="hidden" name="sites_shown_{{ cid }}" value="1">
+<div style="min-height:36px;display:flex;align-items:center">✓ {{ here }}</div>
+{% for x in others %}<label style="min-height:44px;display:flex;align-items:center;gap:8px"><input type="checkbox" name="sites_{{ cid }}" value="{{ x.id }}"{% if x.open %} checked{% endif %}><span>{{ x.name }}{% if x.open %} <small class="note">פתוח היום</small>{% endif %}</span></label>{% endfor %}
+</fieldset>{% endmacro %}"""
+
+
+def open_login(s, c, chosen="", sites=None):
     """Gives contact c a login on site s with a temporary password (a new one if they already have a login),
     applies the chosen system role, opens site s to them (a first login opens that site only) and emails them
-    the user name, the password and the first explanation of their role. Commits. Returns what the screen shows."""
+    the user name, the password and the first explanation of their role. Commits. Returns what the screen shows.
+    `sites`: the person's other sites that are open from now on; the rest are closed. None: a repeated invitation leaves
+    them as they are."""
     had = c["password_hash"] is not None
     if chosen:
         set_site_role(s['id'], c['id'], chosen)
@@ -8950,6 +9021,11 @@ def open_login(s, c, chosen=""):
         db().execute("UPDATE memberships SET no_access=1 WHERE contact_id=? AND site_id!=?", (c['id'], s['id']))
     db().execute("UPDATE memberships SET no_access=0 WHERE contact_id=? AND site_id=?", (c['id'], s['id']))
     name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
+    if sites is not None and not c["is_admin"]:
+        for x in other_sites(c["id"], s["id"]):
+            if x["open"] != (x["id"] in sites):
+                db().execute("UPDATE memberships SET no_access=? WHERE contact_id=? AND site_id=?", (int(x["open"]), c["id"], x["id"]))
+                audit(x["id"], "ביטול גישה לאתר" if x["open"] else "מתן גישה לאתר", f"{name} ({c['email']})")
     audit(s['id'], "סיסמה זמנית חדשה" if had else "פתיחת כניסה למערכת", f"{name} ({c['email']})")
     if chosen:
         audit(s['id'], "שינוי תפקיד במערכת", f"{name} ({c['email']}): {chosen}")
@@ -8979,6 +9055,25 @@ def contacts_bulk_invite(site_id):
     me = current_contact()
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     ids = [int(x) for x in request.form.getlist("ids") if x.isdigit()]
+    if not request.form.get("confirmed"):  # someone belongs to more sites: which ones open is seen before anything is sent
+        ask = []
+        for cid in dict.fromkeys(ids):
+            c = db().execute("SELECT c.* FROM contacts c JOIN memberships m ON m.contact_id=c.id WHERE c.id=? AND m.site_id=?", (cid, site_id)).fetchone()
+            if c is None or c["id"] == me["id"] or c["is_admin"] or c["is_guest"] or not c["email"] or c["email"].endswith("@contact.invalid") \
+                    or (c["password_hash"] is not None and not c["must_change_password"]) \
+                    or (not _chosen_system_role(cid) and lacks_system_role(cid, site_id)):
+                continue
+            others = other_sites(cid, site_id)
+            if others:
+                ask.append({"id": cid, "name": f"{c['first_name'] or ''} {c['last_name'] or ''}".strip() or c["email"], "others": others})
+        if ask:
+            return page("אילו אתרים ייפתחו", SITES_PICK_TPL + """
+<p>עוד לא נשלח דבר. {{ 'אדם אחד רשום' if ask|length == 1 else ask|length ~ ' אנשים רשומים' }} גם באתרים אחרים. אתר שלא מסומן יהיה סגור.</p>
+<form method="post" action="{{ url_for('contacts_bulk_invite', site_id=s['id']) }}" style="max-width:36rem;display:flex;flex-direction:column;gap:14px">
+<input type="hidden" name="confirmed" value="1">{% for i in ids %}<input type="hidden" name="ids" value="{{ i }}">{% if chosen[i] %}<input type="hidden" name="sysrole_{{ i }}" value="{{ chosen[i] }}">{% endif %}{% endfor %}
+{% for x in ask %}<div><h2 style="font-size:1.125rem;margin:0 0 6px">{{ x.name }}</h2>{{ sites_pick(x.id, s['name'], x.others) }}</div>{% endfor %}
+<p style="margin:0"><button class="primary">שליחת ההזמנות</button> <a href="{{ url_for('site_contacts', site_id=s['id']) }}">חזרה בלי לשלוח</a></p></form>""",
+                        s=s, ask=ask, ids=ids, chosen={i: _chosen_system_role(i) for i in ids}, url_for=url_for)
     done, skipped = [], []
     for cid in dict.fromkeys(ids):
         c = db().execute("SELECT c.* FROM contacts c JOIN memberships m ON m.contact_id = c.id WHERE c.id=? AND m.site_id=?",
@@ -8991,19 +9086,19 @@ def contacts_bulk_invite(site_id):
         elif not c["email"] or c["email"].endswith("@contact.invalid"):
             skipped.append((name, 'אין כתובת דוא"ל'))
         elif c["password_hash"] is not None and not c["must_change_password"]:
-            blocked = db().execute("SELECT 1 FROM memberships WHERE contact_id=? AND site_id=? AND COALESCE(no_access,0)=1", (cid, site_id)).fetchone()
+            blocked = site_id not in open_sites(cid)
             skipped.append((name, "כבר משתמש במערכת" + (', בלי גישה לאתר הזה. לפתיחה: לחיצה על השם באנשי הקשר, ואז "תן גישה לאתר"' if blocked else "")))
         elif not _chosen_system_role(cid) and lacks_system_role(cid, site_id):
             skipped.append((name, NO_ROLE_WORDS + '. לוחצים על השם באנשי הקשר, בוחרים "תפקיד במערכת" ומזמינים שוב'))
         else:
-            r = open_login(s, c, _chosen_system_role(cid))
+            r = open_login(s, c, _chosen_system_role(cid), _chosen_sites(cid) if request.form.get("confirmed") else None)
             done.append({**r, "email": c["email"]})
     resp = app.make_response(page("הזמנה למערכת - " + s["name"], """
 {% if done %}<p><b>{{ done|length }} הוזמנו.</b>{% if done|selectattr('sent')|list|length < done|length %} <span class="flash" style="display:inline-block">{{ 'המייל לא נשלח' if done|length == 1 else 'חלק מהמיילים לא נשלחו' }}. אפשר להעביר את ההזמנה בכפתורים שבטבלה.</span>{% endif %}</p>
-<table><tr><th>שם</th><th>תפקיד</th><th>דוא"ל</th><th>סיסמה זמנית</th><th>מייל</th></tr>
-{% for d in done %}<tr><td>{{ d['name'] }}</td><td>{{ d['roles'] }}</td><td><bdi>{{ d['email'] }}</bdi></td>
+<table><tr><th>שם</th><th>תפקיד</th><th>אתרים פתוחים</th><th>דוא"ל</th><th>סיסמה זמנית</th><th>מייל</th></tr>
+{% for d in done %}<tr><td>{{ d['name'] }}</td><td>{{ d['roles'] }}</td><td>{{ d['seen']|join(', ') }}</td><td><bdi>{{ d['email'] }}</bdi></td>
 <td><b style="font-family:monospace;font-size:1rem"><bdi>{{ d['pw'] }}</bdi></b></td><td>{% if d['sent'] %}✓ נשלח{% if d['sent_to'] != d['email'] %} אל <bdi>{{ d['sent_to'] }}</bdi> (כתובת בדיקה){% endif %}{% else %}לא נשלח: {{ d['send_error'] }}{% endif %}</td></tr>
-{% if not d['sent'] %}<tr><td colspan="5">""" + PASS_ON_TPL + """</td></tr>{% endif %}{% endfor %}</table>""" + PASS_ON_END + """
+{% if not d['sent'] %}<tr><td colspan="6">""" + PASS_ON_TPL + """</td></tr>{% endif %}{% endfor %}</table>""" + PASS_ON_END + """
 <p class="note">הסיסמאות מוצגות כאן פעם אחת בלבד. בכניסה הראשונה כל אחד יבחר סיסמה משלו. הכתובת: <bdi>{{ done[0]['login_url'] }}</bdi></p>{% endif %}
 {% if skipped %}<p><b>לא הוזמנו:</b></p><ul>{% for n, why in skipped %}<li>{{ n }}: {{ why }}</li>{% endfor %}</ul>{% endif %}
 {% if not done and not skipped %}<p>לא סומן אף אחד.</p>{% endif %}
@@ -9032,7 +9127,7 @@ def contact_login_open(site_id, contact_id):
     reset = bool(request.form.get("reset")) and c["password_hash"] is not None and not c["is_admin"]
     if reset:
         forget_sign_ins(s, c)
-    r = open_login(s, c, _chosen_system_role(contact_id))
+    r = open_login(s, c, _chosen_system_role(contact_id), _chosen_sites(contact_id))
     had, name, roles, pw, login_url, seen, unseen, message = (r[k] for k in (
         "had", "name", "roles", "pw", "login_url", "seen", "unseen", "message"))
     sent, sent_to, send_error = r["sent"], r["sent_to"], r["send_error"]
@@ -9114,13 +9209,15 @@ def contact_site_access(site_id, contact_id):
     c = db().execute("SELECT first_name, last_name, email, is_admin FROM contacts WHERE id=?", (contact_id,)).fetchone()
     if c["is_admin"] or contact_id == current_contact()["id"]:
         abort(400)
-    block = 0 if any(r[0] for r in rows) else 1
+    block = 1 if any(not r[0] for r in rows) else 0
+    if request.form.get("access") in ("open", "close"):  # said outright: the page may be older than the state
+        block = int(request.form["access"] == "close")
     db().execute("UPDATE memberships SET no_access=? WHERE site_id=? AND contact_id=?", (block, site_id, contact_id))
     name = f"{c['first_name'] or ''} {c['last_name'] or ''}".strip()
     audit(site_id, "ביטול גישה לאתר" if block else "מתן גישה לאתר", f"{name} ({c['email']})")
     db().commit()
-    flash(f"{name}: {'אין לו עוד גישה ל' if block else 'נפתחה לו גישה ל'}{s['name']}")
-    return redirect(url_for("site_contacts", site_id=site_id))
+    flash(f"{name}: {'אין עוד גישה ל' if block else 'יש גישה ל'}{s['name']}")
+    return redirect(_safe_next(request.form.get("next"), url_for("site_contacts", site_id=site_id)))
 
 
 @app.route("/change-password", methods=["GET", "POST"])
@@ -10194,12 +10291,14 @@ def roles_sync_confirm():
     for item in _role_plan(rows, site_id):
         if item.get("contact_id") is None or item["status"] != "ייעודכן":
             continue
+        before = open_sites(item["contact_id"])
         for role in item["remove"]:
             db().execute("DELETE FROM memberships WHERE site_id=? AND contact_id=? AND site_role=?",
                          (site_id, item["contact_id"], role))
         for role in item["add"]:
             db().execute("INSERT OR IGNORE INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)",
                          (site_id, item["contact_id"], role))
+        keep_access(item["contact_id"], before)
     db().commit()
     rematch_site(site_id)
     return redirect(url_for("site_view", site_id=site_id))
@@ -10277,8 +10376,11 @@ def contact_role_add(contact_id):
         abort(400)
     if not can_add_role(current_contact(), contact_id, site_id) or not role_caps.may_give_role(current_contact(), role, site_id):
         abort(403)
+    before = open_sites(contact_id)
     db().execute("INSERT OR IGNORE INTO memberships(site_id, contact_id, site_role) VALUES (?,?,?)",
                  (site_id, contact_id, role))
+    if keep_access(contact_id, before):
+        flash('התפקיד נוסף, בלי גישה לאתר. לפתיחה: אנשי הקשר של אותו אתר, לחיצה על השם, "תן גישה לאתר".')
     db().commit()
     return redirect(url_for("contact_edit", contact_id=contact_id))
 
@@ -11856,6 +11958,10 @@ def admin_overview():
 <td data-label="אתרים">{{ u['sites']|join(', ') }}</td>{% set t = u['first_login_at'] %}<td data-label="נכנס לראשונה">{{ t[8:10] }}.{{ t[5:7] }}.{{ t[2:4] }} {{ t[11:16] }}</td>
 <td data-label="סיסמה">{{ 'עוד לא בחר סיסמה משלו' if u['pw_temp'] else '✓ בחר סיסמה' }}</td></tr>{% endfor %}</table>
 {% else %}<p class="note" style="margin:0">אף משתמש שהוזמן לא נכנס לראשונה ב-30 הימים האחרונים.</p>{% endif %}
+{% if unapproved %}<h3 style="margin:16px 0 6px" id="access-check">גישה לכמה אתרים, בלי רישום של אישור ({{ unapproved|length }})</h3>
+<p class="note" style="margin:0 0 6px">לאנשים האלה יש כניסה ליותר מאתר אחד, וביומן הפעולות לא נמצא שמנהל המערכת פתח להם את האתר שבשורה. הגישה פתוחה עד שמבטלים אותה.</p>
+<table class="cards"><tr><th>שם</th><th>אתר</th><th>מה לעשות</th></tr>{% for u in unapproved %}<tr><td data-label="שם"><b>{{ u.name }}</b><div class="note"><bdi>{{ u.email }}</bdi></div></td><td data-label="אתר">{{ u.site }}</td>
+<td data-label="מה לעשות"><form method="post" action="{{ url_for('contact_site_access', site_id=u.site_id, contact_id=u.id) }}" style="display:flex;gap:8px;flex-wrap:wrap;margin:0"><input type="hidden" name="next" value="{{ url_for('admin_overview') }}"><button name="access" value="close">לסגור את האתר</button><button class="secondary" name="access" value="open">להשאיר פתוח</button></form></td></tr>{% endfor %}</table>{% endif %}
 {% if waiting %}<p class="note" style="margin:10px 0 0"><b>הוזמנו וטרם נכנסו ({{ waiting|length }}):</b> {% for u in waiting %}{{ u['first_name'] or '' }} {{ u['last_name'] or '' }}{% if u['sites'] %} ({{ u['sites']|join(', ') }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
 </div>
 {% set bad = store.in_code or store.missing_images or store.missing_attachments or store.missing_reviews %}
@@ -11911,7 +12017,7 @@ def admin_overview():
 {% else %}<p class="note">אין פריטים הממתינים לבדיקה.</p>{% endfor %}
 <h4>מיילים אחרונים</h4>
 <table class="cards"><tr><th>התקבל</th><th>שולח</th><th>נושא</th><th>סטטוס</th></tr>{% for m in mail_inbox %}<tr><td data-label="התקבל">{{ m['received'] }}</td><td data-label="שולח">{{ m['sender'] }}</td><td data-label="נושא">{{ m['subject'] }}</td><td data-label="סטטוס">{{ m['status'] }}</td></tr>{% else %}<tr><td colspan="4">אין עדיין</td></tr>{% endfor %}</table>
-""", store=storage_status(), came=came, waiting=waiting, rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
+""", store=storage_status(), unapproved=access_without_approval(), came=came, waiting=waiting, rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
         headers=headers, field_labels=field_labels, url_for=url_for, hub=hub)
 
 
