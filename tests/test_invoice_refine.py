@@ -115,6 +115,28 @@ class InvoiceRefine(AppTestCase):
             self.assertEqual(dict(A.site_floors(1)["44"]["floors"])["f1"], 80)
         self.assertEqual(self.answer(c, **{GYPSUM: "__other", "other": "אין כזה"}).status_code, 400)
 
+    def test_a_skeleton_chapter_follows_the_skeleton_in_the_schedule(self):
+        ch = "שלד מעל הקרקע"
+        with A.app.app_context():
+            d = A.db()
+            for n in range(3):
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount, cum) "
+                          "VALUES (1,?,'01.02.2.030',?,'רצפה ק\"א',?,1000,0)", (n + 1, ch, n * 20))
+            d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,?,'x')", (ch,))
+            d.execute("INSERT INTO schedule_acts(site_id, building, name, planned_start, planned_end) "
+                      "VALUES (1,'14',?,'2026-07-08','2026-07-22')", ("שלד קומה א': עמודים",))
+            d.commit()
+            self.assertIn((A.dt.date(2026, 7, 8), A.dt.date(2026, 7, 22)), A.chapter_schedule(1, A.approved_history(1))[ch])
+        self.assertNotIn(ch, self.questions())  # linked by its name: nothing to ask
+        with A.app.app_context():  # answered 'not in the schedule' before: the skeleton is offered, and can be taken
+            A.db().execute("INSERT INTO chapter_schedule_links(site_id, chapter, link, invoice_no) VALUES (1,?,'',3)", (ch,))
+            A.db().commit()
+        q = self.questions()[ch]
+        self.assertEqual((q["opts"][0]["v"], q["value"]), ("trade:שלד", ""))
+        self.assertEqual(self.answer(self.login("sup@test"), **{ch: "trade:שלד"}).status_code, 302)
+        with A.app.app_context():
+            self.assertIn(ch, A.chapter_schedule(1, A.approved_history(1)))
+
     def test_an_old_page_does_not_answer_a_new_invoice(self):
         c = self.login("sup@test")
         r = c.post(URL, data={"invoice": 2, "k0": GYPSUM, "q0": ""})
