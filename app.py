@@ -11945,7 +11945,12 @@ def admin_overview():
         meetings = db().execute("SELECT COUNT(*) FROM meetings WHERE site_id=? AND status='published'",
                                 (s_row["id"],)).fetchone()[0]
         rows.append({"s": s_row, "kp": kp, "pct": round(100 * kp["closed"] / total) if total else 0, "meetings": meetings})
-    users = db().execute("SELECT first_name, last_name, email FROM contacts WHERE password_hash IS NOT NULL ORDER BY email").fetchall()
+    admins, users = [], []  # who really administers, apart from everyone else who signs in
+    for u in db().execute("SELECT * FROM contacts "
+                          "WHERE password_hash IS NOT NULL AND COALESCE(is_guest,0)=0 ORDER BY first_name, last_name, email").fetchall():
+        (admins if u["is_admin"] else users).append({
+            "name": f"{u['first_name'] or ''} {u['last_name'] or ''}".strip() or u["email"], "email": u["email"], "temp": u["must_change_password"],
+            "sites": [] if u["is_admin"] else [f"{x['name']} ({', '.join(x['roles'])})" for x in my_sites(u)]})
     mail_senders = db().execute("SELECT email FROM mail_senders ORDER BY email").fetchall()
     mail_inbox = db().execute("SELECT * FROM mail_inbox ORDER BY id DESC LIMIT 30").fetchall()
     sites_kw = db().execute("SELECT id, name, IFNULL(mail_keyword,'') AS kw FROM sites ORDER BY id").fetchall()
@@ -11990,9 +11995,12 @@ def admin_overview():
 {% for r in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=r['s']['id']) }}">{{ r['s']['name'] }}</a> · <a href="{{ url_for('site_manage', site_id=r['s']['id']) }}">ניהול אתר</a> <form method="post" action="{{ url_for('admin_site_rename', site_id=r['s']['id']) }}" style="margin-top:4px"><input name="name" value="{{ r['s']['name'] }}" maxlength="60" required style="width:70%"><button>שנה שם</button></form></td>
 <td data-label="פתוחות">{{ r['kp']['open'] }}</td><td data-label="נסגרו">{{ r['kp']['closed'] }}</td><td data-label="אחוז סגירה">{{ r['pct'] }}%</td><td data-label="פרוטוקולים">{{ r['meetings'] }}</td>
 <td data-label="מחיקה"><form method="post" action="{{ url_for('admin_site_delete_request', site_id=r['s']['id']) }}" onsubmit="return confirm('לשלוח בקשת מחיקה לאישור? האתר יימחק רק לאחר אישור בקישור שיישלח לבעל הפרויקט.')"><button>בקשת מחיקה</button></form></td></tr>{% endfor %}</table>
-<h3>משתמשים עם גישת מנהל</h3>
-<p class="note">{{ users|length }} משתמשים עם חשבון במערכת.</p>
-<table class="cards"><tr><th>שם</th><th>דוא"ל</th></tr>{% for u in users %}<tr><td data-label="שם">{{ u['first_name'] or '' }} {{ u['last_name'] or '' }}</td><td data-label='דוא"ל'>{{ u['email'] }}</td></tr>{% endfor %}</table>
+<h3 id="admins">מנהלי מערכת ({{ admins|length }})</h3>
+<p class="note">רק האנשים האלה רואים ומנהלים את כל האתרים.</p>
+<table class="cards"><tr><th>שם</th><th>דוא"ל</th></tr>{% for u in admins %}<tr><td data-label="שם">{{ u.name }}</td><td data-label='דוא"ל'><bdi>{{ u.email }}</bdi></td></tr>{% endfor %}</table>
+<h3 id="users">משתמשים אחרים ({{ users|length }})</h3>
+<p class="note">אינם מנהלי מערכת. כל אחד נכנס רק לאתרים שבשורה שלו, לפי התפקיד שלו שם.</p>
+{% if users %}<table class="cards"><tr><th>שם</th><th>דוא"ל</th><th>אתרים פתוחים ותפקיד</th></tr>{% for u in users %}<tr><td data-label="שם">{{ u.name }}{% if u.temp %}<div class="note">עוד לא נבחרה סיסמה אישית</div>{% endif %}</td><td data-label='דוא"ל'><bdi>{{ u.email }}</bdi></td><td data-label="אתרים">{{ u.sites|join(' · ') or 'אין אתר פתוח' }}</td></tr>{% endfor %}</table>{% endif %}
 <h3>קליטת פרוטוקולים במייל</h3>
 <p class="note">פרוטוקול שמתקבל במייל נכנס כטיוטה, ותאשר אותו מהמסך לפני הפרסום.</p>
 <form method="post" action="{{ url_for('mail_poll_now') }}" style="margin:6px 0"><button>בדוק קליטה עכשיו</button></form>
@@ -12029,7 +12037,7 @@ def admin_overview():
 {% else %}<p class="note">אין פריטים הממתינים לבדיקה.</p>{% endfor %}
 <h4>מיילים אחרונים</h4>
 <table class="cards"><tr><th>התקבל</th><th>שולח</th><th>נושא</th><th>סטטוס</th></tr>{% for m in mail_inbox %}<tr><td data-label="התקבל">{{ m['received'] }}</td><td data-label="שולח">{{ m['sender'] }}</td><td data-label="נושא">{{ m['subject'] }}</td><td data-label="סטטוס">{{ m['status'] }}</td></tr>{% else %}<tr><td colspan="4">אין עדיין</td></tr>{% endfor %}</table>
-""", store=storage_status(), unapproved=access_without_approval(), came=came, waiting=waiting, rows=rows, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
+""", store=storage_status(), unapproved=access_without_approval(), came=came, waiting=waiting, rows=rows, admins=admins, users=users, mail_senders=mail_senders, mail_inbox=mail_inbox, sites_kw=sites_kw, pending=pending,
         headers=headers, field_labels=field_labels, url_for=url_for, hub=hub)
 
 
