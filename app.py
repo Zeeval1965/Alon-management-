@@ -9459,6 +9459,7 @@ button:hover{background:#1A4763}
 button.secondary{background:var(--brand-light);color:var(--graphite);border-color:var(--brand-light)}button.secondary:hover{background:#C9DEF2}
 button.danger{border-radius:999px}
 a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;padding:6px 18px;border-radius:999px;font-weight:600;text-decoration:none;background:var(--brand-light);color:var(--graphite)}a.btn:hover{background:#C9DEF2}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}@media (max-width:640px){.btnrow a.btn{flex:1 1 40%;padding:6px 10px;text-align:center}}
 a.btn.primary{background:var(--brand);color:#fff}a.btn.primary:hover{background:var(--brand-dark)}
 input,select,textarea{border-radius:10px}
 .panel,.kpi,.hub section,.waiting a,.topics a,.wcard,.bcard,.party,.lastprot a,.topicon{border-color:transparent;border-radius:var(--radius);box-shadow:var(--shadow)}
@@ -16307,7 +16308,7 @@ def site_payments(site_id):
 .pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:0.8125rem}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
-<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a>{% if buildings and not pending %} · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}"><b>לוח זמנים מול תשלומים</b></a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}"><b>מפת בניינים</b></a>{% endif %}{% if refine %} · <a href="{{ url_for('invoice_refine', site_id=s['id']) }}"><b>{{ 'חשבון ' ~ refine_waits[0] ~ ' מחכה לדיוק' if refine_waits else 'דיוק החשבון האחרון' }}</b></a>{% endif %}</p>
+<nav class="btnrow" aria-label="דפי ביצוע וכסף">{% if buildings and not pending %}<a class="btn" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a><a class="btn" href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a>{% endif %}{% if refine %}<a class="btn{{ ' primary' if refine_waits }}" href="{{ url_for('invoice_refine', site_id=s['id']) }}">{{ 'חשבון ' ~ refine_waits[0] ~ ' מחכה לדיוק' if refine_waits else 'דיוק החשבון האחרון' }}</a>{% endif %}<a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
 <div class="grid"><div>
 {% if pending %}
 <h2 id="approve-h" style="margin-top:0">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
@@ -17325,7 +17326,7 @@ def plan_vs_paid_page(site_id):
 .pvp .kp{display:flex;flex-wrap:wrap;gap:10px 44px;margin:0 0 10px}
 .pvp .kp b{font-size:1.375rem;display:block;line-height:1.3;white-space:nowrap}.pvp .kp small{color:var(--gray);font-size:.875rem}
 .pvp #next-h{margin:0;font-size:1.125rem}@media (min-width:1000px){.pvp #next-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
-.pvp .lnk{display:flex;flex-wrap:wrap;gap:6px 22px;margin:0 0 14px}.pvp .lnk .note{margin:0;margin-inline-end:auto}.pvp details summary{cursor:pointer;color:var(--gray);min-height:36px;display:flex;align-items:center}
+.pvp details summary{cursor:pointer;color:var(--gray);min-height:36px;display:flex;align-items:center}
 .pvp .rem li,.pvp .cl{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.pvp .rem ul{list-style:none}.pvp .rem li{padding:5px 0;border-bottom:1px solid #EEF0F3}
 .pvp .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
 .pvp svg{width:100%;height:auto;display:block}
@@ -17341,7 +17342,8 @@ def plan_vs_paid_page(site_id):
 @media (max-width:700px){.pvp .row{grid-template-columns:minmax(0,1fr) 6.875rem}.pvp .bars{grid-column:1/-1}}
 </style>
 <div class="pvp cw">
-<div class="lnk"><p class="note">{% if pvp and pvp.reach_month %}לוח זמנים מול תשלומים · מה ששולם היה אמור להגיע {{ 'רק' if pvp.ahead > 0 else 'כבר' if pvp.ahead < 0 else '' }} ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}{% endif %}</p><a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a><a href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a><a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a></div>
+<nav class="btnrow" aria-label="דפי ביצוע וכסף"><a class="btn" href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a><a class="btn" href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a><a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
+{% if pvp and pvp.reach_month %}<p class="note" style="margin:0 0 10px">לוח זמנים מול תשלומים · מה ששולם היה אמור להגיע {{ 'רק' if pvp.ahead > 0 else 'כבר' if pvp.ahead < 0 else '' }} ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}</p>{% endif %}
 {% if not pvp %}<p class="note">צריך חשבון מאושר ולוח זמנים כדי להשוות. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
 {% else %}
 <div class="cwg side-m"><div class="col"><div class="box">
@@ -17491,7 +17493,7 @@ def building_map_page(site_id):
 @media (prefers-reduced-motion:reduce){.bm .w-next{animation:none;box-shadow:0 0 8px 1px rgba(96,165,250,.6)}}
 </style>
 <div class="bm">
-<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('supervisor_board', site_id=s['id']) }}">ללוח בקרה מפקח</a> · <a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a></p>
+<nav class="btnrow" aria-label="דפי ביצוע וכסף"><a class="btn" href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a><a class="btn" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a><a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
 {% if not bm %}<p class="note">צריך חשבון מאושר שמפרט את השלד לפי בניין וקומה. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
 {% else %}
 <p class="note" style="margin:0 0 8px">לפי חשבון {{ bm.month[5:] }}/{{ bm.month[:4] }}, בלי מקדמות. לחיצה על משבצת מציגה את הסעיפים שלה ואת ההחלטות והנושאים לידיעה שיחזרו כשהעבודה תגיע אליה.</p>
@@ -17833,12 +17835,11 @@ def near_items(site_id):
     return out
 
 
-# the user, 29.12.2026: the position is shown on "היום" and on the money pages, not above every page
-BAR_PAGES = {"site_today", "site_payments", "invoice_refine", "plan_vs_paid_page", "building_map_page"}
+BAR_PAGES = {"site_today"}  # the user, 30.12.2026: the position is on the home screen and on no other page
 
 
 def site_bar(me, site_id):
-    """The narrow bar under the menu, on "היום" and on the money pages (BAR_PAGES): the position against the schedule for everyone who signs
+    """The narrow bar under the menu, on "היום" only (BAR_PAGES): the position against the schedule for everyone who signs
     in, and for the supervisor and the developer's project manager also the late tasks and the coming decisions."""
     if site_id is None and request.endpoint == "desk":  # a home over several sites: each one's position
         out = []

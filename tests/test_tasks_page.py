@@ -119,12 +119,12 @@ class TasksPageTests(AppTestCase):
         self.assertIn("פיצול לסעיפים", self.login("admin@test").get(path).get_data(as_text=True))  # the administrator's screen
         self.assertNotIn("סמן להדפסה", self.login("owner@test").get(path).get_data(as_text=True))
 
-    def test_the_position_bar_is_only_on_today_and_the_money_pages(self):
+    def test_the_position_bar_is_only_on_the_home_screen(self):
         real = A.schedule_position
         A.schedule_position = lambda site_id: {"ahead": 5, "words": "מקדימים 5 חודשים", "behind": [], "month": "11.26"}
         try:
             c = self.login("sup@test")
-            for path, there in (("/sites/1/today", True), ("/sites/1/payments", True), ("/sites/1/search", False), ("/sites/1/plans", False)):
+            for path, there in (("/sites/1/today", True), ("/sites/1/payments", False), ("/sites/1/plan-vs-paid", False), ("/sites/1/building-map", False), ("/sites/1/search", False), ("/sites/1/plans", False)):
                 self.assertEqual('<div class="sbar' in c.get(path).get_data(as_text=True), there, path)
         finally:
             A.schedule_position = real
