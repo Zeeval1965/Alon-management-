@@ -36,6 +36,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              scan_picture_tables, guess_columns)
 import bar_news
 import nav_bar
+import mail_fetch
 import tasks_page
 import remind
 import role_caps
@@ -860,6 +861,7 @@ def init_db():
                  "ALTER TABLE tasks ADD COLUMN main_topic_set TEXT",
                  # the basket chosen by hand (baskets.py), over the one the wording says; "-" for none
                  "ALTER TABLE tasks ADD COLUMN basket_set TEXT",
+                 "ALTER TABLE mail_inbox ADD COLUMN attempts INTEGER DEFAULT 1",  # times its intake was started
                  "CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_inbox_message ON mail_inbox(message_id)",
                  # Indexes for the busiest lookups: per-site lists filtered by status, and task occurrences.
                  "CREATE INDEX IF NOT EXISTS ix_tasks_site_status ON tasks(site_id, status)",
@@ -6698,6 +6700,7 @@ def _gmail_check_page(title, note, scan):
         return page(title, "<p>הבדיקה נכשלה: {{ err }}</p>", err=str(exc))
     return page(title, """
 <p class="note">""" + note + """</p>
+<form method="post" action="{{ url_for('mail_poll_now') }}" style="margin:0 0 12px"><button class="primary">קליטת הפרוטוקולים מהמייל עכשיו</button></form>
 <table><tr><th>תאריך</th><th>כותרת</th><th>שויך לאתר</th><th>נמענים</th><th>קבצים מצורפים</th></tr>
 {% for r in rows %}<tr><td>{{ r['date'] }}</td><td>{{ r['subject'] }}</td>
 <td>{{ r['site'] or 'לא שויך' }}</td><td>{{ r['to'] }}{% if r['cc'] %} | עותק: {{ r['cc'] }}{% endif %}</td>
@@ -6713,7 +6716,7 @@ def gmail_check():
     if not me or not me["is_admin"]:
         abort(403)
     return _gmail_check_page("בדיקת Gmail (ללא שינוי)",
-                             "הודעות מ-14 הימים האחרונים, והאתר שאליו כל כותרת משויכת. לא נקלט דבר.",
+                             "הודעות מ-14 הימים האחרונים, והאתר שאליו כל כותרת משויכת. הדף הזה רק מציג, ולא קולט דבר.",
                              lambda gr: gr.scan_for_sites(_site_phrases()))
 
 
@@ -6725,7 +6728,7 @@ def site_gmail_check(site_id):
         abort(403)
     s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     return _gmail_check_page("בדיקת Gmail - " + s["name"],
-                             "הודעות מ-14 הימים האחרונים ששויכו לאתר הזה. לא נקלט דבר.",
+                             "הודעות מ-14 הימים האחרונים ששויכו לאתר הזה. הדף הזה רק מציג, ולא קולט דבר.",
                              lambda gr: [r for r in gr.scan_for_sites(_site_phrases()) if r["site"] == s["name"]])
 
 
@@ -9667,7 +9670,7 @@ SIDE_SITE_ITEMS = [
     ("משימות", "פרוטוקולים", "site_protocols", "protocols"),  # to read, for whoever does not approve them
     ("משימות", "תמונות", "site_images", "protocols"),
     ("משימות", "פיקוח", "supervision_view", "supervision"),
-    ("אתר", "ניהול אתר", "site_manage", "tasks"),
+    ("אתר", "כלים", "site_manage", "tasks"),
     # Every other site screen is reached from the site management page (SITE_HUB),
     # so it is not repeated here (kept routable, with the same permissions).
 ]
@@ -12047,7 +12050,7 @@ def admin_overview():
 {% if users %}<table class="cards"><tr><th>שם</th><th>דוא"ל</th><th>אתרים פתוחים ותפקיד</th></tr>{% for u in users %}<tr><td data-label="שם">{{ u.name }}{% if u.temp %}<div class="note">עוד לא נבחרה סיסמה אישית</div>{% endif %}</td><td data-label='דוא"ל'><bdi>{{ u.email }}</bdi></td><td data-label="אתרים">{{ u.sites|join(' · ') or 'אין אתר פתוח' }}</td></tr>{% endfor %}</table>{% endif %}
 <h3>קליטת פרוטוקולים במייל</h3>
 <p class="note">פרוטוקול שמתקבל במייל נכנס כטיוטה, ותאשר אותו מהמסך לפני הפרסום.</p>
-<form method="post" action="{{ url_for('mail_poll_now') }}" style="margin:6px 0"><button>בדוק קליטה עכשיו</button></form>
+<form method="post" action="{{ url_for('mail_poll_now') }}" style="margin:6px 0"><button>קליטת הפרוטוקולים מהמייל עכשיו</button></form>
 <h4>הרשאות לפי תפקיד, לכל אתר</h4>
 {% for s in sites_kw %}<p><a href="{{ url_for('site_role_permissions', site_id=s['id']) }}">{{ s['name'] }}</a></p>{% endfor %}
 <h4>שולחים מאושרים</h4>
@@ -12152,8 +12155,9 @@ HELD_ADVICE = [
     ("לא נמצאו שורות בקובץ", "הטבלה בקובץ לא נקראה. לחצו 'מיפוי עמודות' ואמרו מה כל עמודה. "
                              "אם זה לא סיכום פגישה (למשל אישור יציקה), לחצו 'התעלם'."),
     ("תבנית טבלה לא מזוהה", "לחצו 'מיפוי עמודות' ובחרו לכל עמודה מה היא מכילה."),
-    ("התאריך בשם הקובץ שונה", "בחרו את התאריך הנכון ולחצו 'פתח ובדוק'."),
+    ("התאריך בשם הקובץ", "בחרו את התאריך הנכון ולחצו 'פתח ובדוק'."),
     ("מייל בלי קובץ PDF", "אין כאן קובץ לקלוט. לחצו 'התעלם'."),
+    ("הקליטה נקטעה", "העלו את הקובץ מהמייל ב'+ העלאה' במסך הפרוטוקולים, ואז לחצו כאן 'התעלם'."),
 ]
 
 
@@ -12181,9 +12185,12 @@ def review_date_field(r):
         return Markup('תאריך פגישה (אם לא נמצא בקובץ): <input name="date" placeholder="dd/mm/yy" style="width:110px">')
     parts = ['<fieldset style="border:1px solid var(--brand);border-radius:6px;padding:6px 10px;margin:6px 0">'
              '<legend style="color:var(--brand);font-weight:bold">באיזה תאריך הפגישה?</legend>']
+    # the mail's subject often names the right date: marked first when it agrees with one of the choices
+    named = _ddmmyy(date_from_filename(r["subject"]) or "")
+    pick = next((i for i, (day, _w) in enumerate(options) if day == named), 0)
     for i, (day, where) in enumerate(options):
-        parts.append(f'<label style="margin-left:14px"><input type="radio" name="date" value="{escape(day)}"'
-                     f'{" checked" if i == 0 else ""}> {escape(day)} <span class="note">({escape(where)})</span></label>')
+        parts.append(f'<label style="display:flex;align-items:center;gap:6px;min-height:40px"><input type="radio" name="date" style="flex:none;margin:0" value="{escape(day)}"'
+                     f'{" checked" if i == pick else ""}> {escape(day)} <span class="note">({escape(where)})</span></label>')
     parts.append('<label>תאריך אחר: <input name="date_other" placeholder="dd/mm/yy" style="width:110px"></label>'
                  '<div class="note">הקובץ כולו יישמר כפרוטוקול אחד בתאריך שנבחר.</div></fieldset>')
     return Markup("".join(parts))
@@ -12236,6 +12243,91 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
             pass
 
 
+DATE_GAP_DAYS = 31  # a file name's date further than this from the document's date is not settled without a person
+
+
+def document_date(site_id, kind, named, inner):
+    """The date written in the document, when it settles a file whose name says another date (user, 31.12.2026: the app
+    chooses by itself). Only when it is clear: one date in the document, not in the future, near the name's date, and
+    with no published protocol of the site on that date (then the document may be an old one saved again). Else None."""
+    if not named or len(inner) != 1 or named in inner:
+        return None
+    day = next(iter(inner))
+    if day > dt.date.today().isoformat() or abs((dt.date.fromisoformat(day) - dt.date.fromisoformat(named)).days) > DATE_GAP_DAYS:
+        return None
+    group = kind_group(norm_kind(kind))
+    taken = db().execute(f"SELECT 1 FROM meetings WHERE site_id=? AND status='published' AND meeting_date=? "
+                         f"AND kind IN ({','.join('?' * len(group))})", (site_id, day, *group)).fetchone()
+    return None if taken else day
+
+
+def _title_of_file(filename, day=None):
+    """A protocol's title from its file name; with a settled date, the title says that date and not the name's."""
+    title = os.path.splitext(filename or "")[0]
+    return FILE_DATE.sub(lambda _m: dt.date.fromisoformat(day).strftime("%d.%m.%Y"), title, count=1) if day else title
+
+
+AUTO_DATE = "בחירת תאריך אוטומטית"
+
+
+def settle_waiting_dates():
+    """Files that waited only for a choice between the name's date and the document's: those the document settles go to
+    the intake queue, once each. Returns how many."""
+    n = 0
+    for r in db().execute("SELECT * FROM mail_review WHERE status='ממתין' AND site_id IS NOT NULL AND date_options IS NOT NULL").fetchall():
+        inner = {parse_date(day) for day, where in json.loads(r["date_options"]) if where == "מתוך הקובץ"} - {None}
+        path = upload_file(r["file_path"])
+        if len(inner) == 1 and db().execute("SELECT 1 FROM meetings WHERE site_id=? AND source_name=? AND meeting_date=?",
+                                            (r["site_id"], r["filename"], *inner)).fetchone():
+            db().execute("UPDATE mail_review SET status='טופל' WHERE id=? AND status='ממתין'", (r["id"],))  # another copy of it is in
+            _log_intake(r["site_id"], "עותק נוסף", f"{r['filename']}: הפרוטוקול כבר במערכת")
+            db().commit()
+            continue
+        if path is None or not document_date(r["site_id"], r["kind"] or "ביצוע", date_from_filename(r["filename"]), inner):
+            continue
+        if db().execute("SELECT 1 FROM intake_jobs WHERE site_id=? AND filename=? AND created_by=?",
+                        (r["site_id"], r["filename"], AUTO_DATE)).fetchone():
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if db().execute("UPDATE mail_review SET status='טופל' WHERE id=? AND status='ממתין'", (r["id"],)).rowcount:
+            enqueue_protocol(r["site_id"], norm_kind(r["kind"] or "ביצוע"), r["filename"], data, AUTO_DATE)
+            n += 1
+        db().commit()
+    return n
+
+
+def settle_draft_of_29_12():
+    """Once: the draft of הלל הזקן 14 whose file is named 22.12.2026 but whose document says 29.12.26, taken in under the
+    name's date. The user asked that the date be set for them (31.12.2026). A published protocol is not touched."""
+    wrong, right = "2026-12-22", "2026-12-29"
+    d = db()
+    if d.execute("SELECT 1 FROM app_settings WHERE key='date_29_12_settled'").fetchone():
+        return False
+    for m in d.execute("SELECT m.* FROM meetings m JOIN sites s ON s.id=m.site_id WHERE s.name LIKE 'הלל הזקן 14%' "
+                       "AND m.status!='published' AND m.meeting_date=?", (wrong,)).fetchall():
+        path = upload_file(m["original_path"]) if m["original_path"] else None
+        if date_from_filename(m["source_name"]) != wrong or path is None:
+            continue
+        if {parse_date(r.get("meeting_date")) for r in extract_rows(path)} != {right}:
+            continue
+        if d.execute("SELECT 1 FROM meetings WHERE site_id=? AND source_name=? AND meeting_date=?",
+                     (m["site_id"], m["source_name"], right)).fetchone():
+            continue
+        rows = json.loads(m["staged_rows"] or "[]")
+        for r in rows:
+            if parse_date(r.get("meeting_date")) == wrong:
+                r["meeting_date"] = _ddmmyy(right)
+        title = m["title"] if m["title"] and date_from_filename(m["title"]) != wrong else _title_of_file(m["source_name"], right)
+        d.execute("UPDATE meetings SET meeting_date=?, staged_rows=?, title=?, date_confirmed=1 WHERE id=? AND status!='published' "
+                  "AND staged_rows IS ?", (right, json.dumps(rows, ensure_ascii=False), title, m["id"], m["staged_rows"]))
+        d.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES ('date_29_12_settled', ?)", (dt.datetime.now().isoformat(timespec="seconds"),))
+        _log_intake(m["site_id"], "תאריך לפי המסמך", f"{m['source_name']}: הטיוטה עברה מ-{_ddmmyy(wrong)} ל-{_ddmmyy(right)}", meeting_id=m["id"])
+        d.commit()
+        return True
+    return False
+
+
 def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, meta, mode,
                    fallback_date, layout, force_date):
     rows = extract_rows(tmp_path, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)), layout=layout)
@@ -12248,7 +12340,7 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
     kind = norm_kind(kind)
     group = kind_group(kind)
     kmarks = ",".join("?" * len(group))
-    named = date_from_filename(filename)
+    named, settled = date_from_filename(filename), None
     if force_date:
         # the date a person chose in review: the whole file is one protocol of that date
         for r in rows:
@@ -12257,7 +12349,11 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
         # A file named with a date is one protocol of that date, when the file agrees: its latest date is
         # that date, or it prints none. Otherwise the intake stops here and a person chooses the date.
         inner = {parse_date(r.get("meeting_date")) for r in rows if r.get("meeting_date")} - {None}
-        if inner and max(inner) != named:
+        settled = document_date(site_id, kind, named, inner)
+        if settled:
+            _log_intake(site_id, "תאריך לפי המסמך", f"{filename}: נבחר {_ddmmyy(settled)}, התאריך שכתוב בתוך המסמך")
+            named = settled
+        elif inner and max(inner) != named:
             options = [(_ddmmyy(named), "לפי שם הקובץ")] + [(_ddmmyy(d), "מתוך הקובץ") for d in sorted(inner, reverse=True)]
             _save_review(meta, site_id, kind,
                          f"התאריך בשם הקובץ ({_ddmmyy(named)}) שונה מהתאריך בתוך הקובץ "
@@ -12301,7 +12397,9 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
         cur = db().execute(
             "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients, title) VALUES (?,?,?,?,?,?,?)",
             (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None,
-             (meta or {}).get("subject") or os.path.splitext(filename or "")[0]))
+             (meta or {}).get("subject") or _title_of_file(filename, settled)))
+        if settled:
+            db().execute("UPDATE meetings SET date_confirmed=1 WHERE id=?", (cur.lastrowid,))
         keep_original_pdf(site_id, cur.lastrowid, pdf_bytes)
         ids.append(cur.lastrowid)
     return ids
@@ -12388,6 +12486,13 @@ def _run_intake_job(job):
 def run_intake_jobs(max_jobs=None):
     """Reads waiting jobs one after another until none is left. Returns how many were read."""
     n = 0
+    with app.app_context():
+        for settle in (settle_waiting_dates, settle_draft_of_29_12):
+            try:
+                settle()
+            except Exception:  # never in the way of the queue itself
+                db().rollback()
+                app.logger.exception("settling protocol dates failed")
     while max_jobs is None or n < max_jobs:
         with app.app_context():
             job = _claim_intake_job()
@@ -12585,11 +12690,45 @@ def _mail_recipients(msg):
     return "; ".join(parts)
 
 
+MAIL_LOOK_BACK_DAYS = 3   # a protocol mail that somebody opened before the check is still taken in, this many days back
+MAIL_STALE_MINUTES = 20   # a mail "in work" longer than this was cut off (the server restarted); a check may run 15 minutes
+MAIL_MAX_ATTEMPTS = 3     # after this many cut-off tries it is put before a person instead
+
+
+def _claim_mail(msg_id):
+    """Whose turn the mail is: 'new' (never recorded), 'again' (its intake was cut off and is tried once more), 'give_up'
+    (cut off too many times) or None (done, or another check is reading it). Each claim is atomic, so two checks at the
+    same time never both take a mail."""
+    d, now = db(), dt.datetime.now()
+    stamp = now.isoformat(timespec="minutes")
+    new = d.execute("INSERT OR IGNORE INTO mail_inbox(message_id, received, status, attempts) VALUES (?,?,?,1)",
+                    (msg_id, stamp, "בעיבוד")).rowcount
+    if new:
+        d.commit()
+        return "new"
+    stale = (now - dt.timedelta(minutes=MAIL_STALE_MINUTES)).isoformat(timespec="minutes")
+    again = d.execute("UPDATE mail_inbox SET received=?, attempts=COALESCE(attempts,1)+1 "
+                      "WHERE message_id=? AND status='בעיבוד' AND received<?", (stamp, msg_id, stale)).rowcount
+    d.commit()
+    if not again:
+        return None
+    n = d.execute("SELECT attempts FROM mail_inbox WHERE message_id=?", (msg_id,)).fetchone()[0]
+    return "again" if n <= MAIL_MAX_ATTEMPTS else "give_up"
+
+
+def _file_known(site_id, filename):
+    """Whether a file of this name is already on the site, as a protocol or waiting for a person."""
+    plain = lambda n: " ".join((n or "").split())
+    names = db().execute("SELECT source_name FROM meetings WHERE site_id=? UNION SELECT filename FROM mail_review "
+                         "WHERE site_id=? AND status='ממתין'", (site_id, site_id)).fetchall()
+    return plain(filename) in {plain(n[0]) for n in names}
+
+
 def mail_poll_once():
-    """Reads unread mail from the protocol mailbox. Only trusted senders are taken, and only when the
-    subject contains one site's name or mail keyword. Their PDFs become drafts. Every message is logged once."""
+    """Reads the protocol mailbox: unread mail, and protocol mails of the last days that were opened before the check.
+    Only trusted senders are taken, and only when the subject contains one site's name or mail keyword. Their PDFs become
+    drafts. Every message is logged once, and is marked as read only after its result is saved."""
     import imaplib
-    from email import message_from_bytes
     from email.utils import parseaddr
     from email.header import decode_header, make_header
     user = os.environ.get("GMAIL_USER")
@@ -12600,40 +12739,46 @@ def mail_poll_once():
     M = imaplib.IMAP4_SSL("imap.gmail.com")
     M.login(user, pw)
     M.select("INBOX")
-    _, data = M.search(None, "UNSEEN")
     summary = []
-    for num in data[0].split():
-        _, msg_data = M.fetch(num, "(RFC822)")
-        msg = message_from_bytes(msg_data[0][1])
-        msg_id = (msg.get("Message-ID") or num.decode()).strip()
-        # Claim the message first. The unique index on message_id makes the claim atomic, so two
-        # runs at the same time cannot both process it.
-        claim = db().execute(
-            "INSERT OR IGNORE INTO mail_inbox(message_id, received, status) VALUES (?,?,?)",
-            (msg_id, dt.datetime.now().isoformat(timespec="minutes"), "בעיבוד"))
-        db().commit()
-        if claim.rowcount == 0:
-            M.store(num, "+FLAGS", "\\Seen")
+    for num, opened in mail_fetch.to_look_at(M, MAIL_LOOK_BACK_DAYS):
+        head, msg, msg_id = mail_fetch.headers(M, num)
+        if opened and not db().execute("SELECT 1 FROM mail_inbox WHERE message_id=?", (msg_id,)).fetchone():
+            # Opened by a person before the check: taken only when it is plainly a protocol mail of one site.
+            subj = str(make_header(decode_header(msg.get("Subject", ""))))
+            if parseaddr(msg.get("From", ""))[1].lower() not in senders or site_for_subject(subj)[0] is None \
+                    or _kind_from_subject(subj) is None:
+                continue
+        claim = _claim_mail(msg_id)
+        if claim is None:
+            done = db().execute("SELECT status FROM mail_inbox WHERE message_id=?", (msg_id,)).fetchone()["status"] != "בעיבוד"
+            if done and not opened:
+                M.store(num, "+FLAGS", "\\Seen")
             continue
-        sender, subject, kind, recipients, pdfs = "", str(msg.get("Subject", "") or ""), None, "", []
+        sender, subject, kind, recipients, site_id = "", str(msg.get("Subject", "") or ""), None, "", None
+        try:
+            pdfs = mail_fetch.pdf_parts(M, num, head) if claim != "give_up" else []
+        except (imaplib.IMAP4.error, OSError):
+            # The connection fell: nothing was read. The claim is released and the next check starts it anew.
+            db().execute("DELETE FROM mail_inbox WHERE message_id=? AND status='בעיבוד'", (msg_id,))
+            db().commit()
+            raise
         try:
             sender = parseaddr(msg.get("From", ""))[1].lower()
             subject = str(make_header(decode_header(msg.get("Subject", ""))))
             received = dt.datetime.now().isoformat(timespec="minutes")
             meta = {"message_id": msg_id, "received": received, "sender": sender, "subject": subject}
             recipients = _mail_recipients(msg)
-            pdfs = []
-            for part in msg.walk():
-                fn = part.get_filename()
-                if fn and fn.lower().endswith(".pdf"):
-                    pdfs.append((str(make_header(decode_header(fn))), part.get_payload(decode=True)))
-            site_id = None
             ids = []
             kind = _kind_from_subject(subject)
             # One rule for every intake path: the site's name or mail keyword, found inside the subject.
             # Two sites matching at once is never guessed: the mail goes to review.
             site, n_matches = site_for_subject(subject)
-            if sender not in senders:
+            if claim == "give_up":
+                site_id = site["id"] if site else None
+                reason = "הקליטה נקטעה כמה פעמים: יש להעלות את הקובץ ידנית"
+                _save_review(meta, site_id, kind, reason, "", b"", recipients)
+                status = reason
+            elif sender not in senders:
                 reason = "שולח לא מאושר"
                 for fn, data in pdfs:
                     _save_review(meta, None, kind, reason, fn, data, recipients)
@@ -12649,6 +12794,9 @@ def mail_poll_once():
                 for fn, data in pdfs:
                     _save_review(meta, site_id, None, reason, fn, data, recipients)
                 status = f"{reason}: נשמרו {len(pdfs)} קבצים לבדיקה" if pdfs else reason
+            elif not pdfs and opened:
+                site_id = site["id"]
+                status = "מייל שנקרא, בלי קובץ PDF: לא נקלט"  # a person has seen it, so nothing waits
             elif not pdfs:
                 # A mail from a known site without a PDF is kept for the admin, not only logged.
                 site_id = site["id"]
@@ -12657,9 +12805,12 @@ def mail_poll_once():
                 status = reason + ": נשמר לבדיקה"
             else:
                 site_id = site["id"]
-                for fn, data in pdfs:
+                # A mail that comes back late (opened, or cut off) may have been uploaded by hand meanwhile.
+                late = opened or claim == "again"
+                fresh = [(fn, data) for fn, data in pdfs if not (late and _file_known(site_id, fn))]
+                for fn, data in fresh:
                     ids += _ingest_pdf(site_id, data, fn, kind=kind, recipients=recipients, meta=meta)
-                status = f"נקלטו {len(ids)} טיוטות" if ids else "נשמר לבדיקה במסך האדמין"
+                status = f"נקלטו {len(ids)} טיוטות" if ids else "נשמר לבדיקה במסך האדמין" if fresh else "הקובץ כבר במערכת"
             _log_intake(site_id, "קליטת מייל", f"{subject} | מ: {sender} | {status}")
             db().execute(
                 "UPDATE mail_inbox SET sender=?, subject=?, site_id=?, status=? WHERE message_id=?",
@@ -12674,8 +12825,8 @@ def mail_poll_once():
                 for fn, data in pdfs:
                     _save_review({"message_id": msg_id, "received": dt.datetime.now().isoformat(timespec="minutes"),
                                   "sender": sender, "subject": subject},
-                                 None, kind, status, fn, data, recipients)
-                _log_intake(None, "שגיאה בקליטת מייל", f"{subject} | {status}")
+                                 site_id, kind, status, fn, data, recipients)
+                _log_intake(site_id, "שגיאה בקליטת מייל", f"{subject} | {status}")
                 db().execute("UPDATE mail_inbox SET subject=?, status=? WHERE message_id=?", (subject, status, msg_id))
                 db().commit()
             except Exception:
@@ -13418,9 +13569,14 @@ def mail_poll_now():
     except Exception as exc:
         result = {"error": str(exc)}
     return page("תוצאת קליטה", """
-<pre>{{ text }}</pre>
+{% if result.error %}<p style="font-weight:600;color:#B42318">הקליטה מהמייל נכשלה: {{ result.error }}</p>
+{% elif result['items'] %}<table class="cards"><tr><th>מייל</th><th>מה קרה איתו</th></tr>{% for i in result['items'] %}<tr><td data-label="מייל">{{ i.subject }}</td><td data-label="מה קרה איתו"><b>{{ i.status }}</b></td></tr>{% endfor %}</table>
+<p>{% for x in sites %}<a class="btn" href="{{ url_for('protocol_desk', site_id=x['id']) }}">מסך הפרוטוקולים: {{ x['name'] }} ({{ x['n'] }})</a> {% endfor %}<a href="{{ url_for('admin_overview') }}#pending-h">כל מה שממתין לבדיקה</a></p>
+{% else %}<p>לא נמצא מייל חדש לקליטה.</p>{% endif %}
 <p><a href="{{ url_for('admin_overview') }}">חזרה לניהול</a></p>
-""", text=json.dumps(result, ensure_ascii=False, indent=1))
+""", result=result, sites=[
+        {"id": x["id"], "name": x["name"], "n": protocols_waiting(x["id"])} for x in db().execute("SELECT id, name FROM sites ORDER BY id").fetchall()
+        if protocols_waiting(x["id"])])
 
 
 MAP_REASONS = ("לא נמצאו שורות בקובץ", "תבנית טבלה לא מזוהה")
@@ -14148,8 +14304,9 @@ HELD_STATE = [
     ("כבר יש סיכום אחר לאותו תאריך", "יש כבר סיכום לאותו תאריך", "להשוות ולהחליט"),
     ("לא נמצאו שורות בקובץ", "הטבלה לא נקראה", "למפות עמודות או להתעלם"),
     ("תבנית טבלה לא מזוהה", "טבלה לא מזוהה", "למפות עמודות"),
-    ("התאריך בשם הקובץ שונה", "שני תאריכים שונים", "לבחור תאריך"),
+    ("התאריך בשם הקובץ", "שני תאריכים שונים", "לבחור תאריך"),
     ("מייל בלי קובץ PDF", "אין קובץ", "להתעלם"),
+    ("הקליטה נקטעה", "הקליטה נקטעה", "להעלות את הקובץ"),
 ]
 
 
@@ -14217,7 +14374,7 @@ def protocol_desk(site_id):
 <p class="note" style="margin:0 0 8px">הישן למעלה. כל פרוטוקול מטופל פעם אחת: קובץ שנעצר הופך לטיוטה, וטיוטה מאושרת במסך הפרוטוקול האחד.</p>{% endif %}
 <div id="incoming">
 {% for it in incoming %}{% set r = it.r %}
-<div class="desk-card desk-item" data-kind="{{ it.kind }}" style="border:1px solid #DADDE3;border-radius:14px;padding:12px;margin:8px 0;background:#fff">
+<div class="desk-card desk-item"{% if it.kind == 'held' %} id="held-{{ r['id'] }}"{% endif %} data-kind="{{ it.kind }}" style="border:1px solid #DADDE3;border-radius:14px;padding:12px;margin:8px 0;background:#fff">
 {% if it.kind == 'held' %}
 <div style="font-weight:700;line-height:1.4"><bdi class="fname">{{ r['filename'] }}</bdi></div>
 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px"><span class="note">קובץ{% if r['received'] %} · הועלה {{ it.when }}{% endif %}{% if r['subject'] %} · {{ r['subject'] }}{% endif %}</span>
@@ -14259,7 +14416,11 @@ details.dact[open] > summary.dbtn{background:#fff;color:var(--ink);border:1px so
   [].forEach.call(document.querySelectorAll('#desk-filter .dchip'),function(b){b.addEventListener('click',function(){
     f=b.dataset.f;[].forEach.call(document.querySelectorAll('#desk-filter .dchip'),function(x){x.classList.toggle('on',x===b)});draw();});});
   if(more)more.addEventListener('click',function(){showAll=true;draw();});
+  // arriving from the line on the site's home: the file's form is open and in view
+  var at=location.hash.indexOf('#held-')===0&&document.getElementById(location.hash.slice(1));
+  if(at)showAll=true;
   draw();
+  if(at){var det=at.querySelector('details.dact');if(det)det.open=true;at.scrollIntoView({block:'center'});}
 })();
 </script>
 {% if drafts %}<details style="margin-top:10px"><summary>עוד אפשרויות: פרסום או מחיקה של כמה יחד, בלי בדיקה</summary>
@@ -14624,6 +14785,33 @@ def protocols_waiting(site_id):
     d = db()
     return (d.execute("SELECT COUNT(*) FROM meetings WHERE site_id=? AND status!='published'", (site_id,)).fetchone()[0]
             + d.execute("SELECT COUNT(*) FROM mail_review WHERE site_id=? AND status='ממתין'", (site_id,)).fetchone()[0])
+
+
+def protocol_banner(site_id, me):
+    """One line at the top of the site's home when a protocol arrived and waits: what it waits for, and a link straight
+    to it. Only for whoever may take in and approve protocols on the site (user, 31.12.2026)."""
+    if me is None or not can_approve_protocols(me, site_id):
+        return Markup("")
+    d, desk = db(), url_for("protocol_desk", site_id=site_id)
+    held = d.execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id", (site_id,)).fetchall()
+    drafts = d.execute("SELECT id, meeting_date FROM meetings WHERE site_id=? AND status!='published' ORDER BY id", (site_id,)).fetchall()
+    n = len(held) + len(drafts)
+    if not n:
+        return Markup("")
+    if n > 1:
+        text, act, url = f"{n} פרוטוקולים מחכים לטיפול", "לטיפול", desk
+    elif drafts:
+        day = _iso_to_ddmmyy(drafts[0]["meeting_date"])
+        text, act, url = f"פרוטוקול {day} נקלט ומחכה לאישור" if day else "פרוטוקול חדש נקלט ומחכה לאישור", "לאישור", \
+            url_for("meeting_review", meeting_id=drafts[0]["id"])
+    else:
+        r, reason = held[0], held[0]["reason"] or ""
+        days = [day for day, _where in json.loads(r["date_options"])] if r["date_options"] else []
+        state = next((st for start, st, _act in HELD_STATE if reason.startswith(start)), "צריך בדיקה")
+        text = "פרוטוקול חדש הגיע ומחכה לבחירת תאריך: " + " או ".join(days[:3]) if days else f"קובץ פרוטוקול הגיע ונעצר: {state}"
+        act, url = "לבחירה" if days else "לטיפול", desk + f"#held-{r['id']}"
+    return Markup(render_template_string("""<a class="prot-new" href="{{ url }}" style="display:flex;align-items:center;gap:10px;min-height:44px;box-sizing:border-box;background:#E8F0FA;color:#1D4E89;border-radius:10px;padding:6px 12px;margin:0 0 8px;font-size:.9375rem;line-height:1.4;font-weight:600;text-decoration:none"><span style="flex:1;min-width:0">{{ text }}</span><span style="text-decoration:underline;white-space:nowrap">{{ act }}</span></a>""",
+                                         url=url, text=text, act=act))
 
 
 def _review_state(m):
@@ -18261,7 +18449,7 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 </style>
 {% macro fold(g, open=false) %}<details class="fold"{% if open %} open{% endif %}><summary>{{ g.title }}{% if not g.plain %} <span class="n">{{ g.n }}</span>{% endif %}</summary>{{ tg(dict(g, bare=true, plain=true)) }}</details>{% endmacro %}
 {% set late, week, fc, ball, blocks = by['late'], by['week'], by.get('forecast'), by.get('ball'), by['blocks'] %}
-<div class="cw">{{ invoice_alert }}
+<div class="cw">{{ protocol_alert }}{{ invoice_alert }}
 <div class="home"><div class="hm">
 <div class="td cn"><section class="tg now">{{ tg(dict(late, title='לטפל עכשיו', plain=true, head_n=('משימה באיחור' if late.n == 1 else late.n ~ ' משימות באיחור') if late.n else 'אין משימות באיחור')) }}{% if week.busy %}{{ tg(week) }}{% endif %}</section></div>
 {% set wait = full|selectattr('key', 'in', first)|rejectattr('key', 'equalto', 'blocks')|list %}{% if wait %}<div class="td ca"><section class="tg wt" aria-label="מחכה לך">{% for g in wait %}{{ fold(g, g.key == 'approve' and (g.waiting or g.refine)) }}{% endfor %}</section></div>{% endif %}
@@ -18402,6 +18590,7 @@ def site_today(site_id):
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
         near, scene = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
     return page("ראשי", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_LATE, near_shown=TODAY_NEAR, by={g["key"]: g for g in groups}, noone=BALL_NOONE, invoice_alert=invoice_banner(site_id, me),
+                protocol_alert=protocol_banner(site_id, me),
                 scene_html=scene, near_html=near, can_mark=manage and not me["is_guest"],
                 board_url=url_for("supervisor_board", site_id=site_id) if may_open(me, site_id, "supervisor_board") else "")
 
