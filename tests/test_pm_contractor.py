@@ -39,7 +39,7 @@ class PmContractorTests(AppTestCase):
             self.assertNotIn("waiting.pdf", h, path)
             self.assertNotIn("שממתינה", h, path)
         h = c.get("/sites/1/protocols").get_data(as_text=True)
-        self.assertIn("approved.pdf", h)
+        self.assertIn("<small>approved</small>", h)
         self.assertNotIn("טיוטות", h)
         h = c.get(f"/meetings/{self.pub}/view").get_data(as_text=True)
         self.assertIn("בביצוע", h)
