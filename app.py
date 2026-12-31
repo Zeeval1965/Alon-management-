@@ -2324,14 +2324,19 @@ def site_manage(site_id):
 <h2>לוח זמנים לבנייה</h2>
 <p>עלייה לקרקע {{ land_txt }} · מסירה לפי חוזה {{ delivery_txt }} · חודש מסירה מחושב {{ end_txt }} · חודש ביצוע נוכחי {{ month_txt }}</p>
 {% if months_strip %}<div class="mstrip" title="חודשי הביצוע לפי החוזה">{% for m in months_strip %}<span class="mcell {{ m }}"></span>{% endfor %}</div>{% endif %}
+{% if is_admin %}<form method="post" action="{{ url_for('admin_site_dates', site_id=s['id']) }}">
+<label>תאריך עלייה לקרקע <input type="date" aria-label="תאריך עלייה לקרקע" name="land_date" value="{{ s['land_date'] or '' }}" required></label>
+<label>תאריך מסירה לפי החוזה <input type="date" aria-label="תאריך מסירה לפי החוזה" name="delivery_date" value="{{ s['delivery_date'] or '' }}" required></label>
+<button>שמירת התאריכים</button></form>
+<p class="note">מספר חודשי הביצוע מחושב משני התאריכים.</p>{% endif %}
 """
     return page("כלים · ניהול אתר - " + s["name"], body, s=s, hub=hub, waiting=waiting, weekly=weekly, rest=rest, rest_n=sum(len(g['links']) for g in rest), is_admin=bool(me and me["is_admin"]),
                 can_settings=access_decision(me, "site_schedule", {"site_id": site_id}, "POST") is None or bool(me["is_guest"]), weekdays=WEEKDAYS,
                 untreated_n=untreated_after(site_id),
                 land_txt=_dmy(s["land_date"]), delivery_txt=_dmy(s["delivery_date"]),
-                months_strip=construction_months_strip(s["land_date"], s["months_total"]),
-                month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
-                end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע")
+                months_strip=construction_months_strip(s),
+                month_txt=construction_schedule(s)[1],
+                end_txt=construction_schedule(s)[0] or "לא נקבע")
 
 
 @app.route("/sites/<int:site_id>/updates")
@@ -9487,6 +9492,7 @@ input,select,textarea{border-radius:10px}
 table{box-shadow:var(--shadow)}
 td,th{border-color:var(--line)}th{background:var(--gray-light)}
 .flash{border-radius:12px}
+.flash.ok{background:#E7F4EC;color:#1E7A46}
 .lastprot b{color:var(--brand)}
 dialog{border-radius:18px;border-color:transparent}
 button.danger:hover{background:var(--red-light)}
@@ -9552,7 +9558,7 @@ header.top .mark{background:#fff!important;color:#21557F!important}header.top.ge
 {% if strip_bar %}<div class="sbar{{ ' one' if strip_bar|length == 1 }}" role="group" aria-label="מצב האתר">{% for x in strip_bar %}<{{ 'a' if x.url else 'div' }} class="sb {{ x.tone }}"{% if x.url %} href="{{ x.url }}"{% endif %}><b>{{ x.big }}</b><span>{{ x.small }}</span></{{ 'a' if x.url else 'div' }}>{% endfor %}</div>{% endif %}
 {% if crumbs and crumbs|length > 1 %}<nav class="crumbs" aria-label="מיקום">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% elif loop.last %}<span aria-current="page">{{ c[0] }}</span>{% endif %}{% endfor %}</nav>{% endif %}
 <h1>{{ heading or title }}</h1>
-{% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
+{% for m in get_flashed_messages() %}<p class="flash{{ ' ok' if m|string|first == '✓' }}">{{ m }}</p>{% endfor %}
 {{ news_box|safe }}{{ body|safe }}</main></div>
 <script>
 {% if request.method == 'GET' %}(function(){
@@ -10148,7 +10154,7 @@ def admin_home_data(today=None):
                                          (d["id"],)).fetchall() if t["status"] in open_names]
         last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (d["id"],)).fetchone()[0]
         days = (dt.date.fromisoformat(today) - dt.date.fromisoformat(last)).days if last else None
-        end_txt = construction_schedule(d["land_date"], d["months_total"])[0]
+        end_txt = construction_schedule(d)[0]
         d.update({"open": len(tasks), "late": sum(1 for t in tasks if priority_of(t, today) <= 1),
                   "waiting": protocols_waiting(d["id"]), "last": last, "days": days, "stale": days is None or days > 21,
                   "land_shown": _dmy(d["land_date"]),
@@ -10691,40 +10697,52 @@ def _dmy(iso):
         return iso or ""
 
 
-def construction_months_strip(land_iso, total):
+def _full_months(start, end):
+    """Whole months from start to end, by the day of the month: 13.05 to 13.06 is one, 13.05 to 12.06 is none.
+    A start on the 31st completes its month on the last day of a shorter month."""
+    last = ((end.replace(day=1) + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)).day
+    return (end.year - start.year) * 12 + end.month - start.month - (end.day < min(start.day, last))
+
+
+def construction_months(site):
+    """(land date, delivery date or None, number of construction months), or None if not computable. The contract's
+    two dates decide the number (a last part of a month counts as a month); the number typed for the site is used
+    only when it has no delivery date."""
+    try:
+        land = dt.date.fromisoformat(site["land_date"])
+    except (TypeError, ValueError):
+        return None
+    try:
+        end = dt.date.fromisoformat(site["delivery_date"])
+    except (TypeError, ValueError):
+        end = None
+    if end and end > land:
+        return land, end, _full_months(land, end - dt.timedelta(days=1)) + 1
+    total = int(site["months_total"] or 0)
+    return (land, None, total) if total > 0 else None
+
+
+def construction_months_strip(site):
     """One cell per construction month: 'done', 'cur' (this month) or 'future'. Empty if not computable."""
-    try:
-        land = dt.date.fromisoformat(land_iso)
-        total = int(total or 0)
-    except (TypeError, ValueError):
+    known = construction_months(site)
+    if not known:
         return []
-    if total <= 0:
-        return []
-    today = dt.date.today()
-    idx = (today.year * 12 + today.month - 1) - (land.year * 12 + land.month - 1)
-    out = []
-    for i in range(total):
-        out.append("done" if i < idx else "cur" if i == idx else "future")
-    return out
+    idx = _full_months(known[0], dt.date.today())
+    return ["done" if i < idx else "cur" if i == idx else "future" for i in range(known[2])]
 
 
-def construction_schedule(land_iso, total):
-    """Last construction month (from the land date and the contract's month count) and the
-    construction month we are in today, counting the land month as month 1."""
-    try:
-        land = dt.date.fromisoformat(land_iso)
-        total = int(total or 0)
-    except (TypeError, ValueError):
+def construction_schedule(site):
+    """Delivery month (from the contract's delivery date, else the land date and the month count) and the
+    construction month we are in today. Month 1 starts on the land date, the next on the same day a month later."""
+    known = construction_months(site)
+    if not known:
         return None, "לא נקבע"
-    if total <= 0:
-        return None, "לא נקבע"
-    start = land.year * 12 + (land.month - 1)
-    end_idx = start + total - 1
+    land, end, total = known
+    end_idx = end.year * 12 + end.month - 1 if end else land.year * 12 + land.month - 1 + total
     end_txt = f"{end_idx % 12 + 1:02d}.{end_idx // 12}"
-    today = dt.date.today()
-    idx = today.year * 12 + (today.month - 1) - start
+    idx = _full_months(land, dt.date.today())
     if idx < 0:
-        current = f"טרם החל (עלייה לקרקע ב-{_dmy(land_iso)})"
+        current = f"טרם החל (עלייה לקרקע ב-{_dmy(site['land_date'])})"
     elif idx >= total:
         current = f"הסתיימו {total} חודשי הביצוע לפי החוזה"
     else:
@@ -11915,9 +11933,9 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         followups=due_reminders(site_id), site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, sched=sched, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=linked_map, mine_ids=mine_ids, people=site_people(site_id) if can_manage else [], fast_main=FAST_STATUSES, rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(urgency(t), ""),
         untreated=untreated, returned_ids=returned_ids, untreated_n=untreated_n, defer_label=defer_label,
         site_stages=site_levels_stages(s)[1],
-        land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s['land_date'], s['months_total']),
-        month_txt=construction_schedule(s["land_date"], s["months_total"])[1],
-        end_txt=construction_schedule(s["land_date"], s["months_total"])[0] or "לא נקבע",
+        land_txt=_dmy(s['land_date']), delivery_txt=_dmy(s['delivery_date']), months_strip=construction_months_strip(s),
+        month_txt=construction_schedule(s)[1],
+        end_txt=construction_schedule(s)[0] or "לא נקבע",
         latest=latest, latest_tasks=latest_tasks, latest_date=latest_date, closing_tasks=closing_tasks, now_txt=dt.datetime.now().strftime("%H:%M:%S"),
         attachments=task_attachments_map([t["id"] for t in latest_tasks]),
         attachable={t["id"] for t in latest_tasks if _can_edit_task_files(current_contact(), t)},
@@ -14097,6 +14115,27 @@ def mail_admin_update():
         abort(400)
     db().commit()
     return redirect(url_for("admin_overview"))
+
+
+@app.route("/admin/sites/<int:site_id>/dates", methods=["POST"])
+def admin_site_dates(site_id):
+    """Admin sets the contract's two dates of a site; the construction months are counted from them."""
+    if not current_contact()["is_admin"]:
+        abort(403)
+    d = db()
+    d.execute("SELECT id FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    try:
+        land, end = (dt.date.fromisoformat(request.form.get(k, "")) for k in ("land_date", "delivery_date"))
+    except ValueError:
+        flash("יש למלא את שני התאריכים.")
+        return redirect(url_for("site_manage", site_id=site_id))
+    if end <= land:
+        flash("תאריך המסירה חייב להיות אחרי תאריך העלייה לקרקע.")
+        return redirect(url_for("site_manage", site_id=site_id))
+    d.execute("UPDATE sites SET land_date=?, delivery_date=? WHERE id=?", (land.isoformat(), end.isoformat(), site_id))
+    d.commit()
+    flash("התאריכים נשמרו.")
+    return redirect(url_for("site_manage", site_id=site_id))
 
 
 @app.route("/admin/sites/<int:site_id>/rename", methods=["POST"])
@@ -16524,6 +16563,7 @@ def site_payments(site_id):
 .pay .box h3{margin:0 0 6px;font-size:1.0625rem}
 .pay .drop{display:block;border:2px dashed #1240e0;border-radius:12px;padding:14px;text-align:center;background:#F5F7FF;margin:0 0 8px}
 .pay .drop input{font-size:1rem;max-width:100%}
+.pay #upload{scroll-margin-top:11rem}.pay .up-top{margin:0 0 10px}@media (max-width:759px){.pay .up-top .btn{display:flex}}@media (min-width:760px){.pay .up-top{display:none}}
 .pay .chips2{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
 .pay .c2{display:inline-block;padding:2px 9px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:0.8125rem;white-space:nowrap}
 .pay .c2.ok{background:#E7F4EC;color:#1E7A46}.pay .c2.hot{background:#FEF0E6;color:#B54708}.pay .c2.mute{background:#F1F2F4;color:#4A5568}
@@ -16555,6 +16595,7 @@ def site_payments(site_id):
 .pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:0.8125rem}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
+<p class="up-top"><a class="btn primary" href="#upload">העלאת חשבון או לוח זמנים</a></p>
 <nav class="btnrow" aria-label="דפי ביצוע וכסף">{% if buildings and not pending %}<a class="btn" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a><a class="btn" href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a>{% endif %}{% if refine %}<a class="btn{{ ' primary' if refine_waits }}" href="{{ url_for('invoice_refine', site_id=s['id']) }}">{{ 'חשבון ' ~ refine_waits[0] ~ ' מחכה לדיוק' if refine_waits else 'דיוק החשבון האחרון' }}</a>{% endif %}<a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
 <div class="grid"><div>
 {% if pending %}
@@ -16588,7 +16629,7 @@ def site_payments(site_id):
 {% if invoices[0]['index_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['index_cum']) }}</b><small>הצמדות למדד, מצטבר ₪</small></div><div><b>{{ '{:,.0f}'.format(invoices[0]['index_month']) }}</b><small>הצמדות החודש ₪</small></div>{% endif %}</div>
 <p class="note" style="margin:6px 0 0">{% if invoices[0]['index_cum'] is not none %}המצטבר למעלה הוא במחירי החוזה, בלי הצמדות{% if invoices[0]['pay_cum'] is not none %}. לתשלום מצטבר לפי החשבון, לפני מע"מ: {{ '{:,.0f}'.format(invoices[0]['pay_cum']) }} ₪{% endif %}.{% else %}המצטבר הוא במחירי החוזה, בלי הצמדות. כדי לראות כאן את ההצמדות, העלו שוב את החשבון הזה (הוא יוחלף).{% endif %}</p></div>{% endif %}
 {{ due }}
-<form method="post" enctype="multipart/form-data">
+<form id="upload" method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
 <div class="box"><h3>מה נקלט</h3><div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
