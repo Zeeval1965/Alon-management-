@@ -700,6 +700,26 @@ class BuildingMapTests(AppTestCase):
 
 
 class OneBuildingMapTests(AppTestCase):
+    def test_invoices_without_a_schedule_open_every_page(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,1,'2026-11')")
+            d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount) "
+                      "VALUES (1,1,'01.02.1.010','עבודות שלד','קומה 1',40,1000)")
+            d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,'עבודות שלד','x')")
+            d.commit()
+        c = self.login("sup@test")
+        for with_schedule in (False, True):  # then a schedule that has nothing of the invoices' chapters
+            if with_schedule:
+                with A.app.app_context():
+                    A.db().execute("INSERT INTO schedule_acts(site_id, building, name, planned_start, planned_end) VALUES (1,'44','גינון','2026-01-01','2026-02-01')")
+                    A.db().commit()
+            for path in ("plan-vs-paid", "payments", "building-map", "today", "supervisor-board"):
+                self.assertEqual(200, c.get(f"/sites/1/{path}").status_code, (path, with_schedule))
+            self.assertIn("צריך חשבון מאושר ולוח זמנים", c.get("/sites/1/plan-vs-paid").get_data(as_text=True))
+            with A.app.test_request_context():  # what the monthly reminder is written from
+                self.assertIsInstance(A.next_processes(1), list)
+
     def test_skeleton_with_no_building_number(self):
         with A.app.app_context():
             d = A.db()

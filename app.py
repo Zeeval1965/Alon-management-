@@ -16494,6 +16494,8 @@ def plan_vs_paid(site_id, hist=None):
     if not hist:
         return None
     sched = chapter_schedule(site_id, hist)
+    if not sched:  # no schedule yet, or no chapter of the invoices has an activity in it
+        return None
     by_ch, label, advances, adv = {}, {}, {}, {}
     marked = advance_pcts(site_id)
     for code, it in hist["items"].items():
