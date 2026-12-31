@@ -87,7 +87,7 @@ class AdminMenuTests(AppTestCase):
             d.commit()
         c = self.login("admin@test")
         html = c.get(f"/meetings/{mid}/view").get_data(as_text=True)
-        self.assertIn(f'href="/sites/{other}/today">היום', html)
+        self.assertIn(f'href="/sites/{other}/today">ראשי', html)
         self.assertIn(f'/sites/{other}/manage', html)
 
     def test_site_switch_is_remembered_for_the_next_sign_in(self):
@@ -136,9 +136,9 @@ class AdminMenuTests(AppTestCase):
         for c in (admin, sup):
             c.get("/sites/1")  # a site was open before
         for c, path in ((admin, "/"), (admin, "/admin"), (admin, "/my-items"), (sup, "/choose-site"), (sup, "/my-items")):
-            self.assertNotIn("לוח בקרה", bar(c, path), path)
+            self.assertNotIn(">ראשי<", bar(c, path), path)
         self.assertNotIn('<nav class="side"', bar(sup, "/choose-site"))  # no empty menu
-        self.assertIn('href="/">בית', bar(admin, "/admin"))
+        self.assertIn('href="/">כל האתרים', bar(admin, "/admin"))
 
     def test_all_sites_items_link_is_for_the_administrator_only(self):
         with A.app.app_context():

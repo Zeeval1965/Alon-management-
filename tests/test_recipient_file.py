@@ -103,7 +103,7 @@ class DecisionIndexTests(AppTestCase):
 
     def test_the_index_is_in_the_menu_after_the_dashboard(self):
         html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
-        self.assertLess(html.index(">היום<"), html.index("משימות והחלטות"))
+        self.assertLess(html.index(">ראשי<"), html.index(">משימות<"))
         self.assertNotIn("אינדקס החלטות", html)  # a tab of the tasks page, not a page of its own (the user, 29.12.2026)
 
     def test_all_sides_together_show_an_item_once(self):

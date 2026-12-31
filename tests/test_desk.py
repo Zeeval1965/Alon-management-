@@ -60,7 +60,7 @@ class DeskTests(AppTestCase):
     def test_contractor_short_menu(self):
         h = self.login("con2@test").get("/sites/1").get_data(as_text=True)
         nav = h[h.index('<nav class="side"'):h.index("</nav>", h.index('<nav class="side"'))]
-        for label in ("בית", "המשימות שלי", "החלטות ולידיעה", "תוכניות", "לוח זמנים וקומות"):
+        for label in ("ראשי", "משימות", "תוכניות", "החלטות", "קומות"):
             self.assertIn(f">{label}</a>", nav)
         self.assertNotIn("משימות וחיפוש", nav)
         self.assertIn('class="brand" href="/desk"', h)
@@ -77,7 +77,7 @@ class DeskTests(AppTestCase):
             c = self.login(who)
             self.assertEqual(c.get("/desk").status_code, 302)
             h = c.get("/sites/1").get_data(as_text=True)
-            self.assertIn(">היום<", h)
+            self.assertIn('href="/sites/1/today">ראשי<', h)
             self.assertNotIn('href="/desk"', h)
 
     def test_owner_keeps_todays_screens(self):

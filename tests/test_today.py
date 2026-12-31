@@ -67,18 +67,18 @@ class TodayTests(AppTestCase):
     def test_manager_menu_is_short_and_dashboard_moved_to_tools(self):
         h = self.login("sup@test").get("/sites/1/today").get_data(as_text=True)
         nav = h[h.index('class="side"'):h.index("</nav>")]
-        for label in ("היום", "משימות והחלטות", "כלים"):
+        for label in ("ראשי", "משימות", "כלים"):
             self.assertIn(label, nav)
         self.assertNotIn("לוח בקרה מפקח", nav)
         tools = self.login("sup@test").get("/sites/1/manage").get_data(as_text=True)
         self.assertIn("לוח בקרה מפקח", tools)
         self.assertIn('href="/sites/1"', tools)
 
-    def test_owner_menu_unchanged(self):
+    def test_owner_menu_opens_with_their_own_home(self):
         h = self.login("owner@test").get("/sites/1").get_data(as_text=True)
         nav = h[h.index('class="side"'):h.index("</nav>")]
-        self.assertIn("לוח בקרה", nav)
-        self.assertNotIn(">היום<", nav)
+        self.assertIn('href="/sites/1">ראשי<', nav)
+        self.assertNotIn("/sites/1/today", nav)
 
     def test_admin_home_shows_today_over_all_sites(self):
         h = self.login("admin@test").get("/").get_data(as_text=True)

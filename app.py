@@ -35,6 +35,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
 import bar_news
+import nav_bar
 import mail_fetch
 import tasks_page
 import remind
@@ -4628,7 +4629,7 @@ def _desk_menu(me, kind, site_id):
                   ("תוכניות", "plans_view", sid)]
         if kind == "contractor":
             items.append(("לוח זמנים וקומות", "progress_view", sid))
-        items += [("פרוטוקולים", "site_protocols", sid), ("פיקוח", "supervision_view", sid),
+        items += [("פרוטוקולים", "site_protocols", sid), ("תמונות", "site_images", sid), ("פיקוח", "supervision_view", sid),
                   ("ביצוע וכסף", "site_payments", sid), ("לוח בקרה מפקח", "supervisor_board", sid)]
         if role_caps.can(me, "phones", sid) or role_caps.can(me, "emails", sid):
             items.append(("אנשי קשר", "site_contacts", sid))
@@ -4636,15 +4637,15 @@ def _desk_menu(me, kind, site_id):
     for label, ep, s_id in items:
         if s_id is not None and not may_open(me, s_id, ep):
             continue
-        side.append({"group": "", "label": label, "url": url_for(ep, site_id=s_id) if s_id is not None else url_for(ep),
-                     "on": request.endpoint == ep, "news": ep in bar_news.PAGES,
+        side.append({"group": "", "ep": ep, "label": label, "url": url_for(ep, site_id=s_id) if s_id is not None else url_for(ep),
+                     "news": ep in bar_news.PAGES,
                      "count": bar_news.count(ep, s_id, me) if ep in bar_news.PAGES else 0})
     title = ""
     if site_id is not None:
         row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
         title = row["name"] if row is not None else ""
-    return {"side": side, "side_groups": [{"name": "", "items": side}], "side_title": title,
-            "home_url": url_for("desk"), "app_admin_url": "", "switch_sites": my_sites(me),
+    tabs, more = nav_bar.arrange(side, request.endpoint)
+    return {"tabs": tabs, "more": more, "side_title": title, "home_url": url_for("desk"), "app_admin_url": "", "switch_sites": my_sites(me),
             "current_site_id": site_id or sid, "on_site": bool(title)}
 
 
@@ -6027,7 +6028,7 @@ def task_reminder(task_id):
 {% if listed %}<div class="bk">{% for x in listed %}<label class="ck"><input type="checkbox" name="pick" value="{{ x['id'] }}"{% if x['id'] in picked %} checked{% endif %}><span>{{ x['text'] }}<small>{{ x['topic']|ctopic or 'בלי נושא' }} · {{ x['status'] }}{% if x['assignee_text'] %} · {{ x['assignee_text'] }}{% endif %}</small></span></label>{% endfor %}</div>
 {% if v.words %}<label class="ck"><input type="checkbox" name="grow" value="1"{% if v.grow %} checked{% endif %}><span>לצרף לסל גם משימות חדשות על {{ v.words|join(', ') }}<small>אם פרוטוקול הבא יוסיף משימה קשורה, התזכורת תחכה גם לה.</small></span></label>{% endif %}{% endif %}</section>
 <div class="ln"><button class="primary" name="action" value="save">שמירת התזכורת</button>{% if now.set %}<button class="secondary" name="action" value="clear">הסרת התזכורת</button>{% endif %}</div>
-<p class="note" style="margin:0">אם נבחרו גם תאריך וגם סל, התזכורת עולה לפי המוקדם. היא מופיעה במסך "היום" ובלוח הבקרה של האתר.</p>
+<p class="note" style="margin:0">אם נבחרו גם תאריך וגם סל, התזכורת עולה לפי המוקדם. היא מופיעה במסך הראשי ובלוח הבקרה של האתר.</p>
 </form>""", t=t, s=db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone(), v=v, now=now, back=back, topic=clean_topic(t["topic"]), listed=listed, picked=picked, q=q, closed_n=closed_n,
                 searched=f.get("action") == "search", found_n=f.get("action") == "search" and q and q in v["words"])
 
@@ -9540,13 +9541,12 @@ header.top .side a{color:#fff!important;background:transparent!important}
 header.top .side a.on{background:#fff!important;color:#21557F!important}header.top.gen .side a.on{color:#3F4752!important}
 header.top .side,header.top::after,header.top .sbar{border-color:#ffffff33!important}
 header.top .mark{background:#fff!important;color:#21557F!important}header.top.gen .mark{color:#3F4752!important}
-</style></head><body>
+""" + nav_bar.CSS + """</style></head><body>
 <header class="top{{ ' gen' if app_admin_url }}"><div class="bar">
 <a class="brand" href="{{ home_url or url_for('sites') }}" aria-label="דף הבית"><span class="mark" aria-hidden="true">{{ brand[:1] }}</span></a>
 {% if switch_sites and switch_sites|length > 1 %}<form class="switch" method="get" action="{{ url_for('switch_site') }}"><label><span class="lbl">{% if app_admin_url %}לא בתוך אתר{% elif all_sites_choice and on_site %}בתוך אתר{% else %}אתר{% endif %}</span><select name="to" onchange="this.form.submit()" aria-label="החלפת אתר">{% if not on_site %}<option value="" selected disabled>{% if app_admin_url %}כל האתרים · ניהול כללי{% else %}בחירת אתר{% endif %}</option>{% elif all_sites_choice %}<option value="all">כל האתרים · ניהול כללי</option>{% endif %}{% for o in switch_sites %}<option value="{{ o.id }}" {% if on_site and o.id == current_site_id %}selected{% endif %}>{{ o.name }} · {{ o.roles|join(', ') }}{% if o.manage %} · ניהול{% endif %}</option>{% endfor %}</select></label><noscript><button>מעבר</button></noscript></form>
 {% else %}<b class="site-name">{{ 'כל האתרים · ניהול כללי' if app_admin_url else brand }}</b>{% endif %}
-{% if side or app_admin_url %}<nav class="side" aria-label="תפריט האתר">{% for it in side %}<a{% if it['on'] %} class="on" aria-current="page"{% endif %} href="{{ it['url'] }}">{{ it['label'] }}{% if it['count'] %} <span class="navcnt{{ ' news' if it['news'] }}"{% if it['news'] %} role="img" aria-label="יש עדכון, {{ it['count'] }}" title="יש עדכון"{% endif %}>{{ it['count'] if it['count'] < 100 else '99+' }}</span>{% endif %}</a>{% endfor %}
-{% if app_admin_url %}<a href="{{ app_admin_url }}" class="{{ 'on' if request.endpoint == 'admin_overview' else '' }}">ניהול כללי</a>{% endif %}</nav>{% endif %}
+""" + nav_bar.HTML + """
 <button type="button" class="inst" data-install hidden>התקנת האפליקציה</button>
 <div class="fsz" role="group" aria-label="גודל טקסט"><button type="button" onclick="fsStep(-1)" title="הקטנת טקסט" aria-label="הקטנת טקסט">א-</button><button type="button" class="big" onclick="fsStep(1)" title="הגדלת טקסט" aria-label="הגדלת טקסט">א+</button></div>
 <script>function fsStep(d){var h=document.documentElement,c=parseInt(h.getAttribute("data-fs")||(matchMedia("(max-width:640px)").matches?"2":"3"),10),n=Math.max(1,Math.min(5,c+d));h.setAttribute("data-fs",n);try{localStorage.setItem("fs",n)}catch(e){}}</script>
@@ -9667,8 +9667,10 @@ SIDE_SITE_ITEMS = [
     ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
     ("משימות", "ביצוע וכסף", "site_payments", "tasks"),  # task managers only: invoices, schedule, building map
     ("משימות", "תוכניות", "plans_view", "plans"),
+    ("משימות", "פרוטוקולים", "site_protocols", "protocols"),  # to read, for whoever does not approve them
+    ("משימות", "תמונות", "site_images", "protocols"),
     ("משימות", "פיקוח", "supervision_view", "supervision"),
-    ("אתר", "ניהול אתר", "site_manage", "tasks"),
+    ("אתר", "כלים", "site_manage", "tasks"),
     # Every other site screen is reached from the site management page (SITE_HUB),
     # so it is not repeated here (kept routable, with the same permissions).
 ]
@@ -9679,13 +9681,15 @@ SIDE_SITE_ITEMS = [
 # The menu of those who run a site (supervisor, administrator), option א of the 2026-12-20 review: what to act on
 # today first, then the five places of daily work. Every other screen is under "כלים" (the site management page).
 SIDE_MANAGER_ITEMS = [
-    ("משימות", "היום", "site_today", "tasks"),
+    ("משימות", "ראשי", "site_today", "tasks"),
     ("משימות", "משימות", "site_search", "tasks"),
     ("משימות", "תוכניות", "plans_view", "plans"),  # in the main bar since 2026-12-24 ; third, so a phone shows it without swiping
     ("משימות", "פרוטוקולים", "protocol_desk", "protocols"),  # those who approve protocols only
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols
+    ("משימות", "תמונות", "site_images", "protocols"),
     ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
     ("משימות", "ביצוע וכסף", "site_payments", "tasks"),
+    ("משימות", "אנשי קשר", "site_contacts", "tasks"),
     ("אתר", "כלים", "site_manage", "tasks"),
 ]
 
@@ -9731,7 +9735,7 @@ SITE_HUB = [
         ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
         ("פיקוח", "supervision_view", "", None),
         ("תוכניות", "plans_view", "", None),
-        ("התקדמות לפי קומה ושלב", "progress_view", "רישום ידני. מצב הקומות במסך היום ובמפת הבניינים נלקח מהחשבונות", None),
+        ("התקדמות לפי קומה ושלב", "progress_view", "רישום ידני. מצב הקומות במסך הראשי ובמפת הבניינים נלקח מהחשבונות", None),
         ("תמונות לפי נושא", "site_images", "", None),
         ("הדפסה", "site_print", "", None),
     ]),
@@ -9818,7 +9822,7 @@ TOOLS_TPL = """<style>
 <div class="tools">
 <h2>מחכה עכשיו</h2>
 {% if waiting %}<div class="tw hot">{% for l in waiting %}<a href="{{ l.url }}"><b>{{ l.label }} <span class="cnt navcnt">{{ l.count }}</span></b>{% if l.note %}<small>{{ l.note }}</small>{% endif %}</a>{% endfor %}</div>
-{% else %}<p class="note" style="color:#1E7A46">✓ אין כאן דבר שמחכה להחלטה. מה שדחוף מופיע במסך <a href="{{ url_for('site_today', site_id=s['id']) }}">היום</a>.</p>{% endif %}
+{% else %}<p class="note" style="color:#1E7A46">✓ אין כאן דבר שמחכה להחלטה. מה שדחוף מופיע במסך <a href="{{ url_for('site_today', site_id=s['id']) }}">הראשי</a>.</p>{% endif %}
 {% if weekly %}<h2>בשימוש כל שבוע</h2>
 <div class="tw">{% for l in weekly %}<a href="{{ l.url }}"><b>{{ l.label }}</b>{% if l.note %}<small>{{ l.note }}</small>{% endif %}</a>{% endfor %}</div>{% endif %}
 {% if rest %}<details class="maint"><summary>תחזוקה ומסכים נוספים ({{ rest_n }})</summary>
@@ -9874,17 +9878,15 @@ def _side_menu():
                     continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
                     continue
+                if endpoint == "site_protocols" and can_approve_protocols(me, site_id):
+                    continue  # theirs is the protocols screen
                 if endpoint == "recipient_file" and may_open(me, site_id, "site_search"):
                     continue  # one page: the index is a tab of the tasks page (the user, 29.12.2026)
                 if endpoint == "site_search" and may_open(me, site_id, "recipient_file"):
                     label = "משימות והחלטות"
                 if may_open(me, site_id, endpoint) and label not in seen_labels:
                     seen_labels.add(label)
-                    side.append({"group": group, "label": label, "url": url_for(endpoint, site_id=site_id),
-                                 "on": request.endpoint == endpoint or (endpoint == "site_payments" and request.endpoint in
-                                                                         ("plan_vs_paid_page", "building_map_page", "invoice_refine"))
-                                 or (endpoint == "site_search" and request.endpoint in ("task_view", "recipient_file"))
-                                 or (endpoint == "plans_view" and request.endpoint in plan_docs.ENDPOINTS),
+                    side.append({"group": group, "ep": endpoint, "label": label, "url": url_for(endpoint, site_id=site_id),
                                  "news": bool(bar_news.count(endpoint, site_id, me)),
                                  "count": inbox_count(site_id) if endpoint == "site_inbox" else
                                  protocols_waiting(site_id) if endpoint == "protocol_desk" else
@@ -9900,17 +9902,17 @@ def _side_menu():
         home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("choose_site")
     if me["is_admin"]:
         # the administrator's home (option א of the site structure by role): first in the menu, and the logo
-        side.insert(0, {"group": "", "label": "בית", "url": url_for("sites"), "on": request.endpoint == "sites", "count": 0})
+        side.insert(len(side) if title else 0, {"group": "", "ep": "sites", "label": "כל האתרים", "url": url_for("sites"), "count": 0})
         home_url = url_for("sites")
         if not title and len(my_sites(me)) > 1:  # in the general mode only, never inside a site (user, 25.12.2026)
-            side.append({"group": "", "label": "הפריטים שלי מכל האתרים", "url": url_for("my_items"),
-                         "on": request.endpoint == "my_items", "count": 0})
-    groups = []
-    for it in side:
-        if not groups or groups[-1]["name"] != it["group"]:
-            groups.append({"name": it["group"], "items": []})
-        groups[-1]["items"].append(it)
-    return {"side": side, "side_groups": groups, "side_title": title, "home_url": home_url,
+            side.append({"group": "", "ep": "my_items", "label": "הפריטים שלי מכל האתרים", "url": url_for("my_items"), "count": 0})
+        if not title:
+            side.append({"group": "", "ep": "admin_overview", "label": "ניהול כללי", "url": url_for("admin_overview"), "count": 0})
+    if title:
+        tabs, more = nav_bar.arrange(side, request.endpoint)
+    else:  # general administration: its three places are the bar
+        tabs, more = nav_bar.general(side, request.endpoint), []
+    return {"tabs": tabs, "more": more, "side_title": title, "home_url": home_url,
             # the link to general administration: in the general mode only; inside a site the picker leads back to it
             "app_admin_url": url_for("admin_overview") if me["is_admin"] and not title else "",
             "all_sites_choice": bool(me["is_admin"]),
@@ -18587,7 +18589,7 @@ def site_today(site_id):
             {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"], "kept": f.get("kept", False)}
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
         near, scene = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
-    return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_LATE, near_shown=TODAY_NEAR, by={g["key"]: g for g in groups}, noone=BALL_NOONE, invoice_alert=invoice_banner(site_id, me),
+    return page("ראשי", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_LATE, near_shown=TODAY_NEAR, by={g["key"]: g for g in groups}, noone=BALL_NOONE, invoice_alert=invoice_banner(site_id, me),
                 protocol_alert=protocol_banner(site_id, me),
                 scene_html=scene, near_html=near, can_mark=manage and not me["is_guest"],
                 board_url=url_for("supervisor_board", site_id=site_id) if may_open(me, site_id, "supervisor_board") else "")

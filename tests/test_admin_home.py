@@ -29,10 +29,10 @@ class AdminHomeTests(AppTestCase):
         self.assertIn("05.01.26", h)
         self.assertIn('<b style="color:#A61B1B">1</b>', h)  # one late task
 
-    def test_home_first_in_admin_menu(self):
+    def test_all_sites_is_last_in_the_menu_of_a_site(self):
         h = self.login("admin@test").get("/sites/1").get_data(as_text=True)
         nav = h[h.index('<nav class="side"'):]
-        self.assertTrue(nav.index('>בית</a>') < nav.index('>היום<'))
+        self.assertLess(nav.index('>ראשי<'), nav.index('href="/">כל האתרים<'))  # one name for a site's home (31.12.2026)
 
     def test_others_never_reach_it(self):
         r = self.login("sup@test").get("/")
@@ -48,8 +48,8 @@ class SupervisorMenuTests(AppTestCase):
 
     def test_supervisor_menu_order(self):
         nav = self.nav("sup@test")
-        # the short menu of those who run the site (2026-12-20); the old dashboards moved under "כלים"
-        labels = ["היום", "משימות והחלטות", "תוכניות", "פרוטוקולים", "ביצוע וכסף", "כלים"]
+        # the fixed bar (31.12.2026): the same five places for everyone, then the rest
+        labels = ["ראשי", "משימות", "פרוטוקולים", "תוכניות", "תמונות", "ביצוע וכסף", "אנשי קשר", "כלים"]
         pos = [nav.index(f">{x}<") for x in labels]
         self.assertEqual(pos, sorted(pos))
 
