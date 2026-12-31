@@ -334,13 +334,13 @@ class InvoiceReminderTests(AppTestCase):
         late = {"late": [{"month": "11/2026", "due": "05.12.26"}], "title": "הקבלן לא הגיש חשבון 11/2026 · 25 ימי איחור"}
         with mock.patch.object(A, "invoice_alert", side_effect=lambda site_id, today=None: late if site_id == 1 else None):
             sup = self.login("sup@test")
-            for path in ("/sites/1/today", "/sites/1/supervisor-board", "/sites/1", "/sites/1/payments"):
+            for path in ("/sites/1/today", "/sites/1/supervisor-board", "/sites/1?full=1", "/sites/1/payments"):
                 self.assertIn("הקבלן לא הגיש חשבון 11/2026", sup.get(path).get_data(as_text=True), path)
             self.assertRegex(self.login("admin@test").get("/").get_data(as_text=True), "הלל הזקן 14: <span[^>]*>הקבלן לא הגיש חשבון 11/2026")
             payments = sup.get("/sites/1/payments").get_data(as_text=True)
             self.assertIn("הקבלן לא הגיש עד 05.12.26</td>", payments)
             self.assertNotIn("✓ אין חודש חסר", payments)
-            self.assertNotIn("הקבלן לא הגיש", self.login("cons@test").get("/sites/1").get_data(as_text=True))
+            self.assertNotIn("הקבלן לא הגיש", self.login("cons@test").get("/sites/1?full=1").get_data(as_text=True))
 
     def test_opening_the_screens_sends_nothing(self):
         n = self.db_val("SELECT COUNT(*) FROM outbox")

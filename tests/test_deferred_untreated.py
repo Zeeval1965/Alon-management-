@@ -60,7 +60,7 @@ class DeferredUntreatedTests(AppTestCase):
             self.assertEqual(A.untreated_after(2), 3)  # the other site keeps the default
 
     def test_untreated_is_never_closed_and_is_raised_on_the_dashboard(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("לא טופלו · 2 נושאים", html)
         self.assertIn("לא טופלה: לא הוזכרה ב-4 הפרוטוקולים האחרונים", html)
         self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.old,)), "פתוחה")
@@ -86,12 +86,12 @@ class DeferredUntreatedTests(AppTestCase):
     def test_defer_by_stage_returns_when_the_stage_starts(self):
         c = self.login("sup@test")
         c.post(f"/tasks/{self.recent}/defer", data={"defer_stage": "שלד"})
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("חוזרים לטיפול</span>", html)
         with A.app.app_context():
             A.db().execute("INSERT INTO stage_status(site_id, level, stage, status) VALUES (1, 'קומה 1', 'שלד', 'בביצוע')")
             A.db().commit()
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("חוזרים לטיפול", html)
         self.assertIn("חזרה לטיפול · לטיפול בהמשך: חוזרת בשלב שלד", html)
 

@@ -20,7 +20,7 @@ class SubitemTests(AppTestCase):
             a = self._task(d, "SN1", "מיזוג אוויר", "בטיפול", "גיא פז", "9.1")
             b = self._task(d, "SN2", "מיזוג אוויר", "פתוחה", "דני שביט", "9.2")
             d.commit()
-        self.login("sup@test").get("/sites/1")
+        self.login("sup@test").get("/sites/1?full=1")
         with A.app.app_context():
             parents = {r[0]: r[1] for r in A.db().execute("SELECT id, parent_task_id FROM tasks WHERE id IN (?,?)", (a, b))}
         self.assertEqual(parents, {a: None, b: None})
@@ -32,7 +32,7 @@ class SubitemTests(AppTestCase):
             a = self._task(d, "SD1", "מיזוג אוויר", "בטיפול", "גיא פז", "9.1", parent=b)
             d.commit()
         c = self.login("sup@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn(f"/tasks/{b}/status", html)
         self.assertIn("↳", html)
         self.assertIn("טקסט SD1", html)
@@ -48,7 +48,7 @@ class SubitemTests(AppTestCase):
             b = self._task(d, "SU2", "מיזוג אוויר", "פתוחה", "דני שביט", "9.2", parent=a)
             d.commit()
         c = self.login("sup@test")
-        c.get("/sites/1")
+        c.get("/sites/1?full=1")
         self.assertEqual(c.post(f"/tasks/{b}/status", data={"status": "בוצע", "next": "/sites/1"}).status_code, 302)
         with A.app.app_context():
             self.assertEqual(A.db().execute("SELECT status FROM tasks WHERE id=?", (b,)).fetchone()[0], "בוצע")

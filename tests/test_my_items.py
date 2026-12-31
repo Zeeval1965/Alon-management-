@@ -54,10 +54,10 @@ class MyItemsTests(AppTestCase):
             self.assertNotIn(text, self.html)
 
     def test_menu_link_for_two_sites(self):
-        h = self.c.get("/sites/1").get_data(as_text=True)
+        h = self.c.get("/sites/1?full=1").get_data(as_text=True)
         # a contractor's person has the short menu of their desk, where "משימות" is the list over all sites
         self.assertIn('href="/my-items">משימות</a>', h)
-        one = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        one = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("הפריטים שלי מכל האתרים", one)
 
     def test_row_opens_its_task_card(self):

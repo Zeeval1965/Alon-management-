@@ -37,7 +37,7 @@ class TaskKindTests(AppTestCase):
         self.assertIn('aria-label="ביצוע או תכנון"', h)
         self.assertIn("תיאום פתחי מיזוג", self.rows(h))
         self.assertNotIn("יציקת תקרה", self.rows(h))
-        again = self.c.get("/sites/1").get_data(as_text=True)  # kept for the site
+        again = self.c.get("/sites/1?full=1").get_data(as_text=True)  # kept for the site
         self.assertNotIn("יציקת תקרה", self.rows(again))
         back = self.c.get("/sites/1?k=all").get_data(as_text=True)
         self.assertIn("יציקת תקרה", self.rows(back))
@@ -59,4 +59,4 @@ class TaskKindTests(AppTestCase):
         with A.app.app_context():
             A.db().execute("DELETE FROM tasks WHERE public_no='p1'")
             A.db().commit()
-        self.assertNotIn('aria-label="ביצוע או תכנון"', self.c.get("/sites/1").get_data(as_text=True))
+        self.assertNotIn('aria-label="ביצוע או תכנון"', self.c.get("/sites/1?full=1").get_data(as_text=True))

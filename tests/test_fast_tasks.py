@@ -28,7 +28,7 @@ class FastTaskTests(AppTestCase):
 
     def test_row_has_three_buttons_and_a_popup(self):
         tid = self._task("F1")
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         row = html[html.index(f'data-task="{tid}"'):]
         row = row[:row.index("</tr>")]
         for name in ("פתוחה", "בוצע", "לידיעה"):
@@ -44,7 +44,7 @@ class FastTaskTests(AppTestCase):
 
     def test_viewer_without_the_task_sees_no_buttons(self):
         tid = self._task("F2")
-        html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("owner@test").get("/sites/1?full=1").get_data(as_text=True)
         row = html[html.index(f'data-task="{tid}"'):]
         row = row[:row.index("</tr>")]
         self.assertNotIn('name="status"', row)
@@ -107,7 +107,7 @@ class FastTaskTests(AppTestCase):
         tid = self._task("F8")
         r = self.login("sup@test").post(f"/tasks/{tid}/assign", data={"contact_id": other, "stay": "1"}, headers=FETCH)
         self.assertEqual(r.status_code, 400)
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         dlg = html[html.index('id="fd-assign"'):html.index("</form>", html.index('id="fd-assign"'))]
         self.assertNotIn(f'value="{other}"', dlg)
 
@@ -115,7 +115,7 @@ class FastTaskTests(AppTestCase):
         a = self._task("F9", target="", assignee="")
         b = self._task("F10", target="שבוע", assignee="קבלן")
         sup = self.login("sup@test")
-        html = sup.get("/sites/1").get_data(as_text=True)
+        html = sup.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("בלי אחראי", html)
         self.assertIn("בלי יעד", html)
         noone = sup.get("/sites/1?f=noone").get_data(as_text=True)

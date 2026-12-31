@@ -21,9 +21,9 @@ MORE_ICONS = {"site_payments": "money", "site_manage": "gear", "site_contacts": 
               "my_items": "task", "site_today": "home", "admin_overview": "gear"}
 # the pages that belong to each item of the bar, beside the item's own page
 BELONGS = {
-    "site_today": ("site_view", "supervisor_board", "next_meeting_view", "desk"),
+    "site_today": ("supervisor_board", "next_meeting_view", "desk"),
     "site_view": ("supervisor_board", "next_meeting_view"),
-    "site_search": ("task_view", "task_edit", "recipient_file", "site_inbox", "inbox_queue_complete", "baskets_view", "assignments", "remind_view",
+    "site_search": ("site_view", "task_view", "task_edit", "recipient_file", "site_inbox", "inbox_queue_complete", "baskets_view", "assignments", "remind_view",
                     "task_desk", "task_reminder", "topic_threads_view", "topic_summaries_view", "topic_summary_view", "topic_model_view",
                     "decisions_view", "site_warnings", "cc_report", "missing_people_view", "same_items_view", "site_duplicates",
                     "repeat_duplicates", "continuity_view", "continuity_tune", "task_hygiene_view", "site_equivalences", "dedupe_hub", "task_split_view", "task_link_view"),
@@ -43,6 +43,8 @@ def arrange(side, endpoint):
     left, tabs = list(side), []
     for icon, label, endpoints in TABS:
         it = next((x for ep in endpoints for x in left if x["ep"] == ep), None)
+        if icon == "home" and left and left[0]["ep"] in endpoints:
+            it = left[0]  # the menu's first item is where this person starts
         if it is not None:
             left.remove(it)
             tabs.append({**it, "label": label, "icon": icon})

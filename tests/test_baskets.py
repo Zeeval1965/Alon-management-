@@ -169,7 +169,7 @@ class BasketTests(AppTestCase):
         c = self.login("sup@test")
         h = c.get("/sites/1/baskets?name=ג'קוזי").get_data(as_text=True)
         self.assertIn(f'href="/tasks/{self.yard}"', h)
-        self.assertIn("סל: ג&#39;קוזי", c.get("/sites/1").get_data(as_text=True))
+        self.assertIn("סל: ג&#39;קוזי", c.get("/sites/1?full=1").get_data(as_text=True))
         self.add("גקוזי באתר השני", site=2, target=day(-5))
         h = self.today("admin@test", "/")
         s = self.late(h)

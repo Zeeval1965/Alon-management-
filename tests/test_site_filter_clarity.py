@@ -33,7 +33,7 @@ class TopicFilterTests(AppTestCase):
         self.assertEqual(3, self._chip(c.get("/sites/1?f=late").get_data(as_text=True), "באיחור ומיידי"))
 
     def test_sub_task_tool_is_hidden_until_marked(self):
-        html = self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("admin@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn('id="subitems-form"', html)
         self.assertRegex(html, r'id="subitems-form"[^>]*hidden')
         self.assertNotIn("סמן משימות בעמודה #", html)

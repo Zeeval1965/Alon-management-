@@ -25,7 +25,7 @@ class TopicCardTests(AppTestCase):
                           (f"x{i}", f"נושא {i}", f"משימה {i}"))
             d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, target_date) VALUES (2,'o1','אתר אחר','לא כאן','פתוחה',?)", (past(5),))
             d.commit()
-        self.html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        self.html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
 
     def test_worst_topic_first_with_average_days(self):
         h = self.html

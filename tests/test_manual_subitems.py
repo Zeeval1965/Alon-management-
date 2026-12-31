@@ -44,6 +44,6 @@ class ManualSubitemsTests(AppTestCase):
     def test_dashboard_offers_the_selection_to_a_manager(self):
         self._tasks()
         cl = self.login("sup@test")
-        html = cl.get("/sites/1").get_data(as_text=True)
+        html = cl.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn('id="subitems-form"', html)
         self.assertIn('form="subitems-form"', html)

@@ -27,7 +27,7 @@ class WorkerLandingTests(AppTestCase):
             d.commit()
 
     def page(self, who, query=""):
-        return self.login(who).get("/sites/1" + query).get_data(as_text=True)
+        return self.login(who).get("/sites/1" + (query or "?full=1")).get_data(as_text=True)
 
     def test_worker_sees_own_tasks_first(self):
         html = self.page("cons@test")

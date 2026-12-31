@@ -172,7 +172,7 @@ class TaskReminderTests(AppTestCase):
             h = self.page_of(url, who)
             block = h[h.index('id="g-reminders"'):]
             self.assertIn("להעלות שוב את הנושא: נגישות", block[:block.index("</section>")])
-        self.assertIn("להעלות שוב את הנושא: נגישות", self.page_of("/sites/1"))
+        self.assertIn("להעלות שוב את הנושא: נגישות", self.page_of("/sites/1?full=1"))
 
     def test_done_button_on_today_only_for_managers_of_the_site(self):
         self.set(remind_on=day(0))

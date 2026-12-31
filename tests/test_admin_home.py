@@ -30,7 +30,7 @@ class AdminHomeTests(AppTestCase):
         self.assertIn('<b style="color:#A61B1B">1</b>', h)  # one late task
 
     def test_all_sites_is_last_in_the_menu_of_a_site(self):
-        h = self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        h = self.login("admin@test").get("/sites/1?full=1").get_data(as_text=True)
         nav = h[h.index('<nav class="side"'):]
         self.assertLess(nav.index('>ראשי<'), nav.index('href="/">כל האתרים<'))  # one name for a site's home (31.12.2026)
 
@@ -42,7 +42,7 @@ class AdminHomeTests(AppTestCase):
 class SupervisorMenuTests(AppTestCase):
     """Option א, step 3: the supervisor's menu in the order of the chosen structure."""
     def nav(self, who, url="/sites/1"):
-        h = self.login(who).get(url).get_data(as_text=True)
+        h = self.login(who).get(url, follow_redirects=True).get_data(as_text=True)
         i = h.index('<nav class="side"')
         return h[i:h.index("</nav>", i)]
 

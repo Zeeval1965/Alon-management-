@@ -65,9 +65,9 @@ class TaskAttachmentTests(AppTestCase):
     def test_open_task_shows_attachment_and_upload_form_on_dashboard(self):
         tid = self._task("AT8")
         c = self.login("sup@test")
-        self.assertIn(f"/tasks/{tid}/attach", c.get("/sites/1").get_data(as_text=True))
+        self.assertIn(f"/tasks/{tid}/attach", c.get("/sites/1?full=1").get_data(as_text=True))
         self._upload(c, tid, "תוכנית.pdf", b"%PDF-1.4 x")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("תוכנית.pdf", html)
 
     def test_caption_is_saved_shown_edited_and_cleared(self):
@@ -75,11 +75,11 @@ class TaskAttachmentTests(AppTestCase):
         c = self.login("sup@test")
         c.post(f"/tasks/{tid}/attach", data={"file": (io.BytesIO(b"x"), "a.pdf"), "caption": "גרסה לאישור", "next": "/sites/1"},
                content_type="multipart/form-data")
-        self.assertIn("גרסה לאישור", c.get("/sites/1").get_data(as_text=True))
+        self.assertIn("גרסה לאישור", c.get("/sites/1?full=1").get_data(as_text=True))
         with A.app.app_context():
             att = A.db().execute("SELECT id FROM task_attachments WHERE task_id=?", (tid,)).fetchone()[0]
         c.post(f"/tasks/{tid}/attachments/{att}/caption", data={"caption": "גרסה 2", "next": "/sites/1"})
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("גרסה 2", html)
         self.assertNotIn("גרסה לאישור", html)
         c.post(f"/tasks/{tid}/attachments/{att}/caption", data={"caption": "  ", "next": "/sites/1"})

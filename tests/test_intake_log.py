@@ -15,7 +15,7 @@ class IntakeLogSiteTests(AppTestCase):
 
     def test_opens_on_the_site_last_worked_in(self):
         c = self.login("admin@test")
-        c.get(f"/sites/{self.other}")
+        c.get(f"/sites/{self.other}", follow_redirects=True)
         html = c.get("/admin/intake-log").get_data(as_text=True)
         self.assertIn("שורה של ורשה", html)
         self.assertNotIn("שורה של הלל", html)

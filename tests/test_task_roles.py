@@ -57,7 +57,7 @@ class TaskRoleTests(AppTestCase):
         head = self._task()
         sub = self._task(parent=head, code="RT3")
         sup = self.login("sup@test")
-        html = sup.get("/sites/1").get_data(as_text=True)
+        html = sup.get("/sites/1?full=1").get_data(as_text=True)
         form = html[html.index(f'action="/tasks/{sub}/release"'):][:120]
         self.assertIn("data-ajax", form)
         r = sup.post(f"/tasks/{sub}/release", data={"next": "/sites/1"},

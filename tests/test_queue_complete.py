@@ -73,7 +73,7 @@ class QueueCompleteTests(AppTestCase):
                 ((dt.date.today() - dt.timedelta(days=1)).isoformat(),))
             A.db().commit()
         c = self.login("admin@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("תזכורות שהגיע זמנן", html)
         self.assertIn("לבדוק חיבור חשמל לתנור", html)
 

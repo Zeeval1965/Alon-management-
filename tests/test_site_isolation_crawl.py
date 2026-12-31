@@ -63,7 +63,7 @@ class SiteIsolationTests(AppTestCase):
                     if r.mimetype in ("text/html", "application/json", "text/plain"):
                         self.assertFalse("ZZLEAK" in r.get_data(as_text=True), f"site two shows on {rule.endpoint}{q} for {who}")
         self.assertGreater(crawled, 100)
-        self.assertEqual(200, c.get("/sites/1").status_code)  # still signed in at the end: the crawl saw real pages
+        self.assertEqual(200, c.get("/sites/1?full=1").status_code)  # still signed in at the end: the crawl saw real pages
         html = self.login("admin@test").get("/sites/1/search?q=אלומיניום&kind=הכל").get_data(as_text=True)
         self.assertIn("SITEONE", html)  # the search did find this site's own task
 

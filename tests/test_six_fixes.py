@@ -74,7 +74,7 @@ class SixFixes(AppTestCase):
         self.assertIn('הדף "מפת בניינים" אינו פתוח לתפקיד שלך באתר (יועצים)', html)
 
     def test_header_says_who_is_signed_in(self):
-        who = lambda c, url: re.search(r'<div class="who".*?</div>', c.get(url).get_data(as_text=True), re.S)
+        who = lambda c, url: re.search(r'<div class="who".*?</div>', c.get(url, follow_redirects=True).get_data(as_text=True), re.S)
         self.assertIn("<small>מפקח</small>", who(self.login("sup@test"), "/sites/1").group(0))
         self.assertIn("<small>מנהל האפליקציה</small>", who(self.login("admin@test"), "/sites/1").group(0))
         self.assertIsNone(who(A.app.test_client(), "/login"))

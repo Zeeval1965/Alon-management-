@@ -85,7 +85,7 @@ class TaskCardTests(AppTestCase):
             self.assertEqual(here, r.headers["Location"])  # still open: the person goes on working on the card
             r = c.post(f"/tasks/{self.tid}/status", data={"status": "בוצע", "next": here})
             self.assertEqual(back, r.headers["Location"])
-            self.assertIn("וירדה מהמשימות הפתוחות", c.get(back).get_data(as_text=True))
+            self.assertIn("וירדה מהמשימות הפתוחות", c.get(back, follow_redirects=True).get_data(as_text=True))
 
     def test_card_opened_from_another_card_keeps_the_list(self):
         c = self.login("sup@test")
@@ -116,7 +116,7 @@ class TaskCardTests(AppTestCase):
 
     def test_lists_link_to_card(self):
         c = self.login("sup@test")
-        self.assertIn(f'/tasks/{self.tid}"', c.get("/sites/1").get_data(as_text=True))
+        self.assertIn(f'/tasks/{self.tid}"', c.get("/sites/1?full=1").get_data(as_text=True))
         self.assertIn(f'/tasks/{self.tid}"', c.get("/sites/1/search?kind=משימות").get_data(as_text=True))
 
     def test_merged_task_opens_the_one_it_lives_in(self):

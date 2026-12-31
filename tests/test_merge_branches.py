@@ -35,7 +35,7 @@ class MergeBranchTests(AppTestCase):
         self.merge(self.head, [self.old])
 
     def site_html(self):
-        return self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        return self.login("admin@test").get("/sites/1?full=1").get_data(as_text=True)
 
     def test_head_shows_the_merged_tasks_as_branches_and_sub_branches(self):
         html = self.site_html()
