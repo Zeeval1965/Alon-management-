@@ -1,6 +1,8 @@
 """Every incoming protocol mail is handled by the rules: sender, site, kind, attachment, and the
 original file kept. The mailbox is simulated; the PDF reader is replaced by fixed rows."""
 import os
+import re
+from email import message_from_bytes
 from email.message import EmailMessage
 from unittest import mock
 
@@ -37,8 +39,20 @@ class FakeMailbox:
     def search(self, *_):
         return None, [str(i + 1).encode() for i in range(len(self.messages))]
 
-    def fetch(self, num, _):
-        return None, [(None, self.messages[int(num) - 1])]
+    def fetch(self, num, what):
+        """One section of a message, as an IMAP server gives it: HEADER, n.MIME or n."""
+        raw = self.messages[int(num) - 1]
+        head, _, _body = raw.partition(b"\n\n")
+        path = re.fullmatch(r"\(BODY\.PEEK\[(.+)\]\)", what).group(1)
+        if path == "HEADER":
+            return "OK", [(None, head + b"\n\n"), b")"]
+        msg = message_from_bytes(raw)
+        parts = msg.get_payload() if msg.is_multipart() else [msg]
+        n = int(path.split(".")[0])
+        if n > len(parts):
+            return "OK", [b"1 (BODY[%d] NIL)" % n]
+        mime, _, body = parts[n - 1].as_bytes().partition(b"\n\n")
+        return "OK", [(None, mime + b"\n\n" if path.endswith(".MIME") else body), b")"]
 
     def store(self, *_):
         return "OK", [b""]
