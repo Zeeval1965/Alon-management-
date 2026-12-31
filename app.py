@@ -853,6 +853,7 @@ def init_db():
                  "ALTER TABLE meetings ADD COLUMN approved_by TEXT",
                  "ALTER TABLE meetings ADD COLUMN approved_at TEXT",
                  # the supervisor's topic for a task; the protocol's own topic stays, as it identifies the task
+                 "ALTER TABLE schedule_acts ADD COLUMN critical INTEGER",  # 1: on the critical path by the schedule file
                  "ALTER TABLE tasks ADD COLUMN topic_set TEXT",
                  # the main topic (trade) chosen by hand for the decision index, over the guess from the wording
                  "ALTER TABLE tasks ADD COLUMN main_topic_set TEXT",
@@ -16257,9 +16258,11 @@ def site_payments(site_id):
                     db().execute("DELETE FROM schedule_acts WHERE site_id=? AND building=?", (site_id, sch["building"]))
                     for a in sch["acts"]:
                         db().execute("INSERT OR IGNORE INTO schedule_acts(site_id, building, name, planned_start, "
-                                     "planned_end) VALUES (?,?,?,?,?)",
-                                     (site_id, sch["building"], a["name"], a["start"], a["finish"]))
-                    done.append(f"לוח זמנים בניין {sch['building']} ({len(sch['acts'])} פעילויות)")
+                                     "planned_end, critical) VALUES (?,?,?,?,?,?)",
+                                     (site_id, sch["building"], a["name"], a["start"], a["finish"], int(a["critical"])))
+                    n_crit = sum(a["critical"] for a in sch["acts"])
+                    done.append(f"לוח זמנים בניין {sch['building']} ({len(sch['acts'])} פעילויות"
+                                + (f", {n_crit} בנתיב הקריטי)" if n_crit else ")"))
                 elif name.lower().endswith(".mpp"):
                     raise ValueError("קובץ Project צריך להישמר קודם בתור XML (שמירה בשם > XML)")
                 else:
@@ -16447,17 +16450,42 @@ def _next_month(ym):
 
 
 def chapter_schedule(site_id, hist):
-    """{chapter: [(start, finish) dates]}: each invoice chapter's activities in the schedule, by its trade's words
+    """{chapter: [(start, finish) dates]}: chapter_activities without the marks of the critical path."""
+    return {ch: [(st, fn) for st, fn, _ in v] for ch, v in chapter_activities(site_id, hist).items()}
+
+
+def critical_behind(site_id, hist, pvp):
+    """The chapters behind that hold up the end of the project: work of theirs on the schedule's critical path was due by
+    the latest invoice and is past what was paid. None when no schedule of the site marks a critical path."""
+    acts = chapter_activities(site_id, hist)
+    if not any(c for v in acts.values() for _, _, c in v):
+        return None
+    today, out = _month_end(pvp["month"]), set()
+    for r in pvp["rows"]:
+        if r["paid"] >= r["plan"]:
+            continue
+        v = acts[r["chapter"]]
+        need = sum((fn - st).days + 1 for st, fn, _ in v) * r["paid"] / 100
+        planned = lambda day: sum(max(0, (min(day, fn) - st).days + 1) for st, fn, _ in v)
+        # the day the schedule reached what is paid now: what was due after it is the work that is missing
+        reached = next((d for d in sorted({fn for _, fn, _ in v} | {st for st, _, _ in v}) if planned(d) > need + 0.5), today)
+        if any(c and st <= today and fn >= reached for st, fn, c in v):
+            out.add(r["chapter"])
+    return out
+
+
+def chapter_activities(site_id, hist):
+    """{chapter: [(start, finish, critical)]}: each invoice chapter's activities in the schedule, by its trade's words
     (and its building, when it names one). Chapters with no such activity are left out."""
     acts = []
-    for a in db().execute("SELECT building, name, planned_start, planned_end FROM schedule_acts WHERE site_id=?",
+    for a in db().execute("SELECT building, name, planned_start, planned_end, critical FROM schedule_acts WHERE site_id=?",
                           (site_id,)):
         try:
             st = dt.date.fromisoformat((a["planned_start"] or "")[:10])
             fn = dt.date.fromisoformat((a["planned_end"] or a["planned_start"] or "")[:10])
         except ValueError:
             continue
-        acts.append((a["building"], a["name"] or "", st, max(st, fn)))
+        acts.append((a["building"], a["name"] or "", st, max(st, fn), bool(a["critical"])))
     out = {}
     linked = {r[0]: r[1] for r in db().execute("SELECT chapter, link FROM chapter_schedule_links WHERE site_id=?", (site_id,))}
     for ch in {it["chapter"] for it in hist["items"].values()}:
@@ -16468,10 +16496,10 @@ def chapter_schedule(site_id, hist):
         if ch in linked:  # the supervisor's answer when an invoice was taken in
             words = _SCHEDULE_TRADES.get(linked[ch][6:], ()) if linked[ch].startswith("trade:") else [linked[ch]] if linked[ch] else []
         b = _building(text)
-        hit = [(st, fn) for bb, name, st, fn in acts if words and any(w in name for w in words) and (not b or bb == b)]
+        hit = [(st, fn, c) for bb, name, st, fn, c in acts if words and any(w in name for w in words) and (not b or bb == b)]
         # a summary row of the schedule ('קירות ותקרה קומה 1' over its formwork, rebar and casting) holds the same work
         # as the rows under it: counted too, it would weigh that work twice
-        hit = [a for a in hit if sum(1 for o in hit if o != a and a[0] <= o[0] and o[1] <= a[1]) < 2]
+        hit = [a for a in hit if sum(1 for o in hit if o[:2] != a[:2] and a[0] <= o[0] and o[1] <= a[1]) < 2]
         if hit:
             out[ch] = hit
     return out
@@ -17847,7 +17875,7 @@ def months_words(n):
 
 def schedule_position(site_id):
     """Where the project stands against the contract schedule, in months and with no amounts: {"ahead", "words",
-    "behind": [(chapter, months)], "month"}; None without approved invoices and a schedule."""
+    "behind": [(chapter, months, on the critical path)], "critical": how many of them (None: not known), "month"}; None without approved invoices and a schedule."""
     if has_request_context() and site_id in g.get("_position", {}):
         return g._position[site_id]
     try:
@@ -17857,12 +17885,14 @@ def schedule_position(site_id):
     out = None
     if pvp and pvp["ahead"] is not None:
         a = pvp["ahead"]
-        behind = sorted(((_short_trade(r["label"]), -r["ahead"]) for r in pvp["rows"] if (r["ahead"] or 0) < 0),
+        crit = critical_behind(site_id, approved_history(site_id), pvp)
+        behind = sorted(((_short_trade(r["label"]), -r["ahead"], r["chapter"] in (crit or ())) for r in pvp["rows"] if (r["ahead"] or 0) < 0),
                         key=lambda x: -x[1])
         # a chapter that should have started and nothing was paid for it has no month to compare: it is behind too
-        behind += [(_short_trade(r["label"]), None) for r in pvp["rows"] if r["ahead"] is None and not r["paid"]
+        behind += [(_short_trade(r["label"]), None, r["chapter"] in (crit or ())) for r in pvp["rows"] if r["ahead"] is None and not r["paid"]
                    and r["plan"] >= PAY_MIN_STEP]
-        out = {"ahead": a, "behind": behind, "month": f"{pvp['month'][5:]}/{pvp['month'][:4]}",
+        behind.sort(key=lambda x: not x[2])  # what holds up the end of the project first
+        out = {"ahead": a, "behind": behind, "critical": None if crit is None else sum(x[2] for x in behind), "month": f"{pvp['month'][5:]}/{pvp['month'][:4]}",
                "words": f"הקדמה של {months_words(a)} בלוח הזמנים" if a > 0 else f"פיגור של {months_words(-a)} בלוח הזמנים" if a < 0 else "לפי לוח הזמנים"}
     if has_request_context():
         g.setdefault("_position", {})[site_id] = out
@@ -17925,6 +17955,8 @@ def site_bar(me, site_id):
                     "small": f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
         if n:
             out.append({"big": n, "small": "פרק עבודה בפיגור" if n == 1 else "פרקי עבודה בפיגור", "tone": "bad", "url": pvp})
+            if pos.get("critical"):
+                out.append({"big": pos["critical"], "small": "מהם בנתיב הקריטי", "tone": "bad", "url": pvp})
     return out
 
 
@@ -18110,7 +18142,7 @@ TODAY_TPL = baskets.CSS + baskets.MACROS + """
 .td .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
 .td .c{display:inline-block;max-width:100%;padding:1px 8px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:0.8125rem;overflow-wrap:anywhere}
 .td .c.hot{background:#FDECEC;color:#A61B1B}.td .c.warm{background:#FEF0E6;color:#B54708}.td .c.g{background:#F1F2F4;color:#4A5568}
-.td .c.site{color:#fff}
+.td .c.site{color:#fff}.td .lk .c{flex:none}.td .c.crit{background:#B42318;color:#fff;font-weight:600}
 .td .proto{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:#FEF0E6;border-radius:10px;padding:10px 12px;color:#16202B;text-decoration:none;font-weight:600;margin:4px 0 6px}
 .td .proto span{margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:5px 12px}
 .td .unsh{margin:12px 0 8px;font-size:1rem}.td .uns{background:#FFF9D6;border:1px solid #E0C64A;border-radius:12px;padding:10px 12px;margin:0 0 10px}.td .uns .q{font-weight:700;margin:0 0 2px;overflow-wrap:anywhere}
@@ -18135,7 +18167,7 @@ TODAY_TPL = baskets.CSS + baskets.MACROS + """
 {% if g.unsure %}<h3 class="unsh">לא בטוח: {{ g.unsure|length }} לבדיקה שלך</h3>{% for r in g.unsure[:5] %}{{ unsure(r, g.can_answer) }}{% endfor %}
 {% if g.unsure|length > 5 %}<details><summary class="more">ועוד {{ g.unsure|length - 5 }}</summary>{% for r in g.unsure[5:] %}{{ unsure(r, g.can_answer) }}{% endfor %}</details>{% endif %}{% endif %}
 {% if g.topics %}{% for x in g.topics[:shown] %}<a class="tr" href="{{ x.url }}"><span class="no">ציון {{ x.score }}</span><span class="tx"><p><b>{{ x.name }}</b></p><span class="chips">{% for r in x.reasons %}<span class="c warm">{{ r }}</span>{% endfor %}</span></span></a>{% endfor %}{% endif %}
-{% for x in g.links or [] %}<a class="lk"{% if x.url %} href="{{ x.url }}"{% endif %}><span>{{ x.name }}</span>{% if x.hot %}<span class="c hot">{{ x.hot }}</span>{% endif %}{% if x.n is defined %}<b>{{ x.n }}</b>{% endif %}</a>{% endfor %}
+{% for x in g.links or [] %}<a class="lk"{% if x.url %} href="{{ x.url }}"{% endif %}><span>{{ x.name }}</span>{% if x.hot %}<span class="c hot">{{ x.hot }}</span>{% endif %}{% if x.crit %}<span class="c crit">בנתיב הקריטי</span>{% endif %}{% if x.n is defined %}<b>{{ x.n }}</b>{% endif %}</a>{% endfor %}
 {% set shown = near_shown if near_shown and g.key == 'week' else shown %}{% for r in g.rows if r.pos < shown %}{% if r.starts %}{% set k = r.starts %}<div class="bk"><details>{{ bk_head(k, k.here if g.key == 'late' else 0) }}<div class="bl">{% endif %}{% if r.branch %}<div class="br{{ ' again' if r.again }}">{% endif %}{% if g.key in ('late', 'week') %}<a class="tr dy" href="{{ r.url }}">{% if g.key == 'late' %}<span class="dn"{% if r.days %} role="img" aria-label="{{ r.note }}"><b>{{ r.days }}</b>{{ 'יום' if r.days == 1 else 'ימים' }}{% else %}>{{ r.note }}{% endif %}</span>{% endif %}<span class="tx"><p>{{ r.words or r.t['text'] }}</p>
 <span class="mt">{% if r.site %}<i class="dot" style="background:{{ r.color }}"></i>{{ r.site }} · {% endif %}<bdi>{{ r.who or noone }}</bdi></span></span>{% if g.key == 'week' %}<span class="soon">{{ r.note }}</span>{% endif %}</a>{% else %}<a class="tr" href="{{ r.url }}"><span class="tx"><p>{{ r.title or r.words or r.t['text'] }}</p>
 <span class="mt">{% if r.block == 'yes' %}<span class="pill blk">עלולה לעכב</span> {% elif r.block %}<span class="pill blk-q">אולי מעכבת</span> {% endif %}{{ r.t|pubno }}{% if r.note %} · <span class="{{ 'hot' if g.key in ('late','untreated') else ('warm' if g.key in ('approve','returned','reminders') else '') }}">{{ r.note }}</span>{% endif %}{% if r.site %} · <i class="dot" style="background:{{ r.color }}"></i>{{ r.site }}{% endif %}{% if r.t['topic'] %} · {{ r.t['topic']|ctopic }}{% endif %}{% if r.seen >= 3 %} · {{ r.seen }} פרוטוקולים{% endif %}</span></span>
@@ -18165,9 +18197,9 @@ SITE_TODAY_TPL = TODAY_TPL + """<style>
 main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .sbar{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin:0 0 2px}.sbar .sb,.sbar .sb:first-child{flex:none;flex-direction:row;align-items:baseline;gap:5px;padding:4px 0;background:none;box-shadow:none;border-radius:0}
 .sbar .sb+.sb::before{content:"·";color:var(--gray)}.sbar b,.sbar span{font-size:1rem}.sbar .ok span,.sbar .bad span{color:var(--ink)}.sbar .sb:first-child span{display:none}
-@media (max-width:640px){.sbar .sb,.sbar .sb:first-child{padding:0;flex-basis:100%}.sbar .sb+.sb::before{display:none}}
+@media (max-width:640px){.sbar .sb,.sbar .sb:first-child{padding:0}.sbar .sb:first-child{flex-basis:100%}.sbar .sb:nth-child(2)::before{display:none}}
 .home{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}.home .hm,.home .hs{display:contents}.home .td{gap:12px}
-.home .now .tg{border:0;padding:0;border-radius:0}.home .now .tg .why,.home .now h2 a.all{display:none}.home .now #g-late{display:flex;flex-direction:column}.home .now #g-late p:has(.rmdl){order:1;margin:6px 0 10px!important}.home .now #g-late .n{background:none;color:#B42318;padding:0;min-width:0}.home .now #g-week h2{font-size:1rem;padding-top:8px;border-top:1px solid #EEF0F3}
+.home .now .tg{border:0;padding:0;border-radius:0}.home .now .tg .why,.home .now h2 a.all{display:none}.home .now #g-late{display:flex;flex-direction:column}.home .now #g-late p:has(.rmdl){order:1;margin:6px 0 10px!important}.home .now #g-late.hot .n{color:#B42318}.home .now #g-late .n{background:none;padding:0;min-width:0}.home .now #g-week h2{font-size:1rem;padding-top:8px;border-top:1px solid #EEF0F3}
 .home .cn{order:1}.home .cf{order:2}.home .cx{order:3}.home .ca{order:4}.home .cb{order:5}.home .cr0{order:6}
 .fcr{display:block;padding:9px 0;border-top:1px solid #EEF0F3;color:var(--ink);text-decoration:none}.fcr:hover{background:#F7FAFC}.fcr .hd{display:flex;justify-content:space-between;gap:10px;align-items:baseline}.fcr .hd span{color:var(--gray);font-size:.875rem}.fcr .ln{display:block;font-size:.9375rem;line-height:1.45;overflow-wrap:anywhere}
 .fnote{margin:0;padding:9px 0 0;border-top:1px solid #EEF0F3;color:var(--gray);font-size:.875rem}
@@ -18301,10 +18333,11 @@ def site_today(site_id):
     groups = today_groups(site_id, me)
     pos = schedule_position(site_id)
     if pos:
-        groups.insert(1, {"key": "behind", "title": "פרקי עבודה בפיגור", "why": f"מול לוח הזמנים, לפי חשבון {pos['month']}",
+        groups.insert(1, {"key": "behind", "title": "פרקי עבודה בפיגור", "why": f"מול לוח הזמנים, לפי חשבון {pos['month']}"
+                          + (". עיכוב בנתיב הקריטי דוחה את סיום הפרויקט" if pos.get("critical") else ""),
                           "rows": [], "n": len(pos["behind"]), "more_label": "לדף התשלומים",
                           "more_url": url_for("plan_vs_paid_page", site_id=site_id) if may_open(me, site_id, "plan_vs_paid_page") else "",
-                          "links": [{"name": c, "hot": months_words(n) if n else "עוד לא התחיל"} for c, n in pos["behind"]]})
+                          "links": [{"name": c, "crit": crit, "hot": months_words(n) if n else "עוד לא התחיל"} for c, n, crit in pos["behind"]]})
     last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchone()[0]
     docs = [("הכנה לישיבה הבאה", "next_meeting_view"), ("דוחות פיקוח", "supervision_view"), ("תוכניות", "plans_view"),
             ("סיכומי נושא", "topic_summaries_view"), ("מפת בניינים", "building_map_page")]

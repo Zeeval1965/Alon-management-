@@ -1,6 +1,7 @@
 """The home page and the bar approved on 21.12.2026: both buildings floor by floor, what waits for the coming floor, the
 position against the schedule for everyone who signs in, the same information for the developer's project manager."""
 import datetime as dt
+import io
 import re
 from test_app import AppTestCase
 from test_floor_link import add_task, two_buildings
@@ -86,6 +87,44 @@ class HomeBuildings(AppTestCase):
         self.assertIn('href="#g-behind"', bar)
         self.assertNotIn("plan-vs-paid", bar)
         self.assertIn('id="g-behind"', h)
+
+    def _late_schedule(self, critical):
+        with A.app.app_context():
+            A.db().execute("UPDATE schedule_acts SET planned_start=date(planned_start,'-4 months'), planned_end=date(planned_end,'-4 months')")
+            for b, name in critical:
+                A.db().execute("UPDATE schedule_acts SET critical=1 WHERE building=? AND name=?", (b, name))
+            A.db().commit()
+        h = self._home("sup@test")
+        return h, h[h.index('id="g-behind"'):h.index('id="g-docs"')]
+
+    def test_what_holds_up_the_critical_path_is_named_and_stands_first(self):
+        """The user, 31.12.2026: the chapters behind are named by the critical path."""
+        h, behind = self._late_schedule([("44", "קירות ותקרה קומה 2")])  # due and not paid yet
+        self.assertRegex(self._bar(h), "1 מהם בנתיב הקריטי")
+        self.assertEqual(1, behind.count("בנתיב הקריטי</span>"))
+        self.assertLess(behind.index("התבור 44"), behind.index("בנתיב הקריטי</span>"))
+        self.assertLess(behind.index("בנתיב הקריטי</span>"), behind.index("התבור 46"))
+        self.assertIn("עיכוב בנתיב הקריטי דוחה את סיום הפרויקט", behind)
+
+    def test_critical_work_that_is_already_paid_holds_nothing_up(self):
+        h, _ = self._late_schedule([("44", "קירות ותקרה קומת קרקע")])
+        self.assertNotIn("בנתיב הקריטי", h)
+
+    def test_a_schedule_without_marks_says_nothing_of_a_critical_path(self):
+        h, _ = self._late_schedule([])
+        self.assertNotIn("בנתיב הקריטי", h)
+
+    def test_the_schedule_file_brings_its_critical_path(self):
+        act = lambda n, name, c, summ=0: (f"<Task><UID>{n}</UID><Name>{name}</Name><OutlineLevel>1</OutlineLevel><Summary>{summ}</Summary>"
+                                          f"<Start>2026-0{n}-01T07:00:00</Start><Finish>2026-0{n}-20T16:00:00</Finish><Critical>{c}</Critical></Task>")
+        xml = ('<Project xmlns="http://schemas.microsoft.com/project"><Tasks><Task><UID>0</UID><Name>התבור 44</Name><OutlineLevel>0</OutlineLevel></Task>'
+               + act(1, "חפירה", 1) + act(2, "ריצוף", 0) + act(3, "שלד", 1, 1) + "</Tasks></Project>").encode()
+        r = self.login("sup@test").post("/sites/1/payments", data={"files": (io.BytesIO(xml), "44.xml")},
+                                        content_type="multipart/form-data", follow_redirects=True)
+        self.assertIn("1 בנתיב הקריטי", r.get_data(as_text=True))
+        with A.app.app_context():
+            self.assertEqual({"חפירה": 1, "ריצוף": 0, "שלד": 0},
+                             dict(tuple(x) for x in A.db().execute("SELECT name, critical FROM schedule_acts WHERE building='44'")))
 
     def test_general_home_shows_the_position_in_the_sites_table_not_in_the_bar(self):
         html = self.login("admin@test").get("/").get_data(as_text=True)
