@@ -34,3 +34,9 @@ class FixedBarTests(AppTestCase):
         known = set(A.app.view_functions)
         named = {e for v in nav_bar.BELONGS.values() for e in v} | {e for t in nav_bar.TABS for e in t[2]} | {f[0] for f in nav_bar.FILL}
         self.assertEqual(named - known, set())
+
+    def test_the_bar_stays_on_a_page_of_no_site(self):
+        cid = self.db_val("SELECT id FROM contacts WHERE email='owner@test'")
+        nav = self.nav("sup@test", f"/contacts/{cid}/edit")
+        self.assertIn('href="/sites/1/today">ראשי', nav)
+        self.assertEqual(nav.count('aria-current="page"'), 1)
