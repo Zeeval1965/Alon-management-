@@ -90,6 +90,16 @@ class MailNotLostTests(AppTestCase):
         self.poll(box)
         self.assertEqual(self.drafts(), 1)
 
+    def test_late_mail_whose_file_was_uploaded_by_hand_is_not_doubled(self):
+        for how in ("INSERT INTO meetings(site_id, kind, source_name, meeting_date) VALUES (1,'ביצוע','protocol.pdf','2026-12-29')",
+                    "INSERT INTO mail_review(site_id, filename, status) VALUES (1,'protocol.pdf','ממתין')"):
+            for t in ("meetings", "mail_review", "mail_inbox"):
+                self.q("DELETE FROM " + t)
+            self.q(how)
+            self.poll(Box([_mail("<w@t>", "supervisor@test", SUBJECT)], (b"1",)))
+            self.assertEqual(len(self.q("SELECT 1 FROM meetings")) + len(self.q("SELECT 1 FROM mail_review")), 1)
+            self.assertEqual(self.q("SELECT status FROM mail_inbox")[0]["status"], "הקובץ כבר במערכת")
+
     def test_other_opened_mail_leaves_no_trace(self):
         self.poll(Box([_mail("<a@t>", "stranger@test", SUBJECT), _mail("<b@t>", "supervisor@test", "שלום"),
                        _mail("<c@t>", "supervisor@test", SUBJECT, pdf=False)], (b"1", b"2", b"3")))

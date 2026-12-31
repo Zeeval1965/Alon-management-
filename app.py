@@ -12598,6 +12598,14 @@ def _claim_mail(msg_id):
     return "again" if n <= MAIL_MAX_ATTEMPTS else "give_up"
 
 
+def _file_known(site_id, filename):
+    """Whether a file of this name is already on the site, as a protocol or waiting for a person."""
+    plain = lambda n: " ".join((n or "").split())
+    names = db().execute("SELECT source_name FROM meetings WHERE site_id=? UNION SELECT filename FROM mail_review "
+                         "WHERE site_id=? AND status='ממתין'", (site_id, site_id)).fetchall()
+    return plain(filename) in {plain(n[0]) for n in names}
+
+
 def mail_poll_once():
     """Reads the protocol mailbox: unread mail, and protocol mails of the last days that were opened before the check.
     Only trusted senders are taken, and only when the subject contains one site's name or mail keyword. Their PDFs become
@@ -12679,9 +12687,12 @@ def mail_poll_once():
                 status = reason + ": נשמר לבדיקה"
             else:
                 site_id = site["id"]
-                for fn, data in pdfs:
+                # A mail that comes back late (opened, or cut off) may have been uploaded by hand meanwhile.
+                late = opened or claim == "again"
+                fresh = [(fn, data) for fn, data in pdfs if not (late and _file_known(site_id, fn))]
+                for fn, data in fresh:
                     ids += _ingest_pdf(site_id, data, fn, kind=kind, recipients=recipients, meta=meta)
-                status = f"נקלטו {len(ids)} טיוטות" if ids else "נשמר לבדיקה במסך האדמין"
+                status = f"נקלטו {len(ids)} טיוטות" if ids else "נשמר לבדיקה במסך האדמין" if fresh else "הקובץ כבר במערכת"
             _log_intake(site_id, "קליטת מייל", f"{subject} | מ: {sender} | {status}")
             db().execute(
                 "UPDATE mail_inbox SET sender=?, subject=?, site_id=?, status=? WHERE message_id=?",
