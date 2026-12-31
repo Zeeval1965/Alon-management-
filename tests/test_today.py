@@ -29,7 +29,7 @@ class TodayTests(AppTestCase):
 
     def test_groups_and_rows_open_task_card(self):
         h = self.login("sup@test").get("/sites/1/today").get_data(as_text=True)
-        for title in ("לאשר", "באיחור", "חוזרים לטיפול", "לא טופלו", "היעד מתקרב"):
+        for title in ("לאשר", "באיחור", "חוזרים לטיפול", "היעד מתקרב"):
             self.assertIn(title, h)
         self.assertIn("להזמין לוח חשמל ראשי", h)
         self.assertIn("באיחור 10 ימים", h)
@@ -88,6 +88,7 @@ class TodayTests(AppTestCase):
         self.assertIn("איטום גג באתר השני", h)
         self.assertIn("אתר שני", h)
         self.assertIn("אתרים במבט אחד", h)
+        self.assertLess(h.index('<a class="btn" href="/sites/1/today">'), h.index('id="g-late"'))  # one press to a site's main screen
 
 
 class ToolsTests(AppTestCase):
@@ -115,9 +116,7 @@ class StatusAnswersPendingTests(TodayTests):
             self.assertIsNotNone(d.execute("SELECT 1 FROM closure_kept WHERE task_id=?", (self.gone,)).fetchone())
             self.assertEqual(d.execute("SELECT status FROM tasks WHERE id=?", (self.gone,)).fetchone()[0], "בטיפול")
         h = c.get("/sites/1/today").get_data(as_text=True)
-        approve = h[h.index('id="g-approve"'):]
-        approve = approve[:approve.find("</section>")]
-        self.assertNotIn("ניקוי פיר מעלית", approve)
+        self.assertNotIn('id="g-approve"', h)  # nothing left to approve: the group is not shown
 
     def test_done_leaves_the_queue(self):
         self.login("sup@test").post(f"/tasks/{self.gone}/status", data={"status": "בוצע"})

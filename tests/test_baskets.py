@@ -132,17 +132,17 @@ class BasketTests(AppTestCase):
         self.assertEqual({"ג'קוזי"}, set(self.baskets()))
 
     def test_a_basket_is_never_cut_by_the_limit(self):
-        for i in range(A.TODAY_SHOWN - 2):
+        for i in range(A.TODAY_LATE - 2):
             self.add(f"עבודה דחופה מספר {i}", target=day(-300 + i))
         s = self.late(self.today())
-        n = A.TODAY_SHOWN - 2
+        n = A.TODAY_LATE - 2
         self.assertIn(f'href="/tasks/{self.yard}"', s)  # the basket starts at the last place, and is shown whole
         self.assertIn(f'href="/tasks/{self.jac}"', s)
         self.add("עוד אחת", target=day(-400))
         s = self.late(self.today())
         self.assertNotIn(f'href="/tasks/{self.yard}"', s)
         self.assertIn("ועוד 2", s)
-        self.assertEqual(A.TODAY_SHOWN, n + 2)
+        self.assertEqual(A.TODAY_LATE, n + 2)
 
     def test_a_manager_sets_removes_and_returns(self):
         c = self.login("sup@test")
