@@ -1,6 +1,7 @@
 """The home page and the bar approved on 21.12.2026: both buildings floor by floor, what waits for the coming floor, the
 position against the schedule for everyone who signs in, the same information for the developer's project manager."""
 import datetime as dt
+import io
 import re
 from test_app import AppTestCase
 from test_floor_link import add_task, two_buildings
@@ -72,18 +73,67 @@ class HomeBuildings(AppTestCase):
 
     def test_bar_counts_match_the_page(self):
         bar = self._bar(self._home("sup@test"))
-        self.assertRegex(bar, "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertRegex(bar, "הקדמה של|פיגור של|לפי לוח הזמנים")
         self.assertNotIn("באיחור", bar)  # the first card says it, right below
         self.assertNotIn("₪", bar)
+
+    def test_the_position_opens_the_chapters_behind_and_not_the_money_page(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE schedule_acts SET planned_start=date(planned_start,'-4 months'), planned_end=date(planned_end,'-4 months')")
+            A.db().commit()
+        h = self._home("sup@test")
+        self.assertRegex(self._bar(h), "פיגור של .* בלוח הזמנים")
+        bar = h[h.index('<div class="sbar'):h.index('<div class="cw">')]
+        self.assertIn('href="#g-behind"', bar)
+        self.assertNotIn("plan-vs-paid", bar)
+        self.assertIn('id="g-behind"', h)
+
+    def _late_schedule(self, critical):
+        with A.app.app_context():
+            A.db().execute("UPDATE schedule_acts SET planned_start=date(planned_start,'-4 months'), planned_end=date(planned_end,'-4 months')")
+            for b, name in critical:
+                A.db().execute("UPDATE schedule_acts SET critical=1 WHERE building=? AND name=?", (b, name))
+            A.db().commit()
+        h = self._home("sup@test")
+        return h, h[h.index('id="g-behind"'):h.index('id="g-docs"')]
+
+    def test_what_holds_up_the_critical_path_is_named_and_stands_first(self):
+        """The user, 31.12.2026: the chapters behind are named by the critical path."""
+        h, behind = self._late_schedule([("44", "קירות ותקרה קומה 2")])  # due and not paid yet
+        self.assertRegex(self._bar(h), "1 מהם בנתיב הקריטי")
+        self.assertEqual(1, behind.count("בנתיב הקריטי</span>"))
+        self.assertLess(behind.index("התבור 44"), behind.index("בנתיב הקריטי</span>"))
+        self.assertLess(behind.index("בנתיב הקריטי</span>"), behind.index("התבור 46"))
+        self.assertIn("עיכוב בנתיב הקריטי דוחה את סיום הפרויקט", behind)
+
+    def test_critical_work_that_is_already_paid_holds_nothing_up(self):
+        h, _ = self._late_schedule([("44", "קירות ותקרה קומת קרקע")])
+        self.assertNotIn("בנתיב הקריטי", h)
+
+    def test_a_schedule_without_marks_says_nothing_of_a_critical_path(self):
+        h, _ = self._late_schedule([])
+        self.assertNotIn("בנתיב הקריטי", h)
+
+    def test_the_schedule_file_brings_its_critical_path(self):
+        act = lambda n, name, c, summ=0: (f"<Task><UID>{n}</UID><Name>{name}</Name><OutlineLevel>1</OutlineLevel><Summary>{summ}</Summary>"
+                                          f"<Start>2026-0{n}-01T07:00:00</Start><Finish>2026-0{n}-20T16:00:00</Finish><Critical>{c}</Critical></Task>")
+        xml = ('<Project xmlns="http://schemas.microsoft.com/project"><Tasks><Task><UID>0</UID><Name>התבור 44</Name><OutlineLevel>0</OutlineLevel></Task>'
+               + act(1, "חפירה", 1) + act(2, "ריצוף", 0) + act(3, "שלד", 1, 1) + "</Tasks></Project>").encode()
+        r = self.login("sup@test").post("/sites/1/payments", data={"files": (io.BytesIO(xml), "44.xml")},
+                                        content_type="multipart/form-data", follow_redirects=True)
+        self.assertIn("1 בנתיב הקריטי", r.get_data(as_text=True))
+        with A.app.app_context():
+            self.assertEqual({"חפירה": 1, "ריצוף": 0, "שלד": 0},
+                             dict(tuple(x) for x in A.db().execute("SELECT name, critical FROM schedule_acts WHERE building='44'")))
 
     def test_general_home_shows_the_position_in_the_sites_table_not_in_the_bar(self):
         html = self.login("admin@test").get("/").get_data(as_text=True)
         self.assertEqual(self._bar(html), "")
-        self.assertRegex(html[html.index('id="sites-h"'):], "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertRegex(html[html.index('id="sites-h"'):], "הקדמה של|פיגור של|לפי לוח הזמנים")
 
     def test_the_position_is_on_today_and_nowhere_else_on_the_site(self):
         """The user, 29.12.2026: the strip shows on "היום" and on the money pages only."""
-        self.assertRegex(self._bar(self._home("sup@test")), "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertRegex(self._bar(self._home("sup@test")), "הקדמה של|פיגור של|לפי לוח הזמנים")
         for who, path in (("sup@test", "/sites/1"), ("sup@test", "/sites/1/protocol-desk"), ("cons@test", "/sites/1")):
             self.assertEqual("", self._bar(self.login(who).get(path).get_data(as_text=True)), path)
         self.assertNotIn("plan-vs-paid", self.login("cons@test").get("/sites/1").get_data(as_text=True))
@@ -111,7 +161,7 @@ class HomeBuildings(AppTestCase):
         h = self._home("sup@test")
         self.assertNotIn('id="scene"', h)
         self.assertIn("באיחור", h)
-        self.assertIn("1 באיחור", h)
+        self.assertIn("משימה באיחור", h)
 
     def test_invoices_without_a_schedule(self):
         with A.app.app_context():
@@ -119,7 +169,7 @@ class HomeBuildings(AppTestCase):
             A.db().commit()
         h = self._home("sup@test")
         self.assertIn('id="scene"', h)
-        self.assertNotIn("מקדימים", self._bar(h))
+        self.assertNotIn("הקדמה", self._bar(h))
 
     def test_marked_task_leads_the_floor(self):
         self.login("sup@test").post(f"/tasks/{self.task}/blocks", data={"value": "1"})
@@ -131,7 +181,7 @@ class HomeBuildings(AppTestCase):
     def test_position_on_the_home_over_all_sites(self):
         """The administrator's home has it in the sites table: test_general_home_shows_the_position_..."""
         bar = self._bar(self.login("cons@test").get("/desk").get_data(as_text=True))
-        self.assertRegex(bar, "(מקדימים|מאחרים|לפי לוח הזמנים).* לפי חשבון 11/2026")
+        self.assertRegex(bar, "(הקדמה של|פיגור של|לפי לוח הזמנים).* לפי חשבון 11/2026")
 
     def test_the_main_screen_order_and_each_building_under_the_other(self):
         """The user, 31.12.2026: one main screen for the supervisor, with what matters and the forecast near the top."""

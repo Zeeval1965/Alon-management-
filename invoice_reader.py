@@ -97,7 +97,7 @@ def read_invoice(data):
 
 def read_schedule_xml(data, file_name=""):
     """Activities from an MS Project schedule saved as XML (File > Save as > XML):
-    {"building", "acts": [{"name", "start", "finish", "level"}]}. building is the number in the project's name
+    {"building", "acts": [{"name", "start", "finish", "level", "critical"}]}. building is the number in the project's name
     ('התבור 44' -> '44'), else in the file name. Raises ValueError when the file is not such a schedule."""
     import xml.etree.ElementTree as ET
     try:
@@ -119,6 +119,6 @@ def read_schedule_xml(data, file_name=""):
             continue
         if name and text(t, "Start"):
             acts.append({"name": name, "start": text(t, "Start")[:10], "finish": text(t, "Finish")[:10],
-                         "level": level})
+                         "level": level, "critical": text(t, "Critical") == "1" and text(t, "Summary") != "1"})
     m = re.search(r"(?<!\d)(\d{2,3})(?!\d)", title or "") or re.search(r"(?<!\d)(\d{2,3})(?!\d)", file_name or "")
     return {"building": m.group(1) if m else "", "acts": acts}
