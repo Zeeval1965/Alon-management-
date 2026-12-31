@@ -14473,12 +14473,13 @@ def site_images(site_id):
     meeting_f = request.args.get("meeting", "")
     shown = [r for r in rows if (not topic or r["topic"] == topic) and (not task_f or str(r["task_id"]) == task_f)
              and (not meeting_f or str(r["meeting_id"]) == meeting_f)]
-    # every published protocol of the site, with its picture count: a protocol with 0 is visible too
     per_meeting = db().execute(
-        """SELECT m.id, m.meeting_date, m.source_name, COUNT(i.id) AS n FROM meetings m
+        """SELECT m.id, m.meeting_date, COUNT(i.id) AS n FROM meetings m
            LEFT JOIN task_images i ON i.meeting_id = m.id
-           WHERE m.site_id=? AND m.status='published' GROUP BY m.id ORDER BY m.meeting_date DESC, m.id DESC LIMIT 12""",
+           WHERE m.site_id=? AND m.status='published' GROUP BY m.id ORDER BY m.meeting_date DESC, m.id DESC""",
         (site_id,)).fetchall()
+    with_pics = [m for m in per_meeting if m["n"]]
+    without = [m for m in per_meeting if not m["n"]]  # listed closed, under the pictures
     groups = []  # [(meeting_id, date, [rows])], newest protocol first
     for r in shown:
         if not groups or groups[-1][0] != r["meeting_id"]:
@@ -14486,47 +14487,48 @@ def site_images(site_id):
         groups[-1][2].append(r)
     return page("תמונות מהפרוטוקולים - " + s["name"], """
 <style>
-.gal-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 14px}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--gray-line);border-radius:18px;
-  background:#fff;color:#222;text-decoration:none;font-size:0.9375rem}
-.chip b{background:var(--gray-light);border-radius:10px;padding:0 7px;font-size:0.8125rem}
-.chip.on{background:var(--brand);border-color:var(--brand);color:#fff}.chip.on b{background:#fff;color:var(--brand)}
-.chip.empty{color:#999;border-style:dashed}
-.gal-group h3{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--gray-line);padding-bottom:4px}
-.gal-group h3 a{font-size:0.875rem;font-weight:normal}
-.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(13.75rem,1fr));gap:14px;margin:8px 0 22px}
-.gal figure{margin:0;border:1px solid var(--gray-line);border-radius:8px;overflow:hidden;background:#fff;display:flex;flex-direction:column}
-.gal button.pic{all:unset;cursor:zoom-in;display:block;background:#f7f7f7}
-.gal button.pic:focus-visible{outline:3px solid var(--brand)}
-.gal img{width:100%;height:180px;object-fit:contain;display:block}
-.gal figcaption{padding:8px 10px;font-size:0.875rem;line-height:1.4}
+.gal-bar{display:flex;gap:10px;align-items:end;margin:4px 0 14px;max-width:40rem}
+.gal-bar label{flex:1 1 0;min-width:0;font-size:0.875rem;color:var(--ink-soft,#4B5563)}
+.gal-bar select{display:block;width:100%;margin:4px 0 0;box-sizing:border-box;text-overflow:ellipsis}
+.gal-only{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;margin:0 0 12px}
+.gal-group h2{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0 0 8px;font-size:1.125rem}
+.gal-group h2 small{display:inline-block;font-weight:normal;font-size:0.875rem;color:#4B5563;margin-inline-start:6px}
+.gal-group h2 a{font-size:0.875rem;font-weight:normal;white-space:nowrap;padding:10px 0}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:14px;margin:0 0 24px}
+.gal figure{margin:0;border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 1px 4px rgba(20,40,70,.14)}
+.gal button.pic{all:unset;cursor:zoom-in;display:block;width:100%;background:#fff}
+.gal button.pic:focus-visible{outline:3px solid var(--brand);outline-offset:-3px}
+.gal img{width:100%;aspect-ratio:4/3;object-fit:contain;display:block;border-bottom:1px solid #E5EAF0}
+.gal figcaption{padding:8px 10px 10px;font-size:0.875rem;line-height:1.4}
 .gal .topic{font-weight:bold;color:var(--brand)}
 .gal .txt{color:#333;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.gal-none{margin:4px 0 20px}.gal-none summary{cursor:pointer;padding:12px 0;color:#4B5563}
+.gal-none .days{display:flex;flex-wrap:wrap;gap:4px 18px}.gal-none .days a{padding:8px 0}
 #viewer{max-width:96vw;max-height:96vh;padding:10px}
 #viewer img{max-width:92vw;max-height:78vh;display:block;margin:0 auto}
 #viewer .vbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px}
-@media (max-width:640px){.gal{grid-template-columns:repeat(2,1fr);gap:8px}.gal img{height:130px}.gal figcaption{font-size:0.8125rem}}
+@media (max-width:640px){.gal{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.gal figcaption{font-size:0.8125rem}
+.gal figure:only-child{grid-column:1/-1}
+#viewer .vbar{flex-wrap:wrap}#viewer #v-cap{order:-1;flex:1 0 100%;text-align:center}}
 </style>
-<div class="gal-bar"><span>פרוטוקול:</span><div class="chips">
-<a class="chip {% if not meeting_f %}on{% endif %}" href="{{ url_for('site_images', site_id=s['id'], topic=topic or None) }}">כל הפרוטוקולים</a>
-{% for m in per_meeting %}{% if m['n'] or meeting_f == m['id']|string %}<a class="chip {% if meeting_f == m['id']|string %}on{% endif %}"
- href="{{ url_for('site_images', site_id=s['id'], meeting=m['id'], topic=topic or None) }}">{{ m['meeting_date']|ddmmyy }} <b>{{ m['n'] }}</b></a>{% else %}<span class="chip empty" title="אין תמונות בפרוטוקול זה">{{ m['meeting_date']|ddmmyy }} <b>{{ m['n'] }}</b></span>{% endif %}{% endfor %}
-</div></div>
-<form class="gal-bar" method="get"><label>נושא: <select name="topic" onchange="this.form.submit()">
-<option value="">כל הנושאים</option>{% for t in topics %}<option {% if t == topic %}selected{% endif %}>{{ t }}</option>{% endfor %}
-</select></label>{% if meeting_f %}<input type="hidden" name="meeting" value="{{ meeting_f }}">{% endif %}
-<noscript><button>הצג</button></noscript>
-<span class="note">{{ shown|length }} תמונות</span></form>
+{% if with_pics|length > 1 or topics|length > 1 %}<form class="gal-bar" method="get">
+{% if with_pics|length > 1 %}<label>פרוטוקול<select name="meeting" onchange="this.form.submit()"><option value="">כולם</option>
+{% for m in with_pics %}<option value="{{ m['id'] }}" {% if meeting_f == m['id']|string %}selected{% endif %}>{{ m['meeting_date']|ddmmyy }} ({{ m['n'] }})</option>{% endfor %}</select></label>{% endif %}
+{% if topics|length > 1 %}<label>נושא<select name="topic" onchange="this.form.submit()"><option value="">כל הנושאים</option>
+{% for t in topics %}<option {% if t == topic %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>{% endif %}
+<noscript><button>הצג</button></noscript></form>{% endif %}
+{% if task_f or topic or meeting_f %}<p class="gal-only"><span>{% if task_f %}תמונות של משימה אחת{% else %}תצוגה מסוננת{% endif %}: {{ pics_txt(shown|length) }}</span><a href="{{ url_for('site_images', site_id=s['id']) }}">לכל התמונות</a></p>{% endif %}
 {% for mid, date, items in groups %}<section class="gal-group">
-<h3><span>פרוטוקול {{ date|ddmmyy }} · {{ items|length }} תמונות</span><a href="{{ url_for('meeting_view', meeting_id=mid) }}">פתיחת הפרוטוקול</a></h3>
+<h2><span><bdi>{{ date|ddmmyy }}</bdi><small><bdi>{{ pics_txt(items|length) }}</bdi></small></span><a href="{{ url_for('meeting_view', meeting_id=mid) }}">לפרוטוקול ‹</a></h2>
 <div class="gal">{% for r in items %}<figure>
 <button type="button" class="pic" data-src="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}"
  data-cap="{{ r['topic'] }} · פרוטוקול {{ date|ddmmyy }} — {{ r['text'] }}" aria-label="הגדלת תמונה: {{ r['topic'] }}">
 <img loading="lazy" src="{{ url_for('protocol_image', site_id=s['id'], name=r['file']) }}" alt="{{ r['topic'] }}: {{ r['text'][:80] }}"></button>
 <figcaption><div class="topic">{{ r['topic'] }}</div><div class="txt">{{ r['text'] }}</div>
-<a href="{{ url_for('site_images', site_id=s['id'], task=r['task_id']) }}">כל התמונות של המשימה</a></figcaption></figure>{% endfor %}</div>
-</section>{% else %}<p>אין תמונות{% if topic %} בנושא זה{% endif %}{% if meeting_f %} בפרוטוקול זה{% endif %}.</p>{% endfor %}
+{% if not task_f and per_task[r['task_id']] > 1 %}<a href="{{ url_for('site_images', site_id=s['id'], task=r['task_id']) }}">{{ per_task[r['task_id']] }} תמונות למשימה</a>{% endif %}</figcaption></figure>{% endfor %}</div>
+</section>{% else %}<p>{% if rows_n %}אין תמונות שמתאימות לסינון.{% else %}עוד לא נשמרו תמונות מהפרוטוקולים של האתר.{% endif %}</p>{% endfor %}
+{% if without and not (task_f or topic or meeting_f) %}<details class="gal-none"><summary>פרוטוקולים בלי תמונות שמורות ({{ without|length }})</summary>
+<div class="days">{% for m in without %}<a href="{{ url_for('meeting_view', meeting_id=m['id']) }}">{{ m['meeting_date']|ddmmyy }}</a>{% endfor %}</div></details>{% endif %}
 <dialog id="viewer" aria-label="צפייה בתמונה"><img id="v-img" alt=""><div class="vbar">
 <button type="button" id="v-prev" aria-label="הקודמת">→ הקודמת</button><span id="v-cap" class="note"></span>
 <button type="button" id="v-next" aria-label="הבאה">הבאה ←</button></div>
@@ -14544,7 +14546,9 @@ def site_images(site_id):
   document.addEventListener('keydown',function(e){ if(!dlg.open) return;
     if(e.key==='ArrowLeft') show(at+1); if(e.key==='ArrowRight') show(at-1); });
 })();
-</script>""", s=s, topics=topics, shown=shown, per_meeting=per_meeting, meeting_f=meeting_f, topic=topic, groups=groups)
+</script>""", s=s, topics=topics, shown=shown, with_pics=with_pics, without=without, meeting_f=meeting_f, topic=topic,
+                task_f=task_f, groups=groups, rows_n=len(rows), per_task=Counter(r["task_id"] for r in rows),
+                pics_txt=lambda n: "תמונה אחת" if n == 1 else f"{n} תמונות")
 
 
 @app.route("/meetings/<int:meeting_id>/view")
