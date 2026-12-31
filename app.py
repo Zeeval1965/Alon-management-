@@ -17863,7 +17863,7 @@ def schedule_position(site_id):
         behind += [(_short_trade(r["label"]), None) for r in pvp["rows"] if r["ahead"] is None and not r["paid"]
                    and r["plan"] >= PAY_MIN_STEP]
         out = {"ahead": a, "behind": behind, "month": f"{pvp['month'][5:]}/{pvp['month'][:4]}",
-               "words": f"מקדימים {months_words(a)}" if a > 0 else f"מאחרים {months_words(-a)}" if a < 0 else "לפי לוח הזמנים"}
+               "words": f"הקדמה של {months_words(a)} בלוח הזמנים" if a > 0 else f"פיגור של {months_words(-a)} בלוח הזמנים" if a < 0 else "לפי לוח הזמנים"}
     if has_request_context():
         g.setdefault("_position", {})[site_id] = out
     return out
@@ -17924,7 +17924,7 @@ def site_bar(me, site_id):
         out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
                     "small": f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
         if n:
-            out.append({"big": n, "small": "פרק בפיגור" if n == 1 else "פרקים בפיגור", "tone": "bad", "url": pvp})
+            out.append({"big": n, "small": "פרק עבודה בפיגור" if n == 1 else "פרקי עבודה בפיגור", "tone": "bad", "url": pvp})
     return out
 
 
@@ -18165,6 +18165,7 @@ SITE_TODAY_TPL = TODAY_TPL + """<style>
 main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .sbar{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin:0 0 2px}.sbar .sb,.sbar .sb:first-child{flex:none;flex-direction:row;align-items:baseline;gap:5px;padding:4px 0;background:none;box-shadow:none;border-radius:0}
 .sbar .sb+.sb::before{content:"·";color:var(--gray)}.sbar b,.sbar span{font-size:1rem}.sbar .ok span,.sbar .bad span{color:var(--ink)}.sbar .sb:first-child span{display:none}
+@media (max-width:640px){.sbar .sb,.sbar .sb:first-child{padding:0;flex-basis:100%}.sbar .sb+.sb::before{display:none}}
 .home{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}.home .hm,.home .hs{display:contents}.home .td{gap:12px}
 .home .now .tg{border:0;padding:0;border-radius:0}.home .now .tg .why,.home .now h2 a.all{display:none}.home .now #g-late{display:flex;flex-direction:column}.home .now #g-late p:has(.rmdl){order:1;margin:6px 0 10px!important}.home .now #g-late .n{background:none;color:#B42318;padding:0;min-width:0}.home .now #g-week h2{font-size:1rem;padding-top:8px;border-top:1px solid #EEF0F3}
 .home .cn{order:1}.home .cf{order:2}.home .cx{order:3}.home .ca{order:4}.home .cb{order:5}.home .cr0{order:6}
@@ -18181,7 +18182,7 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 {% set late, week, fc, ball, blocks = by['late'], by['week'], by.get('forecast'), by.get('ball'), by['blocks'] %}
 <div class="cw">{{ invoice_alert }}
 <div class="home"><div class="hm">
-<div class="td cn"><section class="tg now">{{ tg(dict(late, title='לטפל עכשיו', plain=true, head_n=(late.n ~ ' באיחור') if late.n else 'אין משימות באיחור')) }}{% if week.busy %}{{ tg(week) }}{% endif %}</section></div>
+<div class="td cn"><section class="tg now">{{ tg(dict(late, title='לטפל עכשיו', plain=true, head_n=('משימה באיחור' if late.n == 1 else late.n ~ ' משימות באיחור') if late.n else 'אין משימות באיחור')) }}{% if week.busy %}{{ tg(week) }}{% endif %}</section></div>
 {% set wait = full|selectattr('key', 'in', first)|rejectattr('key', 'equalto', 'blocks')|list %}{% if wait %}<div class="td ca"><section class="tg wt" aria-label="מחכה לך">{% for g in wait %}{{ fold(g, g.key == 'approve' and (g.waiting or g.refine)) }}{% endfor %}</section></div>{% endif %}
 <div class="td cr0"><section class="tg wt">{% for g in full if g.key in ('behind', 'docs') %}{{ fold(g) }}{% endfor %}</section></div>
 </div><div class="hs">
@@ -18300,7 +18301,7 @@ def site_today(site_id):
     groups = today_groups(site_id, me)
     pos = schedule_position(site_id)
     if pos:
-        groups.insert(1, {"key": "behind", "title": "פרקים בפיגור", "why": f"מול לוח הזמנים החוזי, לפי חשבון {pos['month']}",
+        groups.insert(1, {"key": "behind", "title": "פרקי עבודה בפיגור", "why": f"מול לוח הזמנים החוזי, לפי חשבון {pos['month']}",
                           "rows": [], "n": len(pos["behind"]), "more_label": "פירוט",
                           "more_url": url_for("plan_vs_paid_page", site_id=site_id) if may_open(me, site_id, "plan_vs_paid_page") else "",
                           "links": [{"name": c, "hot": months_words(n) if n else "עוד לא התחיל"} for c, n in pos["behind"]]})

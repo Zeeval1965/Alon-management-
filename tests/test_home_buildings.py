@@ -72,18 +72,18 @@ class HomeBuildings(AppTestCase):
 
     def test_bar_counts_match_the_page(self):
         bar = self._bar(self._home("sup@test"))
-        self.assertRegex(bar, "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertRegex(bar, "הקדמה של|פיגור של|לפי לוח הזמנים")
         self.assertNotIn("באיחור", bar)  # the first card says it, right below
         self.assertNotIn("₪", bar)
 
     def test_general_home_shows_the_position_in_the_sites_table_not_in_the_bar(self):
         html = self.login("admin@test").get("/").get_data(as_text=True)
         self.assertEqual(self._bar(html), "")
-        self.assertRegex(html[html.index('id="sites-h"'):], "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertRegex(html[html.index('id="sites-h"'):], "הקדמה של|פיגור של|לפי לוח הזמנים")
 
     def test_the_position_is_on_today_and_nowhere_else_on_the_site(self):
         """The user, 29.12.2026: the strip shows on "היום" and on the money pages only."""
-        self.assertRegex(self._bar(self._home("sup@test")), "מקדימים|מאחרים|לפי לוח הזמנים")
+        self.assertRegex(self._bar(self._home("sup@test")), "הקדמה של|פיגור של|לפי לוח הזמנים")
         for who, path in (("sup@test", "/sites/1"), ("sup@test", "/sites/1/protocol-desk"), ("cons@test", "/sites/1")):
             self.assertEqual("", self._bar(self.login(who).get(path).get_data(as_text=True)), path)
         self.assertNotIn("plan-vs-paid", self.login("cons@test").get("/sites/1").get_data(as_text=True))
@@ -111,7 +111,7 @@ class HomeBuildings(AppTestCase):
         h = self._home("sup@test")
         self.assertNotIn('id="scene"', h)
         self.assertIn("באיחור", h)
-        self.assertIn("1 באיחור", h)
+        self.assertIn("משימה באיחור", h)
 
     def test_invoices_without_a_schedule(self):
         with A.app.app_context():
@@ -119,7 +119,7 @@ class HomeBuildings(AppTestCase):
             A.db().commit()
         h = self._home("sup@test")
         self.assertIn('id="scene"', h)
-        self.assertNotIn("מקדימים", self._bar(h))
+        self.assertNotIn("הקדמה", self._bar(h))
 
     def test_marked_task_leads_the_floor(self):
         self.login("sup@test").post(f"/tasks/{self.task}/blocks", data={"value": "1"})
@@ -131,7 +131,7 @@ class HomeBuildings(AppTestCase):
     def test_position_on_the_home_over_all_sites(self):
         """The administrator's home has it in the sites table: test_general_home_shows_the_position_..."""
         bar = self._bar(self.login("cons@test").get("/desk").get_data(as_text=True))
-        self.assertRegex(bar, "(מקדימים|מאחרים|לפי לוח הזמנים).* לפי חשבון 11/2026")
+        self.assertRegex(bar, "(הקדמה של|פיגור של|לפי לוח הזמנים).* לפי חשבון 11/2026")
 
     def test_the_main_screen_order_and_each_building_under_the_other(self):
         """The user, 31.12.2026: one main screen for the supervisor, with what matters and the forecast near the top."""
