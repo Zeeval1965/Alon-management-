@@ -5533,7 +5533,7 @@ button.igo{background:#2E7D32;border-color:#2E7D32;color:#fff}button.igo:hover{b
 <details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(r.task_id) }}</div></details>
 {% else %}
 {% if r.suggest %}<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><input type="hidden" name="contact_id" value="{{ r.suggest.value }}"><button class="igo">✓ {{ r.suggest.label }}</button></form>{% endif %}
-<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}"><select name="contact_id" required aria-label="אחראי" data-search><option value="">{{ 'אחר…' if r.suggest else 'בחר אחראי…' }}</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select><button class="secondary">שייך</button></form>
+<form method="post" data-ajax action="{{ url_for('assign_task', task_id=r.task_id) }}" style="display:flex;flex-wrap:wrap;gap:6px;max-width:100%;min-width:0"><select name="contact_id" style="min-width:0;max-width:100%" required aria-label="אחראי" data-search><option value="">{{ 'אחר…' if r.suggest else 'בחר אחראי…' }}</option>{% for c in people %}<option value="{{ c['id'] }}">{{ c|person }}</option>{% endfor %}</select><button class="secondary">שייך</button></form>
 <details class="clmenu"><summary>לידיעה ▾</summary><div class="clpop">{{ info_buttons(r.task_id) }}</div></details>
 {% endif %}
 </div></div>{% endfor %}</section>{% endif %}{% endfor %}
@@ -9878,6 +9878,10 @@ def _side_menu():
     dk = desk_kind(me)
     if dk:
         return _desk_menu(me, dk, site_id)
+    if site_id is None and not me["is_admin"] and (request.endpoint not in ("choose_site", "my_items") or len(my_sites(me)) == 1):
+        # a page of no site (a contact's card, a password): the bar of the site they work in stays (31.12.2026)
+        mine = [x["id"] for x in my_sites(me)]
+        site_id = session.get("last_site_id") if session.get("last_site_id") in mine else mine[0] if len(mine) == 1 else None
     if site_id is not None:
         row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
         if row is not None:
@@ -11925,7 +11929,7 @@ def site_view(site_id):
 .ot th:nth-child(4){min-width:220px}.ot th:nth-child(6){min-width:230px}
 /* the row above each group names the topic, so on a computer its column goes to the task's wording */
 @media (min-width:1000px){.ot th:nth-child(2),.ot td:nth-child(2){display:none}.ot th:nth-child(4){min-width:9.5rem}.ot th:nth-child(6){min-width:11.5rem}}
-@media (min-width:1000px) and (max-width:1199px){.ot th:nth-child(5),.ot td:nth-child(5){display:none}} /* the target is in the schedule column too */
+@media (min-width:1000px) and (max-width:1399px){.ot th:nth-child(5),.ot td:nth-child(5){display:none}} /* the target is in the schedule column too */
 @media (max-width:760px){.dash{grid-template-columns:1fr}}
 table.cards td,table.cards th,.dash td,.dash th{font-size:1rem!important}
 table.cards td .pill,.dash td .pill{font-size:0.875rem!important}

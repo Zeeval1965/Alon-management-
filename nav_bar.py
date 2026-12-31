@@ -27,7 +27,6 @@ BELONGS = {
                     "task_desk", "task_reminder", "topic_threads_view", "topic_summaries_view", "topic_summary_view", "topic_model_view",
                     "decisions_view", "site_warnings", "cc_report", "missing_people_view", "same_items_view", "site_duplicates",
                     "repeat_duplicates", "continuity_view", "continuity_tune", "task_hygiene_view", "site_equivalences", "dedupe_hub", "task_split_view", "task_link_view"),
-    "my_items": ("task_view", "task_edit", "task_reminder"),
     "protocol_desk": ("site_protocols", "meeting_upload", "meeting_review", "meeting_view", "meetings_index", "protocol_dates", "site_audit",
                       "site_split_repair", "site_protocol_search", "progress_board", "catch_up", "catch_up_check", "review_columns",
                       "yellow_view", "site_gmail_check", "site_heading_rows"),
@@ -36,6 +35,9 @@ BELONGS = {
     "sites": ("choose_site",),
 }
 BELONGS["site_protocols"] = BELONGS["protocol_desk"]
+BELONGS["my_items"] = ("site_search", "task_desk") + BELONGS["site_search"]  # whose "משימות" is their own list
+BELONGS["site_contacts"] = ("contact_card", "contact_edit", "contacts_import")
+BELONGS["progress_view"] = ("site_payments",)
 
 
 def arrange(side, endpoint):
@@ -57,7 +59,7 @@ def arrange(side, endpoint):
     items = tabs + more
     on = next((x for x in items if x["ep"] == endpoint), None) or next((x for x in items if endpoint in BELONGS.get(x["ep"], ())), None)
     if on is None:
-        on = next((x for x in items if x["ep"] == "site_manage"), None) if endpoint not in ("change_password",) else None
+        on = next((x for x in items if x["ep"] == "site_manage"), tabs[0] if tabs else None) if endpoint not in ("change_password",) else None
     for x in items:
         x["on"] = x is on
     return tabs, more
