@@ -10154,7 +10154,7 @@ def sites():
     for r in rows:  # each site's position stands in its own row; the top bar here names no single site
         r["pos"] = schedule_position(r["id"])
     return page("היום", """
-""" + TODAY_TPL + """<div class="cw">
+""" + TODAY_TPL + """<div class="cw">{% for b in invoice_alerts %}{{ b }}{% endfor %}
 <div class="td-head"><span class="sum">{{ summary }}</span></div>
 <div class="cwg side-m"><div class="td">{% for g in full if g.key in main_keys %}{{ tg(g) }}{% endfor %}</div>
 <div class="td">{% for a in stuck %}<section class="tg hot"><h2>{{ a.label }} <span class="n">{{ a.n }}</span><a class="all" href="{{ a.url }}">לטיפול</a></h2><p class="why">{{ a.note }}</p></section>{% endfor %}
@@ -10171,7 +10171,7 @@ def sites():
 <td data-label="עלייה לקרקע">{{ s['land_shown'] or '—' }}</td><td data-label="מסירה">{{ s['delivery_shown'] or '—' }}</td>
 <td><a href="{{ url_for('site_manage', site_id=s['id']) }}">ניהול אתר</a></td></tr>{% endfor %}</table>
 </div>
-""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("late", "week", "blocks", "approve", "reminders", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE,
+""", rows=rows, stuck=stuck, calm=calm, groups=with_busy(groups), main_keys=("late", "week", "blocks", "approve", "reminders", "untreated"), shown=TODAY_SHOWN, headline="היום בכל האתרים", noone=BALL_NOONE, invoice_alerts=[invoice_banner(r["id"], current_contact(), r["name"]) for r in rows],
                 summary=f"{act} דברים לטפל בהם באתרים" if act else "אין דברים דחופים באתרים")
 
 
@@ -11532,14 +11532,14 @@ def site_view(site_id):
     # for information only, once it is approved (for a week).
     approver = can_approve_protocols(me, site_id)
     awaiting = protocols_waiting(site_id) if approver else 0
-    invoice_wanted = invoice_due(site_id) if role_caps.can(me, 'money_edit', site_id) else None
+    invoice_wanted = invoice_banner(site_id, me)
     week_ago = (dt.datetime.now() - dt.timedelta(days=PUBLISHED_NOTICE_DAYS)).isoformat(timespec="minutes")
     published_notice = [] if approver else [
         _ddmmyy_dot(r["meeting_date"]) for r in db().execute(
             "SELECT meeting_date FROM meetings WHERE site_id=? AND status='published' AND published_at >= ? "
             "ORDER BY meeting_date DESC, id DESC", (site_id, week_ago)).fetchall() if r["meeting_date"]]
     return page(s["name"], """
-{% if invoice_wanted %}<a href="{{ url_for('site_payments', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:600">יש להעלות את החשבון של {{ invoice_wanted[5:] }}/{{ invoice_wanted[:4] }} <span style="margin-inline-start:auto;font-weight:400;font-size:0.9375rem">להעלאה ←</span></a>{% endif %}
+{{ invoice_wanted }}
 {% if awaiting %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:var(--brand);color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:1.125rem"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:0.9375rem">לטיפול ←</span></a>{% endif %}
 {% for d in published_notice %}<p class="protnote" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 14px;margin:0 0 8px">לידיעה: פרוטוקול {{ d }} פורסם באתר {{ s['name'] }}.</p>{% endfor %}
 {% if kind_links %}<nav class="chips kindsw" aria-label="ביצוע או תכנון">{% for c in kind_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}<span class="note">פתוחות לפי סוג העבודה. הבחירה נשמרת לאתר הזה.</span></nav>{% endif %}
@@ -15731,7 +15731,8 @@ def topic_forecast(site_id, tasks, topic_of):
 
 
 PAY_LOOKBACK = 3  # invoices looked back to tell work under way from work that stopped
-INVOICE_DUE_DAY = 10  # an invoice is always for the previous calendar month, and is due from this day of the month
+INVOICE_DUE_DAY = 5  # an invoice is for the previous calendar month and is received by this day (user, 30.12.2026)
+INVOICE_KNOWN_DAY = 10  # until 12.2026 invoices came in after the 10th: the check of the forecast on past months uses it
 
 
 def _prev_month(day):
@@ -15741,24 +15742,68 @@ def _prev_month(day):
 
 
 def invoice_month_known(day):
-    """The latest invoice month known on day (ISO date): from the INVOICE_DUE_DAY of a month, the invoice of the
+    """The latest invoice month known on day (ISO date): from the INVOICE_KNOWN_DAY of a month, the invoice of the
     month before it; earlier in the month, the one of two months back."""
     d = dt.date.fromisoformat(day[:10])
-    return _prev_month(d) if d.day >= INVOICE_DUE_DAY else _prev_month(d.replace(day=1) - dt.timedelta(days=1))
+    return _prev_month(d) if d.day >= INVOICE_KNOWN_DAY else _prev_month(d.replace(day=1) - dt.timedelta(days=1))
+
+
+def invoice_deadline(month):
+    """The last day (a date) to receive the invoice of month 'YYYY-MM': the INVOICE_DUE_DAY of the month after it."""
+    return (dt.date.fromisoformat(month + "-01") + dt.timedelta(days=32)).replace(day=INVOICE_DUE_DAY)
+
+
+def _my(month):
+    return f"{month[5:]}/{month[:4]}"
+
+
+def invoice_alert(site_id, today=None):
+    """What to say about invoices not received, or None. Every month after the last invoice up to the previous calendar
+    month: "late" once its deadline has passed, "next" while there is still time. Only on sites that take in invoices."""
+    today = today or dt.date.today()
+    last = db().execute("SELECT MAX(month) FROM invoices WHERE site_id=?", (site_id,)).fetchone()[0]
+    if not last:
+        return None
+    late, soon, month = [], None, last
+    while month < _prev_month(today):
+        month = (dt.date.fromisoformat(month + "-01") + dt.timedelta(days=32)).strftime("%Y-%m")
+        if invoice_deadline(month) < today:
+            late.append(month)
+        else:
+            soon = month
+    if not late and not soon:
+        return None
+    wait = f"החשבון של {_my(soon)} צריך להתקבל עד {_ddmmyy_dot(invoice_deadline(soon).isoformat())}" if soon else ""
+    if not late:
+        return {"late": [], "title": wait, "sub": ""}
+    days = (today - invoice_deadline(late[0])).days
+    behind = he_count(days, "איחור של יום אחד", "ימי איחור")
+    title = f"לא התקבל החשבון של {_my(late[0])}: {behind}" if len(late) == 1 else \
+        f"לא התקבלו {len(late)} חשבונות, מ-{_my(late[0])} עד {_my(late[-1])}: {behind}"
+    sub = f"המועד האחרון היה {_ddmmyy_dot(invoice_deadline(late[0]).isoformat())}"
+    return {"late": [{"month": _my(m), "due": _ddmmyy_dot(invoice_deadline(m).isoformat())} for m in late],
+            "title": title, "sub": sub + (f". {wait}" if wait else "")}
 
 
 def invoice_due(site_id, today=None):
-    """'YYYY-MM' of the invoice the supervisor should upload now, or None: from the INVOICE_DUE_DAY of each month the
-    invoice of the previous calendar month is due, on sites that take in invoices, until it is uploaded."""
-    today = today or dt.date.today()
-    if today.day < INVOICE_DUE_DAY:
-        return None
-    if not db().execute("SELECT 1 FROM invoices WHERE site_id=? LIMIT 1", (site_id,)).fetchone():
-        return None
-    want = _prev_month(today)
-    if db().execute("SELECT 1 FROM invoices WHERE site_id=? AND month>=?", (site_id, want)).fetchone():
-        return None
-    return want
+    """'YYYY-MM' of the latest invoice that is late now, or None."""
+    a = invoice_alert(site_id, today)
+    return f"{a['late'][-1]['month'][3:]}-{a['late'][-1]['month'][:2]}" if a and a["late"] else None
+
+
+def invoice_banner(site_id, me, site_name=""):
+    """The alert as a strip at the top of a screen, for whoever sees the site's invoices: red once late, else a notice."""
+    a = invoice_alert(site_id) if me is not None and role_caps.can(me, "money", site_id) else None
+    if a is None:
+        return Markup("")
+    look = "background:#FDE7E7;color:#8E1616;border:1px solid #E5A3A3" if a["late"] else "background:#FEF0E6;color:#16202B;border:1px solid #F3D3B5"
+    url = url_for("site_payments", site_id=site_id)
+    if site_name:
+        url = url_for("switch_site", to=site_id, next=url)
+    return Markup(render_template_string("""<a class="inv-alert{{ ' late' if a.late }}" href="{{ url }}" style="display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;{{ look }};border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none">
+<span style="flex:1 1 14rem;min-width:0"><b style="display:block">{% if name %}{{ name }}: {% endif %}{{ a.title }}</b>{% if a.sub %}<span style="font-size:0.9375rem">{{ a.sub }}</span>{% endif %}</span>
+<span style="font-size:0.9375rem;text-decoration:underline">{{ 'להעלאת החשבון' if edit else 'לדף החשבונות' }}</span></a>""", a=a, look=look, url=url, name=site_name,
+                                         edit=role_caps.can(me, "money_edit", site_id)))
 
 
 def send_invoice_reminder(site_id, today=None):
@@ -15772,8 +15817,8 @@ def send_invoice_reminder(site_id, today=None):
     if db().execute("SELECT 1 FROM app_settings WHERE key=?", (key,)).fetchone():
         return False
     s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
-    text = (f"תזכורת: יש להעלות את החשבון של {want[5:]}/{want[:4]} באתר {s['name'] if s else ''} "
-            f"(לוח בקרה מפקח > חשבונות ולוח זמנים). החשבון משפר את ניבוי המשימות.")
+    text = (f"תזכורת: לא התקבל החשבון של {want[5:]}/{want[:4]} באתר {s['name'] if s else ''}. המועד האחרון היה "
+            f"{_ddmmyy_dot(invoice_deadline(want).isoformat())}. יש להעלות אותו (לוח בקרה מפקח > חשבונות ולוח זמנים). החשבון משפר את ניבוי המשימות.")
     for contact, mode in recipients_for_event(site_id):
         if contact["site_role"] in SUPERVISOR_ROLES:
             enqueue(site_id, contact, text, mode)
@@ -16340,20 +16385,21 @@ def site_payments(site_id):
 {% if not pending %}<div><b>{{ counts['now'] }}</b><small>סעיפים בביצוע</small></div><div><b>{{ counts['next'] }}</b><small>הבאים בתור</small></div><div><b>{{ counts['stalled'] }}</b><small>נעצרו</small></div><div><b>{{ counts['done'] }}</b><small>שולמו במלואם</small></div>{% endif %}
 {% if invoices[0]['index_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['index_cum']) }}</b><small>הצמדות למדד, מצטבר ₪</small></div><div><b>{{ '{:,.0f}'.format(invoices[0]['index_month']) }}</b><small>הצמדות החודש ₪</small></div>{% endif %}</div>
 <p class="note" style="margin:6px 0 0">{% if invoices[0]['index_cum'] is not none %}המצטבר למעלה הוא במחירי החוזה, בלי הצמדות{% if invoices[0]['pay_cum'] is not none %}. לתשלום מצטבר לפי החשבון, לפני מע"מ: {{ '{:,.0f}'.format(invoices[0]['pay_cum']) }} ₪{% endif %}.{% else %}המצטבר הוא במחירי החוזה, בלי הצמדות. כדי לראות כאן את ההצמדות, העלו שוב את החשבון הזה (הוא יוחלף).{% endif %}</p></div>{% endif %}
-{% if due %}<p style="background:#FEF0E6;border-radius:12px;padding:10px 14px;font-weight:600;margin:0">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}. החשבון תמיד מתייחס לחודש הקלנדרי הקודם, ומועלה אחרי ה-{{ due_day }} בחודש.</p>{% endif %}
+{{ due }}{% if due %}<p class="note" style="margin:-4px 0 0">החשבון תמיד מתייחס לחודש הקלנדרי הקודם, וצריך להתקבל עד ה-{{ due_day }} בחודש.</p>{% endif %}
 <form method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
 <div class="box"><h3>מה נקלט</h3><div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
 {% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2 mute">אין לוח זמנים</span>{% endfor %}</div>
-{% if check %}<p style="margin:6px 0 0;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{{ '✓ אין חודש חסר' if check.ok else 'יש חשבונות לבדיקה' }} · <a href="#check-h">בקרת קליטה</a></p>{% endif %}
+{% if check %}<p style="margin:6px 0 0;font-weight:600;color:{{ '#8E1616' if late else '#1E7A46' if check.ok else '#B54708' }}">{{ 'חסר בטבלה: ' ~ late|map(attribute='month')|join(', ') if late else '✓ אין חודש חסר' if check.ok else 'יש חשבונות לבדיקה' }} · <a href="#check-h">בקרת קליטה</a></p>{% endif %}
 <p class="note" style="margin:6px 0 0">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p></div>
 </div></div>
 {% if check %}
 <h2 id="check-h">בקרת קליטה לפי חודשים</h2>
-<p style="margin:0 0 8px;font-weight:600;color:{{ '#1E7A46' if check.ok else '#B54708' }}">{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו ואין חודש חסר. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: אין חודש חסר, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
+<p style="margin:0 0 8px;font-weight:600;color:{{ '#8E1616' if late else '#1E7A46' if check.ok else '#B54708' }}">{% if late %}חסר בטבלה: {% for x in late %}{{ x.month }}{{ ', ' if not loop.last }}{% endfor %}. {% endif %}{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו{{ ' ואין חודש חסר' if not late }}. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: {{ 'אין חודש חסר ביניהם' if late else 'אין חודש חסר' }}, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
 <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:0.875rem;background:#fff;white-space:nowrap">
 <thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>הצמדות החודש</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
+{% for x in late|reverse %}<tr style="background:#FDE7E7;color:#8E1616;font-weight:700"><td>{{ x.month }}</td><td colspan="7">לא התקבל עד {{ x.due }}</td></tr>{% endfor %}
 {% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.index) if r.index is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓ להעלות שוב להשוואה{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 <details style="margin:10px 0"><summary>אחוז ששולם לפי פרק וחודש</summary>
@@ -16363,7 +16409,7 @@ def site_payments(site_id):
 </tbody></table></div></details>
 {% endif %}
 </div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
-                pending=pending, first_time=first_time, due=invoice_due(site_id), due_day=INVOICE_DUE_DAY, check=check,
+                pending=pending, first_time=first_time, due=invoice_banner(site_id, current_contact()), late=(invoice_alert(site_id) or {}).get('late', []), due_day=INVOICE_DUE_DAY, check=check,
                 refine=bool(approved_history(site_id)), refine_waits=refine_waiting(site_id))
 
 
@@ -16591,10 +16637,10 @@ def is_record(t):
 
 
 def send_process_reminder(site_id, today=None):
-    """Once a month, from the 10th, when the previous month's invoice is in: a message to the site's supervisors with
+    """Once a month, after the invoice deadline, when the previous month's invoice is in: a message to the site's supervisors with
     the next processes and how many open tasks each one's topic has, to check them before the work gets there."""
     today = today or dt.date.today()
-    if today.day < INVOICE_DUE_DAY or invoice_due(site_id, today):
+    if today.day <= INVOICE_DUE_DAY or invoice_due(site_id, today):
         return False
     key = f"process_reminder:{site_id}:{today.strftime('%Y-%m')}"
     if db().execute("SELECT 1 FROM app_settings WHERE key=?", (key,)).fetchone():
@@ -17378,7 +17424,7 @@ def plan_vs_paid_page(site_id):
 <div class="rem">{% if p.n_tasks %}{{ p.n_tasks ~ ' משימות פתוחות' if p.n_tasks > 1 else 'משימה פתוחה אחת' }} בנושא {{ p.topics|join(', ') }}:<ul>{% for t in p.tasks %}<li>{{ t['text'] }}{% if t['status'] in ('לידיעה', 'למעקב') %} <span class="c2">{{ t['status'] }}</span>{% endif %}</li>{% endfor %}</ul>{% elif p.topics %}<span class="cl" title="{{ p.topics|join(', ') }}">אין משימות פתוחות בנושא {{ p.topics|join(', ') }}.</span>{% else %}לא נמצא נושא בפרוטוקולים שמקושר לפרק הזה.{% endif %}
 {% if p.n_records %}<div class="rec"><b>לפני הביצוע, החלטות ולידיעה{% if p.mains %} ({{ p.mains|join(', ') }}){% endif %}: {{ p.n_records }}</b><ul>{% for t in p.records[:2] %}<li><span class="c2">{{ t['status'] if t['status'] in ('החלטה', 'לידיעה') else 'החלטה' }}</span> {{ (t['closed_at'] or t['created_at'] or '')[:10]|ddmmyy }} {{ t['text'] }}</li>{% endfor %}</ul>{% if p.n_records > 2 %}<a href="{{ url_for('recipient_file', site_id=s['id']) }}">כל ההחלטות באינדקס</a>{% endif %}</div>{% endif %}</div></div></div>
 {% else %}<p class="note">אין תהליך שמתקרב לפי החשבון האחרון.</p>{% endfor %}
-<p class="note" style="margin:8px 0 0">ב-10 בכל חודש, אחרי שהחשבון של החודש הקודם הועלה, הרשימה הזאת נשלחת כתזכורת למפקח.</p></div></div>
+<p class="note" style="margin:8px 0 0">אחרי ה-5 בכל חודש, כשהחשבון של החודש הקודם כבר הועלה, הרשימה הזאת נשלחת כתזכורת למפקח.</p></div></div>
 {% endif %}
 </div>""", s=s, pvp=pvp, procs=procs, curve=curve, headline=plan_headline(pvp))
 
@@ -17718,7 +17764,7 @@ def supervisor_board(site_id):
 <p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('site_view', site_id=s['id']) }}">ללוח הבקרה של האתר</a></p>
 {% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if chapters_wait %}<a href="{{ url_for('site_payments', site_id=s['id']) }}#approve-h" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש לאשר את החלוקה של החשבון לפרקים, כדי שישמש בניבוי<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
-{% if due %}<a href="{{ url_for('site_payments', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש להעלות את החשבון של {{ due[5:] }}/{{ due[:4] }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">להעלאה</span></a>
+{% if due %}{{ due }}
 {% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
 <div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
 
@@ -17754,7 +17800,7 @@ def supervisor_board(site_id):
 {% if c.missed %}<div class="chips2"><small class="note">נתקעו ולא נצפו:</small>{% for t in c.missed[:6] %}<span class="c2 hot">{{ t }}</span>{% endfor %}{% if c.missed|length > 6 %}<small class="note">ועוד {{ c.missed|length - 6 }}</small>{% endif %}</div>{% endif %}</div></div>{% endfor %}</div>
 {% else %}<p class="note">צריך לפחות {{ min_hist + 1 }} פרוטוקולים מאותו סוג כדי לבדוק.</p>{% endif %}
 </div>""", s=s, tiles=tiles, crit=crit, crit_shown=BOARD_CRITICAL_SHOWN, crit_seen=CRITICAL_SEEN,
-                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, trades_n=len(trades_waiting(site_id)), awaiting=awaiting, watch=watch, chapters_wait=chapters_wait, due=invoice_due(site_id),
+                crit_merges=CRITICAL_MERGES, party_links=party_links, fc=fc, trades_n=len(trades_waiting(site_id)), awaiting=awaiting, watch=watch, chapters_wait=chapters_wait, due=invoice_banner(site_id, current_contact()),
                 min_hist=BOARD_MIN_HISTORY)
 
 
@@ -18091,7 +18137,7 @@ def with_busy(groups):
     return groups
 
 
-SITE_TODAY_TPL = TODAY_TPL + """<div class="cw">
+SITE_TODAY_TPL = TODAY_TPL + """<div class="cw">{{ invoice_alert }}
 <div class="td-head"><span class="sum">{{ summary }}</span>{% if board_url %}<a href="{{ board_url }}" style="margin-inline-start:auto">לוח בקרה מפקח<span class="wide"> (ניבוי ובדיקתו)</span></a>{% endif %}</div>
 {% if scene_html %}<style>@media (max-width:999px){.home .hs,.home .hm,.home .rest{display:contents}.home .dates{order:-1}.home .sc{order:0}.home .scp{order:1}.home .acts{order:2}.home .rest>.tg{order:9}
 {% for g in full if g.key not in first and g.key not in dates %}.home #g-{{ g.key }}{order:{{ loop.index + 2 }}}{% endfor %}}</style>
@@ -18225,7 +18271,7 @@ def site_today(site_id):
         scene, near = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
     act = sum(g["n"] for g in groups if g["key"] in ("approve", "plans", "reminders", "late", "returned", "untreated"))
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
-    return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, dates=TODAY_DATES, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE,
+    return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, dates=TODAY_DATES, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE, invoice_alert=invoice_banner(site_id, me),
                 scene_html=scene, near_html=near, beside=TODAY_UNDER_SCENE, can_mark=manage and not me["is_guest"],
                 board_url=url_for("supervisor_board", site_id=site_id) if manage else "")
 
