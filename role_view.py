@@ -8,7 +8,7 @@ core = None  # the application module, set by register()
 
 WHO = {
     "מפקח": "מנהל את האתר במערכת: קולט, מאשר ומעדכן.",
-    "מנהל פרויקט (יזם)": "מנהל הפרויקט מטעם היזם.",
+    "מנהל פרויקט (יזם)": "מנהל הפרויקט מטעם היזם: רואה את כל מה שהמפקח רואה.",
     "מנהל פרויקט (קבלן)": "מנהל הפרויקט או מהנדס הביצוע של הקבלן.",
     "קבלן": "הקבלן המבצע ואנשיו.",
     "מנהל עבודה": "מנהל העבודה של הקבלן.",
@@ -26,8 +26,8 @@ def first_screen(roles, has):
     return "מסך \"היום\"" if "today" in has else "לוח הבקרה של האתר" if "tasks" in has else "\"הפריטים שלי\""
 
 
-def _note(cap, has):
-    if cap == "index" and "tasks_edit" not in has:
+def _note(cap, has, role):
+    if cap == "index" and "tasks_edit" not in has and role != core.PM_DEV:
         return "רק מה שנוגע לתפקיד או לאדם עצמו"
     if cap == "comment" and "tasks_edit" not in has:
         return "רק במשימה שמשויכת לאדם. ההערה נשלחת למפקח"
@@ -40,7 +40,7 @@ def abilities(role, site_id):
     """{"first": the first screen, "see": [(switch, label, on, note)], "do": [(switch, label, on, note)]}"""
     has = role_caps.caps_of(role, site_id)
     return {"first": first_screen({role}, has),
-            **{kind: [(c, label, c in has, _note(c, has)) for c, label in rows] for kind, rows in (("see", role_caps.SEE), ("do", role_caps.DO))}}
+            **{kind: [(c, label, c in has, _note(c, has, role)) for c, label in rows] for kind, rows in (("see", role_caps.SEE), ("do", role_caps.DO))}}
 
 
 def in_short(role, site_id):

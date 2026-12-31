@@ -99,8 +99,9 @@ class HomeBuildings(AppTestCase):
         self.assertEqual(c.post(f"/tasks/{self.task}/blocks", data={"value": "1"}).status_code, 403)
         for url in set(re.findall(r'<(?:main).*', pm, re.S)[0:1] and re.findall(r'href="(/sites/1[^"#]*|/tasks/\d+)', pm)):
             self.assertLess(c.get(url.replace("&amp;", "&")).status_code, 400, url)  # no link to a page closed to them
-        self.assertEqual(c.get("/sites/1/payments").status_code, 403)
-        self.assertEqual(c.get("/sites/1/plan-vs-paid").status_code, 403)
+        self.assertEqual(c.get("/sites/1/payments").status_code, 200)  # sees what the supervisor sees (31.12.2026)
+        self.assertEqual(c.get("/sites/1/plan-vs-paid").status_code, 200)
+        self.assertEqual(c.post("/sites/1/payments", data={}).status_code, 403)
 
     def test_a_site_without_invoices_has_the_page_without_the_drawing(self):
         with A.app.app_context():

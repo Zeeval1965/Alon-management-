@@ -3781,6 +3781,12 @@ def is_task_manager(contact, site_id):
     return role_caps.can(contact, "tasks_edit", site_id)
 
 
+def sees_all(contact, site_id):
+    """Sees everything the supervisor sees on this site: whoever may change its tasks, and the developer's project
+    manager, who changes nothing (the user, 31.12.2026)."""
+    return is_task_manager(contact, site_id) or contact is not None and PM_DEV in _roles_cached(contact, site_id)
+
+
 def sees_home(contact, site_id):
     """Opens the site's home ("היום") and the full bar: by default whoever runs the site, and the project managers of the
     developer (decided 21.12.2026) and of the contractor (29.12.2026), who change nothing."""
@@ -4063,6 +4069,8 @@ def access_decision(me, endpoint, view_args, method):
         return None  # a person always reads their own task
     if endpoint == "plan_upload":  # a planner uploads in the disciplines assigned to them, and nothing more
         return None if plan_docs.upload_disciplines(me, site_id) != [] else 403
+    if endpoint == "next_meeting_view" and method != "POST" and role_caps.can(me, "tasks", site_id) and sees_all(me, site_id):
+        return None  # an agenda to read and print
     write = method == "POST" or endpoint in MANAGER_PAGES and endpoint not in role_caps.READ
     if not role_caps.can(me, role_caps.cap_of(endpoint, section, write), site_id):
         return 403
@@ -4961,7 +4969,7 @@ def _index_of(files, who):
 
 def _index_files(site_id, me):
     files = recipient_files(site_id)
-    return files if is_task_manager(me, site_id) else _mine_only(files, me)
+    return files if sees_all(me, site_id) else _mine_only(files, me)
 
 
 @app.route("/tasks/<int:task_id>/main-topic", methods=["POST"])
@@ -8799,6 +8807,8 @@ ROLE_GUIDES = {
         ("index", "אינדקס החלטות: כל ההחלטות והסעיפים לידיעה, לפי גורם."),
         ("protocols", "פרוטוקולים: כל הפרוטוקולים שפורסמו באתר, לקריאה."),
         ("supervision", "פיקוח: דוחות הפיקוח."),
+        ("money", "ביצוע וכסף: חשבונות חודשיים, לוח זמנים ומפת בניינים, לקריאה."),
+        ("board", "לוח בקרה מפקח: נושאים בסיכון, משימות קריטיות, ומי צריך לטפל."),
         ("plans", "תוכניות: הגרסאות האחרונות לפי מקצוע."),
     ]),
     "contractor": ("קבלן", [
@@ -11474,7 +11484,7 @@ def site_view(site_id):
                                            returned_ids, topic_cards)
     # Who holds the ball: per party (organisation, else person), what is open with them and for how long.
     holders, held = ball_holders(site_id, open_t), ball_days(open_t)
-    ball_cards = ball_critical(site_id, open_t, holders, seen) if can_manage else []
+    ball_cards = ball_critical(site_id, open_t, holders, seen) if sees_all(me, site_id) else []
     who = (request.args.get("who") or "").strip()
     for c in ball_cards:
         c["on"] = c["key"] == who
@@ -11558,12 +11568,12 @@ def site_view(site_id):
 {% else %}<p class="note">אין נושאים עם משימות פתוחות.</p>{% endif %}
 {% if quiet_cards %}<details class="more"><summary>נושאים בלי פתוחות ({{ quiet_cards|length }})</summary><div class="topics">{% for c in quiet_cards %}{{ tcard(c) }}{% endfor %}</div></details>{% endif %}
 </section>{% endif %}
-{% if can_manage %}<section aria-labelledby="week-h"><h2 id="week-h">יעדים השבוע <span class="note">משימות פתוחות שהיעד שלהן ב-7 הימים הקרובים · <a href="{{ url_for('next_meeting_view', site_id=s['id']) }}"><b>הכנה לישיבה הבאה ←</b></a></span></h2>
+{% if see_all %}<section aria-labelledby="week-h"><h2 id="week-h">יעדים השבוע <span class="note">משימות פתוחות שהיעד שלהן ב-7 הימים הקרובים · <a href="{{ url_for('next_meeting_view', site_id=s['id']) }}"><b>הכנה לישיבה הבאה ←</b></a></span></h2>
 {% if week %}<div class="panel" style="padding:4px 14px">{% for r in week[:8] %}<div class="crow"><span class="ctext">{{ task_line(r.t) }}{% if r.topic %} <small class="note">· {{ r.topic }}</small>{% endif %}{% if r.who %} <small class="note">· {{ r.who }}</small>{% endif %}</span><span class="wchips"><span class="wchip cool">{{ r.state }} · {{ r.when }}</span></span></div>{% endfor %}
 {% if week|length > 8 %}<p class="note" style="margin:6px 0"><a href="{{ url_for('next_meeting_view', site_id=s['id']) }}">עוד {{ week|length - 8 }} בסדר היום לישיבה הבאה</a></p>{% endif %}</div>
 {% else %}<p class="note">אין משימות פתוחות עם יעד ב-7 הימים הקרובים.</p>{% endif %}
 </section>{% endif %}
-{% if can_manage %}<section aria-labelledby="ball-h"><h2 id="ball-h">מי צריך לטפל <span class="note">משימות קריטיות, הישנה ביותר קודם</span></h2>
+{% if see_all %}<section aria-labelledby="ball-h"><h2 id="ball-h">מי צריך לטפל <span class="note">משימות קריטיות, הישנה ביותר קודם</span></h2>
 <p class="note" style="margin:0 0 8px">קריטית: הופיעה ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליה {{ crit_merges }} משימות או יותר.</p>
 {% macro party(c) %}<div class="party{% if c.on %} on{% endif %}"><h3><a href="{{ c.url }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.key }}</a>{% if c.role %} <small>{{ c.role }}</small>{% endif %} <small>· {{ c.rows|length }} קריטיות</small></h3>
 {% for r in c.rows %}{% set x = r.show %}<div class="critr"><div class="btop"><span class="btitle"><a href="{{ x.url or url_for('task_view', task_id=r.t['id'], next=url_for('site_view', site_id=s['id'])) }}">{{ x.title }}</a>{% if x.topic %} <small>· {{ x.topic }}</small>{% endif %}</span>
@@ -11907,7 +11917,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
         attachable={t["id"] for t in latest_tasks if _can_edit_task_files(current_contact(), t)},
         open_attachments=task_attachments_map([t["id"] for t in open_t]),
         open_attachable={t["id"] for t in open_t if _can_edit_task_files(current_contact(), t)},
-        can_manage=can_manage, week=week_targets(site_id) if can_manage else [], rubric_of=rubric_of, worker_first=worker_first, awaiting=awaiting, invoice_wanted=invoice_wanted, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
+        can_manage=can_manage, see_all=sees_all(me, site_id), week=week_targets(site_id) if sees_all(me, site_id) else [], rubric_of=rubric_of, worker_first=worker_first, awaiting=awaiting, invoice_wanted=invoice_wanted, published_notice=published_notice, dash_tasks=dash_tasks, dash_limit=DASHBOARD_PIN_LIMIT,
         waiting=waiting, filter_links=filter_links, f=f, topic_open_n=len(in_topic),
         topic_rest=sorted((t for t in tasks if topic and picked.get(t["id"]) == topic and t["id"] not in {o["id"] for o in open_t}),
                           key=lambda t: (t["closed_at"] or t["created_at"] or "", t["id"]), reverse=True),
@@ -17654,7 +17664,7 @@ def week_targets(site_id, today=None):
 def next_meeting_view(site_id):
     """הכנה לישיבה הבאה: an agenda by topic of what to raise, ready to print."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    if not is_task_manager(current_contact(), site_id):
+    if not sees_all(current_contact(), site_id):
         abort(403)
     agenda, counts = meeting_agenda(site_id)
     last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchone()[0]
@@ -18253,13 +18263,13 @@ def site_today(site_id):
     if pos:
         groups.insert(1, {"key": "behind", "title": "פרקים בפיגור", "why": f"מול לוח הזמנים החוזי, לפי חשבון {pos['month']}",
                           "rows": [], "n": len(pos["behind"]), "more_label": "פירוט",
-                          "more_url": url_for("plan_vs_paid_page", site_id=site_id) if manage else "",
+                          "more_url": url_for("plan_vs_paid_page", site_id=site_id) if may_open(me, site_id, "plan_vs_paid_page") else "",
                           "links": [{"name": c, "hot": months_words(n) if n else "עוד לא התחיל"} for c, n in pos["behind"]]})
     last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchone()[0]
     docs = [("הכנה לישיבה הבאה", "next_meeting_view"), ("דוחות פיקוח", "supervision_view"), ("תוכניות", "plans_view"),
             ("סיכומי נושא", "topic_summaries_view"), ("מפת בניינים", "building_map_page")]
     links = [{"name": n, "url": url_for(e, site_id=site_id)} for n, e in docs if may_open(me, site_id, e)
-             and (manage or e not in ("next_meeting_view", "building_map_page"))]
+             and (e != "next_meeting_view" or sees_all(me, site_id))]
     groups.append({"key": "docs", "title": "ישיבות, דוחות ותוכניות", "why": f"הפרוטוקול האחרון: {_ddmmyy_dot(last)}" if last else "",
                    "rows": [], "links": links, "n": 0, "more_url": "", "plain": True})
     sc = home_scene(site_id)
@@ -18273,7 +18283,7 @@ def site_today(site_id):
     summary = f"{s['name']} · {act} דברים לטפל בהם" if act else f"{s['name']} · אין דברים דחופים"
     return page("היום", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, dates=TODAY_DATES, shown=TODAY_BESIDE if scene else TODAY_SHOWN, summary=summary, noone=BALL_NOONE, invoice_alert=invoice_banner(site_id, me),
                 scene_html=scene, near_html=near, beside=TODAY_UNDER_SCENE, can_mark=manage and not me["is_guest"],
-                board_url=url_for("supervisor_board", site_id=site_id) if manage else "")
+                board_url=url_for("supervisor_board", site_id=site_id) if may_open(me, site_id, "supervisor_board") else "")
 
 
 def admin_today_groups(me, today=None):
