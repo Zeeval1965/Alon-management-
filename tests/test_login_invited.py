@@ -42,11 +42,19 @@ class LoginInvitedTests(AppTestCase):
 
     def test_a_chosen_password_is_exact(self):
         self.person("old@test", 0)
-        self.assertEqual(self.enter("old@test", PW).status_code, 302)
-        for pw in (PW.upper(), PW + " ", "סיסמה: " + PW):
+        for pw in (PW, PW + " ", "\u200f" + PW):  # what cannot be seen in the field does not count
+            self.assertEqual(self.enter("old@test", pw).status_code, 302, repr(pw))
+        for pw in (PW.upper(), PW.capitalize(), "סיסמה: " + PW, PW + "x"):
             self.assertEqual(self.enter("old@test", pw).status_code, 200, repr(pw))
 
     def test_same_address_twice_in_different_case(self):
         self.person("Twice@test", 0, None)
         self.person("twice@test", 1)
         self.assertEqual(self.enter("twice@test", PW).status_code, 302)
+
+    def test_choosing_a_password_keeps_no_unseen_space(self):
+        c = A.app.test_client()
+        c.post("/login", data={"email": "new@test", "password": PW})
+        c.post("/change-password", data={"new": "MyOwnPass1 ", "again": "MyOwnPass1"})
+        self.assertEqual(self.enter("new@test", "MyOwnPass1").status_code, 302)
+        self.assertEqual(self.enter("new@test", PW).status_code, 200)

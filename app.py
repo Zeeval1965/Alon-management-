@@ -4441,7 +4441,7 @@ def typed_clean(text):
 
 def first_password_ok(row, typed):
     """A first password, made by temp_password in small letters only: also accepted when it was copied with its caption or
-    invisible marks, or when the keyboard made letters capital. A password a person chose is compared exactly."""
+    invisible marks, or when the keyboard made letters capital. A password a person chose is taken without the marks and the spaces around it only."""
     pw = typed_clean(typed)
     return any(check_password_hash(row["password_hash"], x)
                for x in dict.fromkeys((pw, pw.lower(), pw.split(":")[-1].strip().lower())) if x)
@@ -4456,8 +4456,9 @@ def login():
         # two contacts may hold one address in different letter case: the one with a login is meant
         row = db().execute("SELECT * FROM contacts WHERE lower(trim(email))=? ORDER BY password_hash IS NULL, id", (email,)).fetchone()
         ok = row and row["password_hash"] and check_password_hash(row["password_hash"], pw)
-        if not ok and row and row["password_hash"] and row["must_change_password"]:
-            ok = first_password_ok(row, pw)
+        if not ok and row and row["password_hash"]:
+            ok = first_password_ok(row, pw) if row["must_change_password"] else \
+                typed_clean(pw) != pw and check_password_hash(row["password_hash"], typed_clean(pw))
         if ok:
             start_session(row["id"])
             if row["must_change_password"]:
@@ -9299,7 +9300,7 @@ def change_password():
     error = ""
     forced = bool(me["must_change_password"])
     if request.method == "POST":
-        new, again = request.form.get("new") or "", request.form.get("again") or ""
+        new, again = typed_clean(request.form.get("new")), typed_clean(request.form.get("again"))  # no unseen space is saved
         if not forced and not check_password_hash(me["password_hash"] or "", request.form.get("current") or ""):
             error = "הסיסמה הנוכחית שגויה"
         elif len(new) < PASSWORD_MIN:
@@ -9318,10 +9319,11 @@ def change_password():
 {% if forced %}<p class="note">נכנסת עם סיסמה זמנית. לפני שממשיכים, בחר סיסמה משלך.</p>{% endif %}
 {% if error %}<p class="flash">{{ error }}</p>{% endif %}
 <form method="post" class="panel" style="max-width:420px;display:flex;flex-direction:column;gap:10px">
+<input type="text" name="username" value="{{ email }}" autocomplete="username" readonly hidden>{# so the browser replaces the saved password of this address instead of filling in the old one #}
 {% if not forced %}<label>הסיסמה הנוכחית <input name="current" type="password" required autocomplete="current-password"></label>{% endif %}
 <label>סיסמה חדשה ({{ pw_min }} תווים לפחות) <input name="new" type="password" required minlength="{{ pw_min }}" autocomplete="new-password"></label>
 <label>שוב, לאימות <input name="again" type="password" required minlength="{{ pw_min }}" autocomplete="new-password"></label>
-<button>שמירה</button></form>""", forced=forced, error=error, pw_min=PASSWORD_MIN)
+<button>שמירה</button></form>""", forced=forced, error=error, pw_min=PASSWORD_MIN, email=me["email"])
 
 
 @app.route("/contacts/bulk-delete", methods=["POST"])
