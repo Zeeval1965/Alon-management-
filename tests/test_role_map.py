@@ -1,6 +1,8 @@
 """Fixed roles (PR 6): the developer's project manager sees and approves like the supervisor, on their own
 sites only; the contractor's project manager and the foreman see like the contractor; professions are
 consultants; free-text role names move to fixed roles only after the administrator approves the preview."""
+from unittest import mock
+
 from werkzeug.security import generate_password_hash
 
 from test_app import AppTestCase
@@ -52,6 +54,25 @@ class ProjectManagerSiteOnlyTests(AppTestCase):
             self.assertFalse(A.can_approve_protocols(self.pm, 2))
             self.assertFalse(A.is_task_manager(self.pm, 2))
             self.assertFalse(A.is_task_manager(self.pm, 2))
+
+    def test_sees_what_the_supervisor_sees(self):
+        with A.app.test_request_context():
+            see = A.role_caps.SEE_CAPS
+            self.assertEqual(A.role_caps.caps_of(A.PM_DEV) & see, A.role_caps.caps_of("מפקח") & see)
+            self.assertEqual(A.role_caps.caps_of(A.PM_DEV) - see, {"comment", "plans_upload"})
+        c = self.login("pm@test")
+        for path in ("today", "payments", "plan-vs-paid", "building-map", "supervisor-board", "contacts", "next-meeting", "summaries"):
+            r = c.get(f"/sites/1/{path}", follow_redirects=True)
+            self.assertEqual(r.status_code, 200, path)
+        self.assertIn('id="week-h"', c.get("/sites/1").get_data(as_text=True))
+        with A.app.test_request_context():
+            files = {"קבלן": {"decisions": [{"id": 1, "contacts": [], "orgs": [], "roles": []}], "info": [], "docs": [], "roles": {}}}
+            with mock.patch.object(A, "recipient_files", return_value=files):
+                self.assertEqual(A._index_files(1, self.pm), files)  # the whole index, not only their own
+                self.assertEqual(A._index_files(2, self.pm), {})
+        self.assertEqual(c.post("/sites/1/payments", data={}).status_code, 403)
+        self.assertEqual(c.post("/sites/1/building-map", data={}).status_code, 403)
+        self.assertEqual(c.get("/sites/2/payments").status_code, 403)
 
     def test_pages(self):
         c = self.login("pm@test")

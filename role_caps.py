@@ -42,6 +42,7 @@ DO = [
 ]
 LABEL = dict(SEE + DO)
 ALL = tuple(LABEL)
+SEE_CAPS = {c for c, _ in SEE}
 # what a switch cannot work without: turning it on turns these on, turning one of these off turns it off
 NEEDS = {
     "drafts": ("protocols",), "today": ("tasks",), "board": ("tasks",), "emails": ("contacts",), "phones": ("contacts",),
@@ -77,7 +78,10 @@ def cap_of(endpoint, section, write):
 
 
 def default(role, cap, site_id=None):
-    """Before any switch: the site's older rule when one is given and kept, else the code's."""
+    """Before any switch: the site's older rule when one is given and kept, else the code's. The developer's project
+    manager sees what the supervisor sees (the user, 31.12.2026); what they may change stays their own."""
+    if role == core.PM_DEV and cap in SEE_CAPS:
+        role = "מפקח"
     read, write = core.role_sections(role, site_id=site_id), core.role_sections(role, True, site_id)
     if cap == "comment":
         return True
@@ -88,7 +92,7 @@ def default(role, cap, site_id=None):
     if cap == "today":
         return "tasks" in write or role in core.HOME_ROLES
     if cap == "drafts":
-        return "protocols" in write or (role == core.PM_DEV and "protocols" in read)
+        return "protocols" in write
     if cap == "emails":
         return role in core.EMAIL_ROLES
     if cap == "phones":

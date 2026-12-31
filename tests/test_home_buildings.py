@@ -1,5 +1,6 @@
 """The home page and the bar approved on 21.12.2026: both buildings floor by floor, what waits for the coming floor, the
 position against the schedule for everyone who signs in, the same information for the developer's project manager."""
+import datetime as dt
 import re
 from test_app import AppTestCase
 from test_floor_link import add_task, two_buildings
@@ -46,9 +47,9 @@ class HomeBuildings(AppTestCase):
 
     def test_buildings_and_what_waits_for_the_next_floor(self):
         h = self._home("sup@test")
-        for x in ("התבור 44", "התבור 46", "נבנה כלפי מעלה", "נבנה כלפי מטה", "בביצוע: קומה 1 · הבאה: קומה 2"):
+        for x in ("התבור 44", "התבור 46", "נבנה כלפי מעלה", "נבנה כלפי מטה", "הבאה: קומה 2"):
             self.assertIn(x, h)
-        near = h[h.index('id="near-h"'):h.index('id="sc-pick"')]
+        near = h[h.index('id="near-h"'):h.index('id="bld"')]
         self.assertIn("שינוי קוטר זיון", near)      # one floor ahead
         self.assertIn("לאשר תבניות", near)
         self.assertNotIn("הגבהת שטור", near)        # the roof is not near yet: only on a tap on the roof
@@ -72,8 +73,7 @@ class HomeBuildings(AppTestCase):
     def test_bar_counts_match_the_page(self):
         bar = self._bar(self._home("sup@test"))
         self.assertRegex(bar, "מקדימים|מאחרים|לפי לוח הזמנים")
-        self.assertIn("1 משימה באיחור", bar)
-        self.assertIn("1 החלטה לשלב הקרוב", bar)
+        self.assertNotIn("באיחור", bar)  # the first card says it, right below
         self.assertNotIn("₪", bar)
 
     def test_general_home_shows_the_position_in_the_sites_table_not_in_the_bar(self):
@@ -91,7 +91,7 @@ class HomeBuildings(AppTestCase):
     def test_project_manager_sees_the_same_and_changes_nothing(self):
         sup, pm = self._home("sup@test"), self._home("pm@test")
         self.assertEqual(self._bar(sup), self._bar(pm))
-        cut = lambda h: re.sub(r"\s+", " ", h[h.index('id="scene"'):h.index("</section>")] + h[h.index('id="near-h"'):h.index("<template")])
+        cut = lambda h: re.sub(r"\s+", " ", h[h.index('id="near-h"'):h.index('id="g-blocks"')] + h[h.index('id="scene"'):h.index("<template")])
         self.assertEqual(cut(sup), cut(pm))
         self.assertIn("כן, עלולה לעכב", sup)
         self.assertNotIn("כן, עלולה לעכב", pm)
@@ -99,8 +99,9 @@ class HomeBuildings(AppTestCase):
         self.assertEqual(c.post(f"/tasks/{self.task}/blocks", data={"value": "1"}).status_code, 403)
         for url in set(re.findall(r'<(?:main).*', pm, re.S)[0:1] and re.findall(r'href="(/sites/1[^"#]*|/tasks/\d+)', pm)):
             self.assertLess(c.get(url.replace("&amp;", "&")).status_code, 400, url)  # no link to a page closed to them
-        self.assertEqual(c.get("/sites/1/payments").status_code, 403)
-        self.assertEqual(c.get("/sites/1/plan-vs-paid").status_code, 403)
+        self.assertEqual(c.get("/sites/1/payments").status_code, 200)  # sees what the supervisor sees (31.12.2026)
+        self.assertEqual(c.get("/sites/1/plan-vs-paid").status_code, 200)
+        self.assertEqual(c.post("/sites/1/payments", data={}).status_code, 403)
 
     def test_a_site_without_invoices_has_the_page_without_the_drawing(self):
         with A.app.app_context():
@@ -110,7 +111,7 @@ class HomeBuildings(AppTestCase):
         h = self._home("sup@test")
         self.assertNotIn('id="scene"', h)
         self.assertIn("באיחור", h)
-        self.assertIn("1 משימה באיחור", self._bar(h))
+        self.assertIn("1 באיחור", h)
 
     def test_invoices_without_a_schedule(self):
         with A.app.app_context():
@@ -123,7 +124,7 @@ class HomeBuildings(AppTestCase):
     def test_marked_task_leads_the_floor(self):
         self.login("sup@test").post(f"/tasks/{self.task}/blocks", data={"value": "1"})
         h = self._home("pm@test")
-        near = h[h.index('id="near-h"'):h.index('id="sc-pick"')]
+        near = h[h.index('id="near-h"'):h.index('id="g-blocks"')]
         self.assertLess(near.index("לאשר תבניות"), near.index("שינוי קוטר זיון"))
         self.assertIn("עלולה לעכב</span>", near)
 
@@ -132,19 +133,39 @@ class HomeBuildings(AppTestCase):
         bar = self._bar(self.login("cons@test").get("/desk").get_data(as_text=True))
         self.assertRegex(bar, "(מקדימים|מאחרים|לפי לוח הזמנים).* לפי חשבון 11/2026")
 
-    def test_two_columns_building_under_building(self):
-        """Approved 22.12.2026: tasks beside the drawing, each building with its own ground, empty groups a line each."""
+    def test_the_main_screen_order_and_each_building_under_the_other(self):
+        """The user, 31.12.2026: one main screen for the supervisor, with what matters and the forecast near the top."""
         h = self._home("sup@test")
-        side = h[h.index('id="scene"'):h.index('id="near-h"')]
-        scene = side[:side.index("</section>")]
+        for k in ("late", "forecast", "next", "ball", "blocks"):
+            self.assertEqual(1, h.count(f'id="g-{k}"'), k)
+        self.assertIn(".home .cn{order:1}.home .cf{order:2}.home .cx{order:3}", h)  # on a phone: tasks, forecast, what is next
+        self.assertLess(h.index('id="g-next"'), h.index('id="near-h"'))
+        scene = h[h.index('id="scene"'):h.index('id="sc-pick"')]
+        self.assertLess(h.index('<details class="fold" id="bld">'), h.index('id="scene"'))  # the full drawing opens on a press
         self.assertEqual((scene.count('class="bd"'), scene.count('class="grass"')), (2, 2))
         self.assertLess(scene.index('id="fl-44-raft"'), scene.index('id="fl-46-g"'))  # all of 44, then 46
-        acts = h[h.index('class="td acts"'):h.index('class="td rest"', h.index('class="td acts"'))]
-        dates = h[h.index('class="td dates"'):h.index('id="near-h"')]
-        self.assertIn('id="g-late"', dates)  # by due date: before the drawing on a phone, first beside it on a computer
-        self.assertNotIn('id="g-late"', acts)
-        self.assertIn(".home .dates{order:-1}", h)
-        self.assertIn('id="g-ball"', side)  # the short lists go on under the drawing
-        self.assertNotIn('id="g-docs"', acts)
-        self.assertRegex(h, r'<li id="g-returned"[^>]*>חוזרים לטיפול: אין כרגע</li>')
         self.assertIn("b,strong{font-weight:700}", h)  # "bolder" shows a serif Hebrew font on Windows
+
+    def test_the_coming_stage_in_short(self):
+        h = self._home("sup@test")
+        near = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h[h.index('id="near-h"'):h.index('id="bld"')]))
+        self.assertRegex(near, "התבור 44 קרקע הושלמה קומה 1 בביצוע, 80% קומה 2 הבאה")
+        self.assertRegex(near, "התבור 46 קרקע הושלמה מרתף .{0,2}-1.{0,2} בביצוע, 50% מרתף .{0,2}-2.{0,2} הבאה")
+
+    def test_the_forecast_says_why_and_how_often_it_was_right(self):
+        with A.app.app_context():
+            d, day = A.db(), lambda n: (dt.date.today() + dt.timedelta(days=n))
+            t = add_task(d, "לאשר ציוד ללוח החשמל", topic="חשמל", target=day(-2).strftime("%d.%m.%y"))
+            for i in range(6):
+                m = d.execute("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,'ביצוע',?,'published')",
+                              (day(-45 + 7 * i).isoformat(),)).lastrowid
+                target = day(-37 + 7 * i).strftime("%d.%m.%y")
+                d.execute("INSERT INTO task_occurrences(task_id, meeting_id, target) VALUES (?,?,?)", (t, m, target))
+                d.execute("INSERT INTO task_targets(task_id, meeting_id, target_text) VALUES (?,?,?)", (t, m, target))
+            d.commit()
+        for who in ("sup@test", "pm@test", "admin@test"):  # the same for the three
+            h = self._home(who)
+            fc = h[h.index('id="g-forecast"'):h.index("</section>", h.index('id="g-forecast"'))]
+            self.assertIn("לאשר ציוד ללוח החשמל: היעד נדחה 5 פעמים, חוזרת כבר 6 פרוטוקולים.", fc)
+            self.assertIn("בבדיקה על 3 פרוטוקולים קודמים, 100% מהנושאים שנצפו אכן נתקעו", fc)
+            self.assertNotIn("ציון", fc)
