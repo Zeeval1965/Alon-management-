@@ -5,6 +5,7 @@ import secrets
 import json
 import os
 import re
+import unicodedata
 import sqlite3
 import sys
 import tempfile
@@ -4432,16 +4433,31 @@ def site_home_url(me, site_id):
     return url_for("site_today" if home else "site_view", site_id=site_id)
 
 
+def typed_clean(text):
+    """What was typed or pasted, without spaces around it and without the invisible direction marks that come along when
+    copying an English word out of a Hebrew message."""
+    return "".join(ch for ch in text or "" if unicodedata.category(ch) not in ("Cf", "Cc")).strip()
+
+
+def first_password_ok(row, typed):
+    """A first password, made by temp_password in small letters only: also accepted when it was copied with its caption or
+    invisible marks, or when the keyboard made letters capital. A password a person chose is compared exactly."""
+    pw = typed_clean(typed)
+    return any(check_password_hash(row["password_hash"], x)
+               for x in dict.fromkeys((pw, pw.lower(), pw.split(":")[-1].strip().lower())) if x)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    error = ""
+    error = email = ""
     if request.method == "POST":
-        email = (request.form.get("email") or "").strip().lower()
+        email = re.sub(r"^mailto:", "", typed_clean(request.form.get("email")).lower())
         pw = request.form.get("password") or ""
-        row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
+        # two contacts may hold one address in different letter case: the one with a login is meant
+        row = db().execute("SELECT * FROM contacts WHERE lower(trim(email))=? ORDER BY password_hash IS NULL, id", (email,)).fetchone()
         ok = row and row["password_hash"] and check_password_hash(row["password_hash"], pw)
-        if not ok and row and row["password_hash"] and row["must_change_password"] and pw != pw.strip():
-            ok = check_password_hash(row["password_hash"], pw.strip())  # a first password copied with a space around it
+        if not ok and row and row["password_hash"] and row["must_change_password"]:
+            ok = first_password_ok(row, pw)
         if ok:
             start_session(row["id"])
             if row["must_change_password"]:
@@ -4458,10 +4474,14 @@ def login():
             return redirect(url_for("choose_site"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
-        PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}<p style="color:#C62828">{{ error }}</p>
-<form method="post"><input name="email" placeholder="דוא״ל" required>
-<input name="password" type="password" placeholder="סיסמה" required>
-<button>כניסה</button></form>""", error=error, expired=request.args.get("expired") == "1")
+        PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}
+{% if error %}<div role="alert" style="max-width:24rem"><p style="color:#C62828;font-weight:700;margin:0 0 6px">{{ error }}</p>
+<p style="margin:0 0 14px">בכניסה ראשונה הסיסמה היא זו שבהזמנה האחרונה שהתקבלה, באנגלית ובאותיות קטנות. מי שכבר בחר סיסמה נכנס רק איתה. אם זה לא עוזר, מנהל המערכת יכול לשלוח סיסמה חדשה.</p></div>{% endif %}
+<form method="post" style="display:flex;flex-direction:column;gap:12px;max-width:24rem">
+<label>דוא״ל<input name="email" value="{{ email }}" required dir="ltr" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
+<label>סיסמה<input id="pw" name="password" type="password" required dir="ltr" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
+<label style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" style="width:20px;height:20px" onchange="document.getElementById('pw').type=this.checked?'text':'password'">הצגת הסיסמה</label>
+<button style="min-height:44px">כניסה</button></form>""", error=error, email=email, expired=request.args.get("expired") == "1")
 
 
 @app.route("/choose-site")
