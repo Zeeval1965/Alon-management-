@@ -9489,6 +9489,7 @@ input,select,textarea{border-radius:10px}
 table{box-shadow:var(--shadow)}
 td,th{border-color:var(--line)}th{background:var(--gray-light)}
 .flash{border-radius:12px}
+.flash.ok{background:#E7F4EC;color:#1E7A46}
 .lastprot b{color:var(--brand)}
 dialog{border-radius:18px;border-color:transparent}
 button.danger:hover{background:var(--red-light)}
@@ -9554,7 +9555,7 @@ header.top .mark{background:#fff!important;color:#21557F!important}header.top.ge
 {% if strip_bar %}<div class="sbar{{ ' one' if strip_bar|length == 1 }}" role="group" aria-label="מצב האתר">{% for x in strip_bar %}<{{ 'a' if x.url else 'div' }} class="sb {{ x.tone }}"{% if x.url %} href="{{ x.url }}"{% endif %}><b>{{ x.big }}</b><span>{{ x.small }}</span></{{ 'a' if x.url else 'div' }}>{% endfor %}</div>{% endif %}
 {% if crumbs and crumbs|length > 1 %}<nav class="crumbs" aria-label="מיקום">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% elif loop.last %}<span aria-current="page">{{ c[0] }}</span>{% endif %}{% endfor %}</nav>{% endif %}
 <h1>{{ heading or title }}</h1>
-{% for m in get_flashed_messages() %}<p class="flash">{{ m }}</p>{% endfor %}
+{% for m in get_flashed_messages() %}<p class="flash{{ ' ok' if m|string|first == '✓' }}">{{ m }}</p>{% endfor %}
 {{ news_box|safe }}{{ body|safe }}</main></div>
 <script>
 {% if request.method == 'GET' %}(function(){
@@ -16374,6 +16375,7 @@ def site_payments(site_id):
 .pay .box h3{margin:0 0 6px;font-size:1.0625rem}
 .pay .drop{display:block;border:2px dashed #1240e0;border-radius:12px;padding:14px;text-align:center;background:#F5F7FF;margin:0 0 8px}
 .pay .drop input{font-size:1rem;max-width:100%}
+.pay #upload{scroll-margin-top:11rem}.pay .up-top{margin:0 0 10px}@media (max-width:759px){.pay .up-top .btn{display:flex}}@media (min-width:760px){.pay .up-top{display:none}}
 .pay .chips2{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
 .pay .c2{display:inline-block;padding:2px 9px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:0.8125rem;white-space:nowrap}
 .pay .c2.ok{background:#E7F4EC;color:#1E7A46}.pay .c2.hot{background:#FEF0E6;color:#B54708}.pay .c2.mute{background:#F1F2F4;color:#4A5568}
@@ -16405,6 +16407,7 @@ def site_payments(site_id):
 .pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:0.8125rem}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
+<p class="up-top"><a class="btn primary" href="#upload">העלאת חשבון או לוח זמנים</a></p>
 <nav class="btnrow" aria-label="דפי ביצוע וכסף">{% if buildings and not pending %}<a class="btn" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a><a class="btn" href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a>{% endif %}{% if refine %}<a class="btn{{ ' primary' if refine_waits }}" href="{{ url_for('invoice_refine', site_id=s['id']) }}">{{ 'חשבון ' ~ refine_waits[0] ~ ' מחכה לדיוק' if refine_waits else 'דיוק החשבון האחרון' }}</a>{% endif %}<a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
 <div class="grid"><div>
 {% if pending %}
@@ -16438,7 +16441,7 @@ def site_payments(site_id):
 {% if invoices[0]['index_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['index_cum']) }}</b><small>הצמדות למדד, מצטבר ₪</small></div><div><b>{{ '{:,.0f}'.format(invoices[0]['index_month']) }}</b><small>הצמדות החודש ₪</small></div>{% endif %}</div>
 <p class="note" style="margin:6px 0 0">{% if invoices[0]['index_cum'] is not none %}המצטבר למעלה הוא במחירי החוזה, בלי הצמדות{% if invoices[0]['pay_cum'] is not none %}. לתשלום מצטבר לפי החשבון, לפני מע"מ: {{ '{:,.0f}'.format(invoices[0]['pay_cum']) }} ₪{% endif %}.{% else %}המצטבר הוא במחירי החוזה, בלי הצמדות. כדי לראות כאן את ההצמדות, העלו שוב את החשבון הזה (הוא יוחלף).{% endif %}</p></div>{% endif %}
 {{ due }}
-<form method="post" enctype="multipart/form-data">
+<form id="upload" method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
 <div class="box"><h3>מה נקלט</h3><div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
