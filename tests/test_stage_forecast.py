@@ -210,6 +210,16 @@ class PaymentsPageTests(AppTestCase):
     def test_managers_only(self):
         self.assertEqual(self.login("cons@test").get("/sites/1/payments").status_code, 403)
         self.assertEqual(self.login("sup@test").get("/sites/1/payments").status_code, 200)
+        h = self.login("sup@test").get("/sites/1/payments").get_data(as_text=True)
+        self.assertLess(h.index('href="#upload"'), h.index('<form id="upload"'))  # the way to it stands at the top
+
+    def test_done_message_is_green_and_failure_is_red(self):
+        c = self.login("sup@test")
+        for text, ok in (("✓ נשמר", True), ("לא נשמר", False)):
+            with c.session_transaction() as s:
+                s["_flashes"] = [("message", text)]
+            h = c.get("/sites/1/payments").get_data(as_text=True)
+            self.assertIn(f'<p class="flash{" ok" if ok else ""}">{text}</p>', h)
 
     def test_schedule_xml_and_invoice_taken_in(self):
         inv = {"no": 3, "month": "2026-11", "items": [
