@@ -1663,7 +1663,7 @@ class MultiUploadTests(AppTestCase):
         with A.app.app_context():
             A.publish_meeting(mid)
         html = c.get("/sites/1/protocols?on=2026-11-10").get_data(as_text=True)
-        table = html.split('<table class="cards">', 1)[1].split("</table>", 1)[0]
+        table = html.split("<th>זמן הפרסום</th>", 1)[1].split("</table>", 1)[0]  # the drafts stand above it
         self.assertIn("2026-11-10", table)
         self.assertNotIn("2026-11-04", table)
         view = c.get(f"/meetings/{mid}/view").get_data(as_text=True)

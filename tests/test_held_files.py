@@ -79,6 +79,8 @@ class HeldFilesTests(AppTestCase):
 
     def test_page_has_the_bulk_ignore(self):
         rid = self.held()
+        self.assertNotIn("heldbulk", self.page())  # one file has its own button
+        self.held(filename="b.pdf")
         html = self.page()
         self.assertIn('action="/sites/1/held/dismiss"', html)
         self.assertIn(f'name="ids" value="{rid}" form="heldbulk"', html)
@@ -93,3 +95,32 @@ class HeldFilesTests(AppTestCase):
         html = self.page()
         self.assertIn("פגישה נוספת באותו יום", html)
         self.assertIn("קלוט והחלף טיוטה קיימת", html)
+
+
+class WaitingFirstTests(AppTestCase):
+    """What waits for a person stands above the published protocols (the user, 31.12.2026)."""
+    held, page = HeldFilesTests.held, HeldFilesTests.page
+
+    def test_held_file_and_drafts_are_above_the_list(self):
+        rid = self.held()
+        with A.app.app_context():
+            A.db().execute("INSERT INTO meetings(site_id, kind, meeting_date, source_name, status, staged_rows) "
+                           "VALUES (1,'ביצוע','2026-12-10','draft.pdf','draft','[]')")
+            A.db().commit()
+        html = self.page()
+        self.assertLess(html.index(f'id="held-{rid}"'), html.index("הועלו ולא פורסמו"))
+        self.assertLess(html.index("הועלו ולא פורסמו"), html.index("מיון לפי"))
+
+    def test_upload_that_is_held_opens_on_its_card(self):
+        import io
+        from unittest import mock
+
+        def hold(site_id, *_a, **_k):
+            A._save_review({"subject": "", "message_id": "up"}, site_id, "ביצוע", NO_DATE, "x.pdf", b"%PDF-1.4")
+            return []
+        with mock.patch.object(A, "_ingest_pdf", side_effect=hold):
+            r = self.login("admin@test").post("/sites/1/meetings/new", content_type="multipart/form-data",
+                                              data={"kind": "ביצוע", "file": (io.BytesIO(b"%PDF-1.4"), "x.pdf")})
+        rid = self.db_val("SELECT MAX(id) FROM mail_review")
+        self.assertTrue(r.headers["Location"].endswith(f"/sites/1/protocols#held-{rid}"))
+        self.assertNotIn("בתחתית", self.page())
