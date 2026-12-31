@@ -91,7 +91,7 @@ class OneSitePeopleTests(crawl.SiteIsolationTests):
             A.db().execute("INSERT INTO sites(name) VALUES ('אתר שלישי')")
             A.db().commit()
         h, bar = self.bar(self.person("קבלן", second=0))
-        self.assertIn("בית", bar)
+        self.assertIn("ראשי", bar)
         picker = re.search(r'<form class="switch".*?</form>', h, re.S).group(0)
         self.assertIn("בית העמודים", picker)
         self.assertNotIn("אתר שלישי", h)
