@@ -36,6 +36,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              scan_picture_tables, guess_columns)
 import bar_news
 import nav_bar
+import home_status
 import protocols_page
 import mail_fetch
 import tasks_page
@@ -4101,7 +4102,7 @@ def require_access():
         # the list of all sites is the administrator's; anyone else goes home to their own site
         mine = my_sites(me)
         if desk_kind(me):
-            return redirect(url_for("desk"))
+            return redirect(desk_home(me))
         if len(mine) > 1:
             return redirect(url_for("choose_site"))
         if mine:
@@ -4449,7 +4450,7 @@ def login():
             if row["is_admin"]:
                 return redirect(url_for("sites"))
             if desk_kind(row):
-                return redirect(url_for("desk"))
+                return redirect(desk_home(row))
             mine = my_sites(row)
             # one site: straight in; more than one: the person picks the site to open
             if len(mine) == 1:
@@ -4615,6 +4616,15 @@ def _desk_site(me, site_id=None):
     return ids[0] if ids else None
 
 
+def desk_home(me):
+    """Where a contractor's person or a consultant starts: their desk; the project manager of the contractor, on their one
+    site, starts on the site's home, where the project's state is (the user, 31.12.2026), and the desk is in the menu."""
+    sites = my_sites(me)
+    if len(sites) == 1 and sees_home(me, sites[0]["id"]):
+        return url_for("site_today", site_id=sites[0]["id"])
+    return url_for("desk")
+
+
 def _desk_menu(me, kind, site_id):
     """The short menu of option א: בית, המשימות שלי, החלטות ולידיעה, תוכניות (and the progress by floor for the
     contractor). Site screens open on the page's site, else the last one opened."""
@@ -4624,7 +4634,7 @@ def _desk_menu(me, kind, site_id):
     # one site: nowhere to go but their own work, so no "בית"; more than one: בית is the way between them (user, 30.12.2026)
     items = [("בית" if len(my_sites(me)) > 1 else "שולחן העבודה שלי", "desk", None), ("המשימות שלי", "my_items", None)]
     if sid is not None:
-        items.insert(1, ("היום", "site_today", sid))
+        items.insert(0 if len(my_sites(me)) == 1 else 1, ("מצב האתר", "site_today", sid))
     if sid is not None:
         items += [("החלטות במקצוע שלי" if kind == "consultant" else "החלטות ולידיעה", "recipient_file", sid),
                   ("תוכניות", "plans_view", sid)]
@@ -4646,7 +4656,7 @@ def _desk_menu(me, kind, site_id):
         row = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
         title = row["name"] if row is not None else ""
     tabs, more = nav_bar.arrange(side, request.endpoint)
-    return {"tabs": tabs, "more": more, "side_title": title, "home_url": url_for("desk"), "app_admin_url": "", "switch_sites": my_sites(me),
+    return {"tabs": tabs, "more": more, "side_title": title, "home_url": desk_home(me), "app_admin_url": "", "switch_sites": my_sites(me),
             "current_site_id": site_id or sid, "on_site": bool(title)}
 
 
@@ -6029,7 +6039,7 @@ def task_reminder(task_id):
 {% if listed %}<div class="bk">{% for x in listed %}<label class="ck"><input type="checkbox" name="pick" value="{{ x['id'] }}"{% if x['id'] in picked %} checked{% endif %}><span>{{ x['text'] }}<small>{{ x['topic']|ctopic or 'בלי נושא' }} · {{ x['status'] }}{% if x['assignee_text'] %} · {{ x['assignee_text'] }}{% endif %}</small></span></label>{% endfor %}</div>
 {% if v.words %}<label class="ck"><input type="checkbox" name="grow" value="1"{% if v.grow %} checked{% endif %}><span>לצרף לסל גם משימות חדשות על {{ v.words|join(', ') }}<small>אם פרוטוקול הבא יוסיף משימה קשורה, התזכורת תחכה גם לה.</small></span></label>{% endif %}{% endif %}</section>
 <div class="ln"><button class="primary" name="action" value="save">שמירת התזכורת</button>{% if now.set %}<button class="secondary" name="action" value="clear">הסרת התזכורת</button>{% endif %}</div>
-<p class="note" style="margin:0">אם נבחרו גם תאריך וגם סל, התזכורת עולה לפי המוקדם. היא מופיעה במסך הראשי ובלוח הבקרה של האתר.</p>
+<p class="note" style="margin:0">אם נבחרו גם תאריך וגם סל, התזכורת עולה לפי המוקדם. היא מופיעה במסך הראשי.</p>
 </form>""", t=t, s=db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone(), v=v, now=now, back=back, topic=clean_topic(t["topic"]), listed=listed, picked=picked, q=q, closed_n=closed_n,
                 searched=f.get("action") == "search", found_n=f.get("action") == "search" and q and q in v["words"])
 
@@ -6127,7 +6137,7 @@ def task_dash_flag(task_id):
     if not t["dash_flag"]:
         n = db().execute("SELECT COUNT(*) FROM tasks WHERE site_id=? AND dash_flag=1", (t["site_id"],)).fetchone()[0]
         if n >= DASHBOARD_PIN_LIMIT:
-            flash(f"בלוח הבקרה כבר מוצגות {DASHBOARD_PIN_LIMIT} משימות. הסירו אחת כדי להוסיף.")
+            flash(f"במסך הראשי כבר מוצגות {DASHBOARD_PIN_LIMIT} משימות. הסירו אחת כדי להוסיף.")
             return redirect(back)
     db().execute("UPDATE tasks SET dash_flag=CASE WHEN dash_flag=1 THEN 0 ELSE 1 END WHERE id=?", (task_id,))
     db().commit()
@@ -7900,7 +7910,7 @@ def site_search(site_id, embed=False):
 <option {% if kind == 'הכל' %}selected{% endif %}>הכל</option></select></label>
 {% if kind != 'החלטות' %}
 <label>סטטוס <select name="status"><option value="">הכול</option>
-<option value="{{ all_open }}" {% if status == all_open %}selected{% endif %}>כל הפתוחות (כמו בלוח הבקרה)</option>
+<option value="{{ all_open }}" {% if status == all_open %}selected{% endif %}>כל הפתוחות</option>
 {% for st in statuses %}<option value="{{ st }}" {% if st == status %}selected{% endif %}>{{ 'רק בסטטוס "' ~ st ~ '"' if st == 'פתוחה' else st }}</option>{% endfor %}</select></label>
 {% endif %}
 <label>איש קשר <select name="contact"><option value="">הכול</option>
@@ -7911,7 +7921,7 @@ def site_search(site_id, embed=False):
 <input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ direction }}">
 <button>חיפוש</button>
 </form>{% endif %}
-{% if status == 'פתוחה' and kind != 'החלטות' %}<p class="note">מוצגות רק משימות שהסטטוס שלהן "פתוחה". המספר בלוח הבקרה כולל את כל הסטטוסים הפתוחים (בטיפול, מעקב ועוד) ותתי-משימות: <a href="{{ url_for('site_search', site_id=s['id'], status=all_open, topic=topic or None, q=q or None) }}">להצגת כל הפתוחות</a>.</p>{% endif %}
+{% if status == 'פתוחה' and kind != 'החלטות' %}<p class="note">מוצגות רק משימות שהסטטוס שלהן "פתוחה". המספר במסך הראשי כולל את כל הסטטוסים הפתוחים (בטיפול, מעקב ועוד) ותתי-משימות: <a href="{{ url_for('site_search', site_id=s['id'], status=all_open, topic=topic or None, q=q or None) }}">להצגת כל הפתוחות</a>.</p>{% endif %}
 {% if kind == 'החלטות' %}<p class="note">להחלטות הסינון לפי איש קשר מחפש את שמו בנוסח ההחלטה, בנושא או במקור. הסינון לפי סטטוס לא חל עליהן.</p>{% endif %}
 {% if kind != 'הכל' and (shown or active or kind == 'החלטות') %}<p class="note">נמצאו {{ shown|length }} {{ kind }}.</p>{% endif %}
 {% if kind == 'הכל' %}
@@ -7948,7 +7958,7 @@ def site_search(site_id, embed=False):
 <div class="acts"><a href="{{ g.link }}">פתיחת המשימה</a> · <a href="{{ url_for('task_split_view', site_id=s['id'], task_id=g.id) }}" target="_blank" rel="noopener">פיצול</a>{% if can_manage %} · <a href="{{ url_for('task_edit', task_id=g.id, next=request.full_path) }}">עריכה</a>
  · <form method="post" action="{{ url_for('task_cancel', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button onclick="return confirm('למחוק את המשימה מהרשימה? אפשר לשחזר מהמסד.')" style="background:none;border:none;color:#B00020;cursor:pointer;padding:0;font:inherit">מחק</button></form>
 {% if g.parent and is_supervisor %} · <form method="post" action="{{ url_for('task_release', task_id=g.id) }}" style="display:inline"><input type="hidden" name="next" value="{{ request.full_path }}"><button style="background:none;border:none;color:#5B2C91;cursor:pointer;padding:0;font:inherit">שחרר מהמשימה הראשית</button></form>{% endif %}{% endif %}</div>
-{% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=g.id) }}" style="margin:0 0 8px"><input type="hidden" name="next" value="{{ request.full_path }}"><label><input type="checkbox" {% if g.dash %}checked{% endif %} onchange="this.form.submit()"> הצג בלוח הבקרה (דחוף)</label></form>{% endif %}
+{% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=g.id) }}" style="margin:0 0 8px"><input type="hidden" name="next" value="{{ request.full_path }}"><label><input type="checkbox" {% if g.dash %}checked{% endif %} onchange="this.form.submit()"> הצג במסך הראשי (דחוף)</label></form>{% endif %}
 </div>
 <hr style="border:0;border-top:4px solid #E2E8F0;margin:22px 0">
 {% else %}<p>אין משימות.</p>
@@ -9696,7 +9706,7 @@ SIDE_MANAGER_ITEMS = [
 
 SITE_HUB = [
     ("תצוגות", [
-        ("לוח בקרה", "site_view", "המסך הקודם של האתר: כרטיסים, נושאים וכל הפתוחות", None),
+        ("כל נתוני האתר במסך אחד", "site_view", "לוח הבקרה הקודם. העיקר ממנו נמצא במסך הראשי", None),
         ("לוח בקרה מפקח", "supervisor_board", "ניבוי נושאים, בדיקת הניבוי, קריטיות ומי צריך לטפל", None),
         ("פיקוח", "supervision_view", "", None),
     ]),
@@ -9779,7 +9789,8 @@ def hub_groups(hub, me, site_id=None, counts=None):
         for label, endpoint, note, key in items:
             if not may_open(me, site_id, endpoint):
                 continue
-            url = url_for(endpoint, site_id=site_id) if site_id is not None else url_for(endpoint)
+            whole = {"full": 1} if endpoint == "site_view" else {}  # the bare address is the home page
+            url = url_for(endpoint, site_id=site_id, **whole) if site_id is not None else url_for(endpoint)
             links.append({"label": label, "url": url, "note": note, "count": (counts or {}).get(key) if key else None,
                           "endpoint": endpoint})
         if links:
@@ -9879,6 +9890,8 @@ def _side_menu():
                     continue  # whoever approves protocols finds what is left inside the protocols screen
                 if endpoint == "protocol_desk" and not can_approve_protocols(me, site_id):
                     continue
+                if endpoint == "site_view" and sees_home(me, site_id):
+                    continue  # its content is on their home page (the user, 31.12.2026)
                 if endpoint == "site_protocols" and can_approve_protocols(me, site_id):
                     continue  # theirs is the protocols screen
                 if endpoint == "recipient_file" and may_open(me, site_id, "site_search"):
@@ -9900,7 +9913,7 @@ def _side_menu():
         # a page of no site (the admin pages): back to the site last opened, not to the first site
         last = db().execute("SELECT id FROM sites WHERE id=?", (session.get("last_site_id"),)).fetchone()
         # no site opened since signing in: the site choice, never the first site or the one of an earlier sign-in
-        home_url = url_for("site_view", site_id=last["id"]) if last is not None else url_for("choose_site")
+        home_url = site_home_url(me, last["id"]) if last is not None else url_for("choose_site")
     if me["is_admin"]:
         # the administrator's home (option א of the site structure by role): first in the menu, and the logo
         side.insert(len(side) if title else 0, {"group": "", "ep": "sites", "label": "כל האתרים", "url": url_for("sites"), "count": 0})
@@ -10099,7 +10112,7 @@ def page(title, body, **ctx):
     if sid is not None:
         row = db().execute("SELECT id, name FROM sites WHERE id=?", (sid,)).fetchone()
         if row is not None:
-            crumbs.append((row["name"], url_for("site_view", site_id=row["id"])))
+            crumbs.append((row["name"], site_home_url(current_contact(), row["id"])))
     # The site's name is in the top bar: a page title does not repeat it ("התרעות - בית העמודים" -> "התרעות").
     heading = title
     if crumbs and title and title != crumbs[-1][0]:
@@ -11337,7 +11350,12 @@ app.jinja_env.globals["tenant_unit"] = tenant_unit
 
 @app.route("/sites/<int:site_id>")
 def site_view(site_id):
+    """The list of tasks behind a filter (?f=, ?topic=, ?who=...). Whoever has the home page gets it for the bare address, since
+    the dashboard's content is there (the user, 31.12.2026); ?full=1 is the whole former dashboard, linked from "כלים"."""
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    has_home, whole = sees_home(current_contact(), site_id), bool(request.args.get("full"))
+    if has_home and not request.args:
+        return redirect(url_for("site_today", site_id=site_id))
     tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
     # Execution or design: the switch is kept per site for the person until changed; everything on the page follows it.
     work_kind = task_work_kinds(site_id)
@@ -11575,12 +11593,12 @@ def site_view(site_id):
         _ddmmyy_dot(r["meeting_date"]) for r in db().execute(
             "SELECT meeting_date FROM meetings WHERE site_id=? AND status='published' AND published_at >= ? "
             "ORDER BY meeting_date DESC, id DESC", (site_id, week_ago)).fetchall() if r["meeting_date"]]
-    return page(s["name"], """
-{{ invoice_wanted }}
-{% if awaiting %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:var(--brand);color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:1.125rem"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:0.9375rem">לטיפול ←</span></a>{% endif %}
+    return page(s["name"] if whole or not has_home else "רשימת משימות", """
+{% if show_top %}{{ invoice_wanted }}{% endif %}
+{% if awaiting and show_top %}<a class="protmark" href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:var(--brand);color:#fff;border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none;font-weight:700;font-size:1.125rem"><span aria-hidden="true">●</span> {{ 'פרוטוקול חדש ממתין לאישור' if awaiting == 1 else awaiting ~ ' פרוטוקולים חדשים ממתינים לאישור' }} <span style="margin-inline-start:auto;font-weight:400;font-size:0.9375rem">לטיפול ←</span></a>{% endif %}
 {% for d in published_notice %}<p class="protnote" style="background:#E3F0FF;color:#1B4F8C;border-radius:10px;padding:8px 14px;margin:0 0 8px">לידיעה: פרוטוקול {{ d }} פורסם באתר {{ s['name'] }}.</p>{% endfor %}
 {% if kind_links %}<nav class="chips kindsw" aria-label="ביצוע או תכנון">{% for c in kind_links %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }} <b>{{ c.n }}</b></a>{% endfor %}<span class="note">פתוחות לפי סוג העבודה. הבחירה נשמרת לאתר הזה.</span></nav>{% endif %}
-<p class="sumlink" style="margin:0 0 12px"{% if not see_summaries %} hidden{% endif %}><a class="pdfx" href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">סיכומי נושא{% if summaries_n %} <b>&nbsp;{{ summaries_n }}</b>{% endif %}</a> <a class="note" href="#sum-h">האחרונים בתחתית הדף</a></p>
+<p class="sumlink" style="margin:0 0 12px"{% if not see_summaries or not show_top %} hidden{% endif %}><a class="pdfx" href="{{ url_for('topic_summaries_view', site_id=s['id']) }}">סיכומי נושא{% if summaries_n %} <b>&nbsp;{{ summaries_n }}</b>{% endif %}</a> <a class="note" href="#sum-h">האחרונים בתחתית הדף</a></p>
 {% set site_top %}<div class="sitetop"><div class="sitemain">
 {% if site_image %}<div class="hero"><img src="{{ site_image }}" alt="הדמיית הפרויקט"></div>{% endif %}
 {% if topic_cards %}<section aria-labelledby="topic-h"><h2 id="topic-h">נושאים למעקב <span class="note">מהבעייתי ביותר</span>{% if can_manage %} <a class="note" href="{{ url_for('topic_model_view', site_id=s['id']) }}">הצעות לסידור הנושאים</a>{% endif %}</h2>
@@ -11657,8 +11675,8 @@ def site_view(site_id):
 <div class="utext">{{ task_line(t) }}</div>
 {% if can_manage %}<form method="post" action="{{ url_for('task_dash_flag', task_id=t['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}"><button class="secondary">הסר מהלוח</button></form>{% endif %}
 </div>{% endfor %}</div>
-{% elif can_manage %}<p class="note">משימות דחופות: אין משימות דחופות מוצגות. סמנו "הצג בלוח הבקרה" בתוצאות החיפוש (עד {{ dash_limit }}).</p>{% endif %}{% endset %}
-{% if not worker_first %}{{ site_top }}{% endif %}
+{% elif can_manage %}<p class="note">משימות דחופות: אין משימות דחופות מוצגות. סמנו "הצג במסך הראשי" בתוצאות החיפוש (עד {{ dash_limit }}).</p>{% endif %}{% endset %}
+{% if not worker_first and show_top %}{{ site_top }}{% endif %}
 <section aria-labelledby="open-h">
 <div class="otop"><h2 id="open-h">{% if worker_first %}המשימות שלי{% else %}משימות פתוחות{% endif %} <span class="note">{{ shown_n }}{% if shown_sub_n %} · ועוד {{ shown_sub_n }} {{ 'תת-משימה שמוצגת' if shown_sub_n == 1 else 'תתי-משימות שמוצגות' }} בתוך השורה של משימת האב{% endif %}</span></h2><form method="get"><input type="hidden" name="f" value="{{ f }}">מיון לפי <select name="sort">
 <option value="" {% if sort == '' %}selected{% endif %}>דחיפות (ברירת מחדל)</option>
@@ -11696,7 +11714,7 @@ def site_view(site_id):
 {% for t in topic_rest %}<tr><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="משימה" style="width:100%">{{ t['text'] }}{% if seen.get(t['id']) %}{% set a = seen[t['id']] %}<div class="note appear">הופיעה {{ 'בפרוטוקול אחד' if a.count == 1 else 'ב-' ~ a.count ~ ' פרוטוקולים' }}{% if a.first %} · {% if a.first == a.last %}{{ a.first }}{% else %}מ-{{ a.first }} עד {{ a.last }}{% endif %}{% endif %}</div>{% endif %}{{ merged_tree(t['id']) }}</td>
 <td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}{{ a['name'] }}<br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td>
 <td data-label="סטטוס"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>{% if t['closed_at'] %}<br><span class="note">{{ t['closed_at']|ddmmyy }}</span>{% endif %}{% if t['info_for'] %}<br><span class="note">לידיעת {{ t['info_for'] }}</span>{% endif %}</td></tr>{% endfor %}</table></section>{% endif %}
-{% if worker_first %}<details class="more site-about"><summary>על האתר: נושאים, נתונים כלליים ותמונה</summary>{{ site_top }}</details>{% endif %}
+{% if worker_first and show_top %}<details class="more site-about"><summary>על האתר: נושאים, נתונים כלליים ותמונה</summary>{{ site_top }}</details>{% endif %}
 {% if page_t %}{% set a0 = page_t[0]['id'] %}{% if can_manage %}<div id="bulk-bar" class="bulk-bar" hidden><b>נבחרו <span id="bulk-n">0</span></b>
 <form class="seg" method="post" action="{{ url_for('task_status', task_id=a0) }}" data-fast data-bulk aria-label="עדכון לכל הנבחרות">{% for o in fast_main %}<button name="status" value="{{ o }}">{% if o == 'בוצע' %}✓ {% endif %}{{ o }}</button>{% endfor %}<button type="button" class="more-btn" data-more="bulk">עוד…</button></form>
 <button type="button" class="secondary" id="bulk-clear">ניקוי בחירה</button></div>{% endif %}
@@ -11845,7 +11863,7 @@ def site_view(site_id):
   });
 })();
 </script>{% endif %}
-<div class="dash">
+{% if show_top %}<div class="dash">
 <details class="more"><summary>משימות מהפרוטוקול האחרון{% if latest_date %} · {{ latest_date }}{% endif %} ({{ latest_tasks|length }})</summary><div class="dash-latest">
 {% if latest_tasks %}<table class="cards"><tr><th>תאריך פתיחה</th><th>נושא</th><th>משימה</th><th>יעד</th><th>סטטוס</th></tr>
 {% for t in latest_tasks %}<tr><td data-label="תאריך פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="יעד">{{ t['target_text'] }}</td><td data-label="סטטוס" style="min-width:180px"><span class="pill {{ sclass.get(t['status'], '') }}">{{ t['status'] }}</span>
@@ -11874,7 +11892,7 @@ def site_view(site_id):
 <table class="cards"><tr><th>פתיחה</th><th>נושא</th><th>משימה</th><th style="min-width:220px">לטיפול</th></tr>
 {% for t in done_t %}<tr class="done"><td data-label="פתיחה"><a class="tkno" href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['public_no']|pubno }}</a></td><td data-label="נושא">{{ t['topic'] }}</td><td data-label="משימה" style="width:100%">{{ t['text'] }}{{ pic_mark(t['id']) }}</td><td data-label="לטיפול">{% for a in linked.get(t['id'], []) %}<a href="{{ url_for('contact_card', site_id=s['id'], contact_id=a['id']) }}">{{ a['name'] }}</a><br>{% else %}{{ t['assignee_text'] or '' }}{% endfor %}</td></tr>{% endfor %}</table>
 </details>
-</div>
+</div>{% endif %}
 <script>
 (function () {
   var url = {{ url_for('site_live', site_id=s['id'])|tojson }};
@@ -11889,7 +11907,7 @@ def site_view(site_id):
           var k = el.getAttribute('data-live');
           if (k in d.kpis) el.textContent = d.kpis[k];
         });
-        document.getElementById('live-time').textContent = d.time;
+        var lt = document.getElementById('live-time'); if (lt) lt.textContent = d.time;
       })
       .catch(function () {});
   }
@@ -11932,7 +11950,7 @@ details.upd[open]{background:#F7F8FA;border-radius:8px;padding:6px}
 .pdfx{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid var(--brand-light);border-radius:999px;color:var(--brand-dark);background:var(--brand-light);font-weight:600;text-decoration:none;font-size:0.875rem;white-space:nowrap}
 </style>
 """, plan_rows=db().execute("SELECT * FROM plans WHERE site_id=? ORDER BY uploaded_at DESC, id DESC", (site_id,)).fetchall(),
-        s=s, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
+        s=s, show_top=whole or not has_home, kp=kp, pct=pct, yellow_count=len(_yellow_rows(site_id)), status_rows=status_rows,
         followups=due_reminders(site_id), site_image=site_image, aged_rows=aged_rows, topic_rows=topic_rows, top_topics=top_topics, is_admin=bool(current_contact() and current_contact()["is_admin"]), sclass=STATUS_CLASS, sort=sort, sched=sched, closure_ids=closure_ids, last=last, status_options=task_status_names(), weekdays=WEEKDAYS, open_t=open_t, info_t=info_t, done_t=done_t, sub_of=sub_of, seen=seen, linked=linked_map, mine_ids=mine_ids, people=site_people(site_id) if can_manage else [], fast_main=FAST_STATUSES, rowclass=lambda t: {0: "overdue", 1: "urgent", 9: "done"}.get(urgency(t), ""),
         untreated=untreated, returned_ids=returned_ids, untreated_n=untreated_n, defer_label=defer_label,
         site_stages=site_levels_stages(s)[1],
@@ -17877,7 +17895,7 @@ def supervisor_board(site_id):
 @media (min-width:1000px){.sb .tiles{grid-template-columns:repeat(auto-fit,minmax(11rem,1fr))}}
 </style>
 <div class="sb">
-<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('site_view', site_id=s['id']) }}">ללוח הבקרה של האתר</a></p>
+<p class="note" style="margin:0 0 10px">{{ s['name'] }} · <a href="{{ url_for('site_view', site_id=s['id'], full=1) }}">לכל הנתונים של האתר</a></p>
 {% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if chapters_wait %}<a href="{{ url_for('site_payments', site_id=s['id']) }}#approve-h" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש לאשר את החלוקה של החשבון לפרקים, כדי שישמש בניבוי<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if due %}{{ due }}
@@ -17892,7 +17910,7 @@ def supervisor_board(site_id):
 
 <h2 id="crit-h">הכי קריטי <span class="note">הישן ביותר קודם: הופיעו ב-{{ crit_seen }} פרוטוקולים או יותר, או שאוחדו אליהן {{ crit_merges }} משימות</span></h2>
 {% if crit %}<div class="panel">{% for r in crit[:crit_shown] %}<div class="crow"><div class="ct">{{ r.t['text'] }}<div class="chips2"><span class="c2">{{ r.party }}</span>{% if r.t['topic'] %}<span class="c2 miss">{{ r.t['topic']|ctopic }}</span>{% endif %}{% if r.seen %}<span class="c2 hot">{{ r.seen }} פרוטוקולים</span>{% endif %}{% if r.moves >= 2 %}<span class="c2 hot">היעד נדחה {{ r.moves }} פעמים</span>{% endif %}{% if r.merged %}<span class="c2">{{ r.merged }} איחודים</span>{% endif %}</div></div>{% if r.since_txt %}<span class="cd">מ-{{ r.since_txt }}</span>{% endif %}</div>{% endfor %}</div>
-{% if crit|length > crit_shown %}<p><a href="{{ url_for('site_view', site_id=s['id']) }}#ball-h">כל {{ crit|length }} הקריטיות, לפי גורם</a></p>{% endif %}
+{% if crit|length > crit_shown %}<p><a href="{{ url_for('site_view', site_id=s['id'], full=1) }}#ball-h">כל {{ crit|length }} הקריטיות, לפי גורם</a></p>{% endif %}
 {% else %}<p class="note">אין משימות קריטיות פתוחות.</p>{% endif %}
 
 <h2 id="ball-h">מי צריך לטפל <span class="note">פתוחות לפי גורם</span></h2>
@@ -18152,7 +18170,7 @@ def today_groups(site_id, me, today=None, with_forecast=True):
     rems = due_reminders(site_id, today)
     groups.append({"key": "reminders", "title": "תזכורות", "why": "הגיע התאריך, או שנסגרו המשימות שהתזכורת חיכתה להן",
                    "rows": [dict(row(r["t"], r["why"]), title=r["title"]) for r in rems], "n": len(rems),
-                   "more_url": url_for("site_view", site_id=site_id) + "#reminders"})
+                   "more_url": url_for("site_view", site_id=site_id, full=1) + "#reminders"})
     ret = [t for t in open_t if t["id"] in returned]
     groups.append({"key": "returned", "title": "חוזרים לטיפול", "why": "נדחו להמשך, והגיע התאריך או השלב",
                    "rows": [row(t, "חזרה לטיפול") for t in ret], "n": len(ret), "more_url": sv("returned")})
@@ -18277,7 +18295,7 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 @media (max-width:640px){.sbar .sb,.sbar .sb:first-child{padding:0}.sbar .sb:first-child{flex-basis:100%}.sbar .sb:nth-child(2)::before{display:none}}
 .home{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}.home .hm,.home .hs{display:contents}.home .td{gap:12px}
 .home .now .tg{border:0;padding:0;border-radius:0}.home .now .tg .why,.home .now h2 a.all{display:none}.home .now #g-late{display:flex;flex-direction:column}.home .now #g-late p:has(.rmdl){order:1;margin:6px 0 10px!important}.home .now #g-late.hot .n{color:#B42318}.home .now #g-late .n{background:none;padding:0;min-width:0}.home .now #g-week h2{font-size:1rem;padding-top:8px;border-top:1px solid #EEF0F3}
-.home .cn{order:1}.home .cf{order:2}.home .cx{order:3}.home .ca{order:4}.home .cb{order:5}.home .cr0{order:6}
+.home .cn{order:1}.home .cf{order:2}.home .cx{order:3}.home .ca{order:4}.home .cb{order:5}.home .cr0{order:8}.home .cs{order:2}.home .cf{order:3}.home .cx{order:4}.home .ca{order:5}.home .ct{order:6}.home .cb{order:7}.home .cp{order:1}
 .fcr{display:block;padding:9px 0;border-top:1px solid #EEF0F3;color:var(--ink);text-decoration:none}.fcr:hover{background:#F7FAFC}.fcr .hd{display:flex;justify-content:space-between;gap:10px;align-items:baseline}.fcr .hd span{color:var(--gray);font-size:.875rem}.fcr .ln{display:block;font-size:.9375rem;line-height:1.45;overflow-wrap:anywhere}
 .fnote{margin:0;padding:9px 0 0;border-top:1px solid #EEF0F3;color:var(--gray);font-size:.875rem}
 .home .scp{display:block}.home .scp section.near{border:0;padding:0;border-radius:0}.home .scp section.near+section.near{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
@@ -18292,9 +18310,12 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 <div class="cw">{{ protocol_alert }}{{ invoice_alert }}
 <div class="home"><div class="hm">
 <div class="td cn"><section class="tg now">{{ tg(dict(late, title='לטפל עכשיו', plain=true, head_n=('משימה באיחור' if late.n == 1 else late.n ~ ' משימות באיחור') if late.n else 'אין משימות באיחור')) }}{% if week.busy %}{{ tg(week) }}{% endif %}</section></div>
+{% if extra.pinned %}<div class="td cp">{{ extra.pinned }}</div>{% endif %}
 {% set wait = full|selectattr('key', 'in', first)|rejectattr('key', 'equalto', 'blocks')|list %}{% if wait %}<div class="td ca"><section class="tg wt" aria-label="מחכה לך">{% for g in wait %}{{ fold(g, g.key == 'approve' and (g.waiting or g.refine)) }}{% endfor %}</section></div>{% endif %}
+{% if extra.topics %}<div class="td ct">{{ extra.topics }}</div>{% endif %}
 <div class="td cr0"><section class="tg wt">{% for g in full if g.key in ('behind', 'docs') %}{{ fold(g) }}{% endfor %}</section></div>
 </div><div class="hs">
+{% if extra.state %}<div class="td cs">{{ extra.state }}</div>{% endif %}
 {% if fc %}<div class="td cf"><section class="tg" id="g-forecast"><h2>צפוי להיתקע בישיבה הבאה{% if fc.n and fc.more_url %}<a class="all" href="{{ fc.more_url }}">הכל</a>{% endif %}</h2>
 {% for x in fc.topics[:3] %}<a class="fcr" href="{{ x.url }}"><span class="hd"><b>{{ x.name }}</b>{% if x.words %}<span><bdi>{{ x.words[0].who }}</bdi></span>{% endif %}</span>{% for w in x.words %}<span class="ln">{{ w.text }}: {{ w.said }}.</span>{% endfor %}{% if x.stage %}<span class="ln">{{ x.stage }}.</span>{% endif %}</a>{% else %}<p class="why">אין כרגע נושאים שצפויים להיתקע, או שעוד אין מספיק פרוטוקולים כדי לצפות.</p>{% endfor %}
 {% if fc.pct is not none %}<p class="fnote">{{ 'בבדיקה על פרוטוקול קודם אחד' if fc.n_checks == 1 else 'בבדיקה על ' ~ fc.n_checks ~ ' פרוטוקולים קודמים' }}, {{ fc.pct }}% מהנושאים שנצפו אכן נתקעו.{% if board_url %} <a href="{{ board_url }}#check-h">הבדיקה</a>{% endif %}</p>{% endif %}</section></div>{% endif %}
@@ -18422,6 +18443,10 @@ def site_today(site_id):
              and (e != "next_meeting_view" or sees_all(me, site_id))]
     groups.append({"key": "docs", "title": "ישיבות, דוחות ותוכניות", "why": f"הפרוטוקול האחרון: {_ddmmyy_dot(last)}" if last else "",
                    "rows": [], "links": links, "n": 0, "more_url": "", "plain": True})
+    arrived = protocol_banner(site_id, me)
+    if arrived:  # the line at the top already says that a protocol waits: not a second time under "לאשר"
+        ap = next(g for g in groups if g["key"] == "approve")
+        ap.update(n=ap["n"] - ap["waiting"], waiting=0)
     sc = home_scene(site_id)
     scene = near = ""
     if sc:
@@ -18430,8 +18455,8 @@ def site_today(site_id):
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
         near, scene = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
     return page("ראשי", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_LATE, near_shown=TODAY_NEAR, by={g["key"]: g for g in groups}, noone=BALL_NOONE, invoice_alert=invoice_banner(site_id, me),
-                protocol_alert=protocol_banner(site_id, me),
-                scene_html=scene, near_html=near, can_mark=manage and not me["is_guest"],
+                protocol_alert=arrived,
+                extra=home_status.html(s), scene_html=scene, near_html=near, can_mark=manage and not me["is_guest"],
                 board_url=url_for("supervisor_board", site_id=site_id) if may_open(me, site_id, "supervisor_board") else "")
 
 
@@ -18469,6 +18494,7 @@ plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
 tasks_page.register(sys.modules[__name__])
 protocols_page.register(sys.modules[__name__])
+home_status.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
 role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])

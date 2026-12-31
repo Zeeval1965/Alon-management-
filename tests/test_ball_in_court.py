@@ -43,7 +43,7 @@ class BallInCourtTests(AppTestCase):
                       "VALUES (2,'o1','אחר','לא כאן','פתוחה','גורם זר')")
             d.commit()
         self.c = self.login("sup@test")
-        self.html = self.c.get("/sites/1").get_data(as_text=True)
+        self.html = self.c.get("/sites/1?full=1").get_data(as_text=True)
 
     def section(self):
         h = self.html
@@ -94,7 +94,7 @@ class BallInCourtTests(AppTestCase):
             self.assertNotIn("הכדור", h)
 
     def test_worker_does_not_see_section(self):
-        h = self.login("cons@test").get("/sites/1").get_data(as_text=True)
+        h = self.login("cons@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn('id="ball-h"', h)
 
 
@@ -129,7 +129,7 @@ class BallRowTextTests(AppTestCase):
             d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status, merged_into, created_at) "
                       "VALUES (1,'z2','x','ישנה','בוטלה',?,'2026-09-01')", (tid,))
             d.commit()
-        h = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        h = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         s = h[h.index('id="ball-h"'):h.index("</section>", h.index('id="ball-h"'))]
         self.assertIn(f'href="/tasks/{tid}?next=/sites/1">הנחיות פיקוח לשינוי דיירים</a> <small>· שינוי דיירים</small>', s)
         self.assertEqual(s.count("<li>"), 3)

@@ -34,7 +34,7 @@ class NextMeetingTests(AppTestCase):
             self.assertNotIn(absent, h)
 
     def test_week_on_dashboard(self):
-        h = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        h = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         i = h.index('id="week-h"')
         sec = h[i:h.index("</section>", i)]
         self.assertIn("יציקה בעוד שלושה ימים", sec)
@@ -44,4 +44,4 @@ class NextMeetingTests(AppTestCase):
 
     def test_only_managers(self):
         self.assertEqual(self.login("owner@test").get("/sites/1/next-meeting").status_code, 403)
-        self.assertNotIn('id="week-h"', self.login("owner@test").get("/sites/1").get_data(as_text=True))
+        self.assertNotIn('id="week-h"', self.login("owner@test").get("/sites/1?full=1").get_data(as_text=True))

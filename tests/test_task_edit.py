@@ -104,7 +104,7 @@ class DashboardPickedTasksTests(AppTestCase):
         tid = self._task("PK1", "משימה דחופה לבחירה")
         c = self.login("sup@test")
         self.assertEqual(c.post(f"/tasks/{tid}/dash-flag", data={"next": "/sites/1/search"}).status_code, 302)
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("משימות דחופות (נבחרו מהחיפוש)", html)
         self.assertIn("משימה דחופה לבחירה", html)
 
@@ -127,5 +127,5 @@ class DashboardPickedTasksTests(AppTestCase):
         c = self.login("sup@test")
         c.post(f"/tasks/{tid}/dash-flag", data={})
         c.post(f"/tasks/{tid}/dash-flag", data={})
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("אין משימות דחופות מוצגות", html)

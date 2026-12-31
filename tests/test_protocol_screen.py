@@ -189,13 +189,13 @@ class ProtocolMarkTests(AppTestCase):
 
     def test_supervisor_sees_the_waiting_mark(self):
         self._draft()
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("פרוטוקול חדש ממתין לאישור", html)
         self.assertIn("/sites/1/protocol-desk", html)
 
     def test_general_user_sees_nothing_before_approval(self):
         self._draft()
-        html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("owner@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("ממתין לאישור", html)
         self.assertNotIn("פורסם באתר", html)
 
@@ -203,7 +203,7 @@ class ProtocolMarkTests(AppTestCase):
         self._draft()
         with A.app.app_context():
             A.publish_meeting(A.db().execute("SELECT id FROM meetings").fetchone()[0])
-        html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("owner@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("לידיעה: פרוטוקול 08.12.26 פורסם באתר הלל הזקן 14", html)
         self.assertNotIn("/protocol-desk", html)
 
@@ -218,9 +218,9 @@ class ProtocolMarkTests(AppTestCase):
             d.commit()
         self._draft()
         c = self.login("mgr@test")
-        self.assertNotIn("פרוטוקול חדש ממתין לאישור", c.get("/sites/1").get_data(as_text=True))
+        self.assertNotIn("פרוטוקול חדש ממתין לאישור", c.get("/sites/1?full=1").get_data(as_text=True))
         self.assertEqual(c.get("/sites/1/protocol-desk").status_code, 403)
-        self.assertIn("פרוטוקול חדש ממתין לאישור", self.login("sup@test").get("/sites/1").get_data(as_text=True))
+        self.assertIn("פרוטוקול חדש ממתין לאישור", self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True))
 
     def test_desk_opens_each_draft_on_the_one_screen(self):
         self._draft()

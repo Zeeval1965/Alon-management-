@@ -102,7 +102,7 @@ class DecisionIndexTests(AppTestCase):
         self.assertTrue(r.data.startswith(b"%PDF"))
 
     def test_the_index_is_in_the_menu_after_the_dashboard(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertLess(html.index(">ראשי<"), html.index(">משימות<"))
         self.assertNotIn("אינדקס החלטות", html)  # a tab of the tasks page, not a page of its own (the user, 29.12.2026)
 

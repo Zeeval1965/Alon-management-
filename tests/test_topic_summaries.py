@@ -38,7 +38,7 @@ class TopicSummaryTests(AppTestCase):
         pdf = c.get(f"/sites/1/summaries/{row['id']}.pdf")
         self.assertEqual(pdf.status_code, 200)
         self.assertTrue(pdf.data.startswith(b"%PDF"))
-        home = c.get("/sites/1").get_data(as_text=True)
+        home = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn('id="sum-h"', home)
         self.assertIn("/sites/1/topic-model", home)
         self.assertIn(f"/sites/1/summaries/{row['id']}.pdf", home)
@@ -47,7 +47,7 @@ class TopicSummaryTests(AppTestCase):
         c = self.login("sup@test")
         for i in range(12):
             self._save(c, title=f"סיכום {i:02d}")
-        home = c.get("/sites/1").get_data(as_text=True)
+        home = c.get("/sites/1?full=1").get_data(as_text=True)
         box = home[home.index('id="sum-h"'):home.index("</section>", home.index('id="sum-h"'))]
         self.assertIn("סיכום 11", box)
         self.assertNotIn("סיכום 01", box)
@@ -97,13 +97,13 @@ class TopicSummaryTests(AppTestCase):
         page = c.get(f"/sites/1/summaries/{sid}").get_data(as_text=True)
         self.assertIn("2 עדיין פתוחות", page)
         self.assertIn("בוצע", page)
-        home = c.get("/sites/1").get_data(as_text=True)
+        home = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("במקבץ: <a", home)
         self.assertIn(f"/sites/1/summaries/{sid}\"", home)
         self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE merged_into IS NOT NULL"), 0)  # nothing merged
         self.assertEqual(self.login("owner@test").get(f"/sites/1/summaries/{sid}").status_code, 200)
         self.login("sup@test").post("/sites/1/summaries", data={"action": "delete", "summary_id": sid})
-        self.assertNotIn("במקבץ:", self.login("sup@test").get("/sites/1").get_data(as_text=True))
+        self.assertNotIn("במקבץ:", self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True))
 
     def test_merge_checked_into_the_oldest(self):
         c = self.login("sup@test")
@@ -127,12 +127,12 @@ class TopicSummaryTests(AppTestCase):
         c = self.login("sup@test")
         self._save(c)
         self._save(c, title="סיכום שני")
-        home = c.get("/sites/1").get_data(as_text=True)
+        home = c.get("/sites/1?full=1").get_data(as_text=True)
         top = home[home.index('class="sumlink"'):]
         top = top[:top.index("</p>")]
         self.assertIn('href="/sites/1/summaries"', top)
         self.assertIn("2</b>", top)
         self.assertLess(home.index('class="sumlink"'), home.index('id="sum-h"'))  # above the list at the bottom
         a = self.login("admin@test")
-        other = a.get("/sites/2").get_data(as_text=True)
+        other = a.get("/sites/2?full=1").get_data(as_text=True)
         self.assertIn('href="/sites/2/summaries"', other)

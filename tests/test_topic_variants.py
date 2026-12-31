@@ -19,6 +19,6 @@ class TopicVariantTests(AppTestCase):
                 d.execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1, ?, ?, ?, 'פתוחה')",
                           (f"n{i}", topic, f"משימה מספר {i} באדריכלות"))
             d.commit()
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertEqual(html.count('<span class="tname">אדריכלות</span>'), 1)
         self.assertIn("3 פתוחות", html)

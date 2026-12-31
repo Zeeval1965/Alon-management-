@@ -117,7 +117,7 @@ class RetestFindingsTests(AppTestCase):
     def test_guest_sees_site_management_read_only(self):
         # changed 27.12.2026: the one-hour link shows everything of its site, the tools page too, with nothing to send
         g, _ = self._guest()
-        html = g.get("/sites/1").get_data(as_text=True)
+        html = g.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("/sites/1/manage", html)
         r = g.get("/sites/1/manage")
         self.assertEqual(r.status_code, 200)
@@ -128,7 +128,7 @@ class RetestFindingsTests(AppTestCase):
         html = A.app.test_client().get("/guest/nothing-here").get_data(as_text=True)
         self.assertIn("הקישור פג תוקף", html)
         self.assertNotIn(">יציאה<", html)
-        self.assertIn(">יציאה<", self.login("sup@test").get("/sites/1").get_data(as_text=True))
+        self.assertIn(">יציאה<", self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True))
 
 
 if __name__ == "__main__":

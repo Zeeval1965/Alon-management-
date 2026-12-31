@@ -273,7 +273,7 @@ class SearchDefaultKindTests(AppTestCase):
 
 class DashboardSearchBoxTests(AppTestCase):
     def test_site_dashboard_opens_with_all_records_search(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("סעיפי הפרוטוקול: חיפוש, סטטוסים ובדיקות", html)
         self.assertNotIn("הרץ בדיקת המשכיות", html)  # moved to the protocol-items page
 
@@ -320,14 +320,14 @@ class EmptySearchAllTasksTests(AppTestCase):
 
 class DashboardEmbedsAllRecordsTests(AppTestCase):
     def test_dashboard_shows_all_records_output_in_place_of_old_kpi_block(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("משימות ישנות ופתוחות (מעל 30 יום)", html)
         self.assertNotIn("נושאים מעכבים (הכי הרבה פתוחים)", html)
 
 
 class SiteManagePageTests(AppTestCase):
     def test_dashboard_no_longer_has_admin_controls_and_manage_page_has_them(self):
-        dash = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        dash = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("שעת שליחה לסיכומים", dash)
         self.assertNotIn("עלייה לקרקע", dash)
         manage = self.login("sup@test").get("/sites/1/manage").get_data(as_text=True)
@@ -338,7 +338,7 @@ class SiteManagePageTests(AppTestCase):
 
 class DashboardCleanupTests(AppTestCase):
     def test_dashboard_has_no_plans_block_and_no_embedded_search_form(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("תוכניות האתר", html)
         self.assertNotIn("רשימה והיסטוריית גרסאות", html)
         self.assertNotIn('<input name="q" value="', html)

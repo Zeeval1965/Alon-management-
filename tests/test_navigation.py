@@ -39,7 +39,7 @@ class MenuDefinitionTests(unittest.TestCase):
 class SupervisorMenuTests(AppTestCase):
     def test_supervisor_sees_and_opens_every_screen_in_its_groups(self):
         c = self.login("sup@test")
-        for path in ("/sites/1", "/sites/1/decisions", "/sites/1/supervision", "/sites/1/progress",
+        for path in ("/sites/1?full=1", "/sites/1/decisions", "/sites/1/supervision", "/sites/1/progress",
                      "/sites/1/meetings", "/sites/1/equivalences", "/sites/1/progress-board",
                      "/sites/1/search", "/sites/1/contacts", "/sites/1/plans",
                      "/sites/1/print", "/sites/1/audit"):
@@ -47,7 +47,7 @@ class SupervisorMenuTests(AppTestCase):
         html = c.get("/sites/1/updates").get_data(as_text=True)  # the updates page side bar holds the screens
         for label in ("החלטות", "פיקוח", "התקדמות", "צימודי מילים ונושאים", "לוח התקדמות"):
             self.assertIn(label, html)
-        self.assertNotIn("בדיקת כללי משימות", c.get("/sites/1").get_data(as_text=True))  # management screens live on the hub
+        self.assertNotIn("בדיקת כללי משימות", c.get("/sites/1?full=1").get_data(as_text=True))  # management screens live on the hub
         hub = c.get("/sites/1/manage")
         self.assertEqual(hub.status_code, 200)
         html = hub.get_data(as_text=True)
@@ -60,7 +60,7 @@ class SupervisorMenuTests(AppTestCase):
 class OwnerMenuTests(AppTestCase):
     def test_owner_does_not_see_or_open_supervisor_only_screens(self):
         c = self.login("owner@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("צימודי מילים ונושאים", html)
         self.assertNotIn("לוח מעקב נושאים", html)
         self.assertEqual(c.get("/sites/1/equivalences").status_code, 403)
@@ -98,7 +98,7 @@ class AdminMenuTests(AppTestCase):
             d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?, 'יועצים')", (other, sup))
             d.commit()
         c = self.login("sup@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("החלפת אתר", html)
         self.assertIn("הלל הזקן 14 · מפקח · ניהול", html)
         self.assertIn("אתר שני · יועצים", html)
@@ -111,14 +111,14 @@ class AdminMenuTests(AppTestCase):
         self.assertIn("אתר שני", pick)
         self.assertIn("האתר האחרון שבו עבדת", pick)
         self.assertEqual(self.login("owner@test").get(f"/switch-site?to={other}").status_code, 403)
-        self.assertNotIn("החלפת אתר", self.login("owner@test").get("/sites/1").get_data(as_text=True))
+        self.assertNotIn("החלפת אתר", self.login("owner@test").get("/sites/1?full=1").get_data(as_text=True))
 
     def test_main_bar_is_trimmed(self):
-        admin = self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        admin = self.login("admin@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn('href="/admin"', admin[admin.index('<nav class="side"'):admin.index("</header>")])
         self.assertNotIn("ייבוא אנשי קשר", admin)
         self.assertNotIn("כלי מנהל", admin)
-        sup = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        sup = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertNotIn("ניהול כללי", sup)
 
     def test_dashboard_is_in_the_menu_only_inside_a_site(self):
@@ -134,7 +134,7 @@ class AdminMenuTests(AppTestCase):
             return html[html.index('<header class="top'):html.index("</header>")]
         admin, sup = self.login("admin@test"), self.login("sup@test")
         for c in (admin, sup):
-            c.get("/sites/1")  # a site was open before
+            c.get("/sites/1?full=1")  # a site was open before
         for c, path in ((admin, "/"), (admin, "/admin"), (admin, "/my-items"), (sup, "/choose-site"), (sup, "/my-items")):
             self.assertNotIn(">ראשי<", bar(c, path), path)
         self.assertNotIn('<nav class="side"', bar(sup, "/choose-site"))  # no empty menu
@@ -149,13 +149,13 @@ class AdminMenuTests(AppTestCase):
             d.commit()
         admin = self.login("admin@test")
         for path, shown in (("/", True), ("/admin", True), ("/my-items", True), ("/sites/1", False), ("/sites/1/today", False)):
-            html = admin.get(path).get_data(as_text=True)  # in the general mode only, never inside a site
+            html = admin.get(path, follow_redirects=True).get_data(as_text=True)  # in the general mode only, never inside a site
             nav = html[html.index('<nav class="side"'):html.index("</header>")]
             for link in ('href="/my-items"', 'href="/admin"'):
                 (self.assertIn if shown else self.assertNotIn)(link, nav, path)
         c = self.login("sup@test")
         for path in ("/sites/1", f"/sites/{other}", "/choose-site"):
-            self.assertNotIn("הפריטים שלי מכל האתרים", c.get(path).get_data(as_text=True), path)
+            self.assertNotIn("הפריטים שלי מכל האתרים", c.get(path, follow_redirects=True).get_data(as_text=True), path)
 
 
 if __name__ == "__main__":

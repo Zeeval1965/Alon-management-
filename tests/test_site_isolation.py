@@ -80,16 +80,16 @@ class SiteIsolationTests(AppTestCase):
 
     def test_contractor_of_one_site_sees_nothing_of_the_others(self):
         c = self.login("warsaw@test")
-        self.assertEqual(c.get(f"/sites/{self.warsaw}").status_code, 200)
+        self.assertEqual(c.get(f"/sites/{self.warsaw}?f=all").status_code, 200)
         for sid in (1, self.amudim, self.shul):
-            self.assertIn(c.get(f"/sites/{sid}").status_code, (403, 404))
+            self.assertIn(c.get(f"/sites/{sid}?full=1").status_code, (403, 404))
 
     # ---- nothing of one site inside another
 
     def test_site_pages_hold_only_their_own_tasks(self):
         c = self.login("admin@test")
         for name, sid in self.site.items():
-            html = c.get(f"/sites/{sid}").get_data(as_text=True)
+            html = c.get(f"/sites/{sid}?full=1").get_data(as_text=True)
             html += c.get(f"/sites/{sid}/search?q=משימה").get_data(as_text=True)
             for other, osid in self.site.items():
                 if osid != sid:
@@ -114,10 +114,10 @@ class SiteIsolationTests(AppTestCase):
     def test_moving_between_sites_follows_the_address(self):
         """Two tabs on two sites: each page shows its own site, whatever was opened last."""
         c = self.login("two@test")
-        c.get(f"/sites/{self.warsaw}")
-        html = c.get(f"/sites/{self.amudim}").get_data(as_text=True)
+        c.get(f"/sites/{self.warsaw}?f=all")
+        html = c.get(f"/sites/{self.amudim}?f=all").get_data(as_text=True)
         self.assertIn("משימה ייחודית של בית העמודים", html)
-        c.get(f"/sites/{self.warsaw}")  # the other tab
+        c.get(f"/sites/{self.warsaw}?f=all")  # the other tab
         html = c.get(f"/sites/{self.amudim}/search?q=משימה").get_data(as_text=True)
         self.assertIn("ייחודית של בית העמודים", html)  # the search word itself is highlighted (<mark>)
         self.assertNotIn("ייחודית של ורשה", html)

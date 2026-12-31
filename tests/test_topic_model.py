@@ -57,7 +57,7 @@ class PageTests(AppTestCase):
         c.post("/sites/1/topic-model", data={"action": "set_each", "task": [str(self.ids[1])], f"topic_{self.ids[1]}": "נגרות שימור"})
         row = self.db_one("SELECT topic, topic_set FROM tasks WHERE id=?", (self.ids[1],))
         self.assertEqual((row[0], row[1]), ("", "נגרות שימור"))
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         cards = html[html.index('id="topic-h"'):html.index('id="open-h"')]
         self.assertIn('<span class="tname">נגרות שימור</span><small>2 פתוחות', cards)  # both now count under it
 
@@ -98,5 +98,5 @@ class LooseSubtaskTests(AppTestCase):
         self.assertEqual(self.db_val("SELECT parent_task_id FROM tasks WHERE id=?", (self.close,)), self.head)
 
     def test_site_page_offers_release_on_each_sub_task(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn(f'action="/tasks/{self.loose}/release"', html)

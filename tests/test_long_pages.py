@@ -69,7 +69,7 @@ class LongPagesTests(AppTestCase):
 class CentredPagesTests(AppTestCase):
     def test_every_page_has_the_width_of_the_top_bar(self):
         """One centred width for all pages, the same as the bar above them; no page opts out to the full window."""
-        html = self.login("admin@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("admin@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertRegex(html, r"main\{[^}]*max-width:67rem")
         self.assertNotRegex(html, r"main:has\([^)]*\)\{max-width:none")
         with open(A.__file__, encoding="utf-8") as f:

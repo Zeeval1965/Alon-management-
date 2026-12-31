@@ -93,7 +93,7 @@ class SitePageTests(AppTestCase):
         with A.app.app_context():
             A.db().execute("INSERT INTO task_closure_pending(task_id) SELECT id FROM tasks WHERE public_no='N00'")
             A.db().commit()
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertLess(html.index("מחכה לטיפולך"), html.index('id="open-h"'))
         self.assertIn("ממתינות לאישור סגירה", html)
         self.assertIn("משימות באיחור", html)
@@ -101,7 +101,7 @@ class SitePageTests(AppTestCase):
     def test_open_tasks_come_in_pages_of_25(self):
         self._open(30)
         c = self.login("sup@test")
-        first = c.get("/sites/1").get_data(as_text=True)
+        first = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("עמוד 1 מתוך 2", first)
         table = first[first.index("<table class=\"cards ot\"><tr><th>פתיחה"):first.index("</table>", first.index("<table class=\"cards ot\"><tr><th>פתיחה"))]
         self.assertEqual(table.count("משימה מספר "), 25)
@@ -115,7 +115,7 @@ class SitePageTests(AppTestCase):
                            "VALUES (1, 'L1', 'גמר', 'משימה רחוקה בזמן', 'פתוחה', '01.01.30', '2026-11-01')")
             A.db().commit()
         html = self.login("sup@test").get("/sites/1?f=late").get_data(as_text=True)
-        table = html[html.index('<table class="cards ot"><tr><th>פתיחה'):html.index('class="dash"')]
+        table = html[html.index('<table class="cards ot"><tr><th>פתיחה'):html.index("</main>")]
         self.assertIn("משימה מספר 0", table)
         self.assertNotIn("משימה רחוקה בזמן", table)
 
@@ -127,7 +127,7 @@ class SitePageTests(AppTestCase):
             d.execute("INSERT INTO task_assignments(task_id, contact_id, confirmed, is_responsible) "
                       "SELECT id, ?, 1, 1 FROM tasks WHERE public_no='N01'", (owner,))
             d.commit()
-        html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("owner@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("משימות פתוחות שלי", html)
         table = html[html.index('id="open-h"'):html.index('class="dash"')]
         self.assertIn("משימה מספר 1", table)
@@ -135,7 +135,7 @@ class SitePageTests(AppTestCase):
 
     def test_each_row_has_quick_status_buttons_and_a_popup(self):
         self._open(1)
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn('class="seg"', html)  # פתוחה · בוצע · לידיעה in the row, the rest in the popup
         self.assertIn('id="fast-dlg"', html)
 
@@ -213,7 +213,7 @@ class TopicCardTests(AppTestCase):
             d.commit()
 
     def test_cards_count_mentions_and_open_tasks(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         cards = html[html.index('id="topic-h"'):html.index('id="open-h"')]
         self.assertIn('<span class="tname">היתר שינויים</span><small>פתוחה אחת · 3 אזכורים</small>', cards)
         self.assertIn('<span class="tname">מפרטים</span><small>פתוחה אחת · אזכור אחד</small>', cards)
@@ -221,7 +221,7 @@ class TopicCardTests(AppTestCase):
 
     def test_a_card_filters_the_open_list(self):
         html = self.login("sup@test").get("/sites/1?topic=מפרטים").get_data(as_text=True)
-        table = html[html.index('<table class="cards ot"><tr><th>פתיחה'):html.index('class="dash"')]
+        table = html[html.index('<table class="cards ot"><tr><th>פתיחה'):html.index("</main>")]
         self.assertIn("מפרט מטבח", table)
         self.assertNotIn("הגשת היתר", table)
         self.assertIn("הצגת כל הנושאים", html)
@@ -229,7 +229,7 @@ class TopicCardTests(AppTestCase):
 
 class SiteSummaryColumnTests(AppTestCase):
     def test_general_figures_sit_in_the_small_side_column(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         top = html[html.index('class="sitetop"'):]
         aside = top[top.index('<aside class="sitestats"'):top.index("</aside>")]
         self.assertIn("מחכה לטיפולך", aside)
@@ -245,7 +245,7 @@ class LatestProtocolLinkTests(AppTestCase):
             A.db().execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-11-02')")
             mid = A.db().execute("INSERT INTO meetings(site_id, kind, status, meeting_date) VALUES (1,'ביצוע','published','2026-11-16')").lastrowid
             A.db().commit()
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         at = html.index('class="lastprot"')
         self.assertLess(html.index('id="wait-h"'), at)
         self.assertIn(f'href="/meetings/{mid}/view"><span>פרוטוקול אחרון</span> <b>16.11.2026</b>', html[at:at + 300])

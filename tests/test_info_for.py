@@ -30,7 +30,7 @@ class InfoForTests(AppTestCase):
         self.assertEqual(self.db_val("SELECT status FROM tasks WHERE id=?", (self.tid,)), "לידיעה")
         self.assertEqual(self.db_val("SELECT info_for FROM tasks WHERE id=?", (self.tid,)), "הקבלן")
         self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_closure_pending"), 0)
-        self.assertIn("לידיעת הקבלן", c.get("/sites/1").get_data(as_text=True))
+        self.assertIn("לידיעת הקבלן", c.get("/sites/1?full=1").get_data(as_text=True))
 
     def test_a_typed_name_is_offered_next_time(self):
         c = self.login("sup@test")

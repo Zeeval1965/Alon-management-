@@ -32,6 +32,6 @@ class A11yFindingsTests(AppTestCase):
                 prev = lv
 
     def test_scroll_tables_and_pdf_wait_script_on_every_page(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn('setAttribute("role","region")', html)
         self.assertIn("מכין את הקובץ", html)

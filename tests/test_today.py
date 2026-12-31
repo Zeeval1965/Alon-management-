@@ -72,7 +72,7 @@ class TodayTests(AppTestCase):
         self.assertNotIn("לוח בקרה מפקח", nav)
         tools = self.login("sup@test").get("/sites/1/manage").get_data(as_text=True)
         self.assertIn("לוח בקרה מפקח", tools)
-        self.assertIn('href="/sites/1"', tools)
+        self.assertIn('href="/sites/1?full=1"', tools)
 
     def test_owner_menu_opens_with_their_own_home(self):
         h = self.login("owner@test").get("/sites/1").get_data(as_text=True)

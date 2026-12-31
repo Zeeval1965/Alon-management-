@@ -49,7 +49,7 @@ class ScheduleColumnTests(AppTestCase):
 
     def test_site_page_shows_columns_sorts_and_filters(self):
         c = self.login("admin@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("<th>לוח זמנים</th>", html)
         self.assertIn("באיחור 5 ימים", html)
         html = c.get("/sites/1?f=moved").get_data(as_text=True)

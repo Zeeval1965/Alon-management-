@@ -16,7 +16,7 @@ class TopicRubricTests(AppTestCase):
                           "VALUES (1, ?, ?, ?, 'פתוחה', '2026-11-01')", (code, topic, text))
             d.commit()
         c = self.login("sup@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertEqual(html.count('colspan="8" style="background:#EEEEEE;font-weight:700">קבלן<'), 1)
         self.assertEqual(html.count('colspan="8" style="background:#EEEEEE;font-weight:700">ביצוע<'), 1)
         # tasks of the first rubric come before the second rubric's header

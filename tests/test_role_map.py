@@ -64,7 +64,7 @@ class ProjectManagerSiteOnlyTests(AppTestCase):
         for path in ("today", "payments", "plan-vs-paid", "building-map", "supervisor-board", "contacts", "next-meeting", "summaries"):
             r = c.get(f"/sites/1/{path}", follow_redirects=True)
             self.assertEqual(r.status_code, 200, path)
-        self.assertIn('id="week-h"', c.get("/sites/1").get_data(as_text=True))
+        self.assertIn('id="week-h"', c.get("/sites/1?full=1").get_data(as_text=True))
         with A.app.test_request_context():
             files = {"קבלן": {"decisions": [{"id": 1, "contacts": [], "orgs": [], "roles": []}], "info": [], "docs": [], "roles": {}}}
             with mock.patch.object(A, "recipient_files", return_value=files):
@@ -76,7 +76,7 @@ class ProjectManagerSiteOnlyTests(AppTestCase):
 
     def test_pages(self):
         c = self.login("pm@test")
-        self.assertEqual(c.get("/sites/1").status_code, 200)
+        self.assertEqual(c.get("/sites/1?full=1").status_code, 200)
         self.assertEqual(c.get("/sites/1/protocol-desk").status_code, 403)
         self.assertEqual(c.get("/sites/2/protocol-desk").status_code, 403)
 

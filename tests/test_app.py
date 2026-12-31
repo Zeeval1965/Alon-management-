@@ -121,7 +121,7 @@ class AccessTests(AppTestCase):
             A.db().execute("INSERT INTO contacts(email, first_name, last_name, password_hash, is_admin) "
                            "VALUES ('out@test','x','',?,0)", (generate_password_hash("pw"),))
             A.db().commit()
-        self.assertEqual(self.login("out@test").get("/sites/1").status_code, 403)
+        self.assertEqual(self.login("out@test").get("/sites/1?full=1").status_code, 403)
 
 
 class DevRoutingTests(AppTestCase):
@@ -763,7 +763,7 @@ class RematchTests(AutoAssignTests):
 class ContactCardTests(AutoAssignTests):
     def test_task_shows_linked_name_as_link_to_card(self):
         tid = self.add_task("גיל כהן")
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         cid = self.db_val("SELECT contact_id FROM task_assignments WHERE task_id=?", (tid,))
         self.assertIn(f"/sites/1/contacts/{cid}", html)
         self.assertIn("גיל כהן", html)
@@ -847,7 +847,7 @@ class InformationOnlyTests(AppTestCase):
         self.assertNotIn("לידיעה בלבד", html)
 
     def test_information_only_task_sits_under_information_heading_not_open(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         open_at = html.index('id="open-h">משימות פתוחות')  # the open-tasks list
         info_at = html.index("<summary>לידיעה (")  # the information list, collapsed after the open list
         text_at = html.index("לידיעה בלבד", info_at)  # first mention after the heading (the all-records list above also shows it)
@@ -886,7 +886,7 @@ class OpenTasksSortTests(AppTestCase):
         self.assertLess(html.index("· S91<"), html.index("· S90<"))
 
     def test_sort_control_is_shown(self):
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn('name="sort"', html)
 
 
@@ -1158,7 +1158,7 @@ class DecisionChangesTests(AppTestCase):
         self.assertEqual(c.post(f"/tasks/{tid}/comments", data={"text": "הזמנתי חומרים"}).status_code, 302)
         self.assertEqual(self.db_val("SELECT text FROM task_comments WHERE task_id=?", (tid,)), "הזמנתי חומרים")
         self.assertGreater(self.db_val("SELECT COUNT(*) FROM outbox"), before)  # sent to the supervisor
-        self.assertIn("הזמנתי חומרים", c.get("/sites/1").get_data(as_text=True))
+        self.assertIn("הזמנתי חומרים", c.get("/sites/1?full=1").get_data(as_text=True))
         other = self._task("D4")
         self.assertEqual(c.post(f"/tasks/{other}/status", data={"status": "בטיפול"}).status_code, 403)
         self.assertEqual(c.post(f"/tasks/{other}/comments", data={"text": "x"}).status_code, 403)
@@ -1194,7 +1194,7 @@ class SiteDashboardTests(AppTestCase):
             A.db().execute("UPDATE sites SET name='הלל הזקן 14' WHERE id=1")
             A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'Z1','חשמל','בדיקה','בטיפול')")
             A.db().commit()
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("התפלגות סטטוסים", html)
         self.assertIn("הושלמו", html)
         self.assertIn("site-hilel14.jpg", html)
@@ -1294,7 +1294,7 @@ class DashboardLinksTests(AppTestCase):
             A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'L2','חשמל','ממתינה','ממתינה לאישור')")
             A.db().commit()
         c = self.login("sup@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         for view in ("open", "done"):  # the summary cards on the dashboard
             self.assertIn(f"view={view}", html)
         aged = c.get("/sites/1/search?view=aged").get_data(as_text=True)
@@ -1310,7 +1310,7 @@ class TaskNumberDisplayTests(AppTestCase):
         with A.app.app_context():
             A.db().execute("INSERT INTO tasks(site_id, public_no, topic, text, status) VALUES (1,'01.07.25#2','חשמל','בדיקה','פתוחה')")
             A.db().commit()
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("#1 · 01.07.25<", html)
         self.assertNotIn("01.07.25#2", html)
         self.assertEqual(self.db_val("SELECT public_no FROM tasks WHERE text='בדיקה'"), "01.07.25#2")
@@ -1349,7 +1349,7 @@ class InPlaceUpdateTests(AppTestCase):
 
     def test_site_page_marks_task_forms_for_in_place_update(self):
         self._task("P3")
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("data-ajax", html)
         self.assertIn("ajax-toast", html)
 
@@ -1387,7 +1387,7 @@ class SideMenuTests(AppTestCase):
         self.assertIn("אתר חדש", self.login("admin@test").get("/admin").get_data(as_text=True))
 
     def test_menu_shows_only_screens_the_role_may_open(self):
-        html = self.login("owner@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("owner@test").get("/sites/1?full=1").get_data(as_text=True)
         side = html[html.index('class="side"'):html.index("</nav>", html.index('class="side"'))]
         self.assertIn(">ראשי<", side)
         self.assertNotIn("העלאת פרוטוקול", side)
@@ -1612,7 +1612,7 @@ class LiveHomeTests(AppTestCase):
                       (tid, mid, "1", "אלומיניום", "העברת תוכניות", "", "2026-11-16"))
             d.commit()
         c = self.login("sup@test")
-        html = c.get("/sites/1").get_data(as_text=True)
+        html = c.get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("משימות מהפרוטוקול האחרון", html)
         self.assertIn("העברת תוכניות", html)
         self.assertIn("משימות דחופות", html)
@@ -1805,9 +1805,9 @@ class GuestLinkTests(AppTestCase):
         html = c.post("/sites/1/guest-link").get_data(as_text=True)
         token = html.split("/guest/", 1)[1].split('"', 1)[0]
         g = A.app.test_client()
-        self.assertEqual(g.get("/sites/1").status_code, 302)
+        self.assertEqual(g.get("/sites/1?full=1").status_code, 302)
         self.assertEqual(g.get(f"/guest/{token}").status_code, 302)
-        self.assertEqual(g.get("/sites/1").status_code, 200)
+        self.assertEqual(g.get("/sites/1?full=1").status_code, 200)
         self.assertEqual(g.get("/sites/1/protocols").status_code, 200)  # every page of its site, read only
         self.assertEqual(g.post("/sites/1/progress").status_code, 403)
         with A.app.app_context():

@@ -58,7 +58,7 @@ class DeskTests(AppTestCase):
         self.assertNotIn("פרט חיפוי אבן", h)  # someone else's
 
     def test_contractor_short_menu(self):
-        h = self.login("con2@test").get("/sites/1").get_data(as_text=True)
+        h = self.login("con2@test").get("/sites/1?full=1").get_data(as_text=True)
         nav = h[h.index('<nav class="side"'):h.index("</nav>", h.index('<nav class="side"'))]
         for label in ("ראשי", "משימות", "תוכניות", "החלטות", "קומות"):
             self.assertIn(f">{label}</a>", nav)
@@ -76,7 +76,7 @@ class DeskTests(AppTestCase):
         for who in ("sup@test", "admin@test"):
             c = self.login(who)
             self.assertEqual(c.get("/desk").status_code, 302)
-            h = c.get("/sites/1").get_data(as_text=True)
+            h = c.get("/sites/1?full=1").get_data(as_text=True)
             self.assertIn('href="/sites/1/today">ראשי<', h)
             self.assertNotIn('href="/desk"', h)
 

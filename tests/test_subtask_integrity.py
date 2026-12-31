@@ -33,7 +33,7 @@ class SubtaskIntegrityTests(AppTestCase):
             self.pub([row("9.2", "מיזוג אוויר", "בדיקת לחץ צנרת גז במעבים על הגג", date="08.12.26")], "08.12.26")
             parents = self.parents()
         self.assertNoLoop(parents)
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("יחידות מיזוג", html)
         self.assertIn("לחץ צנרת", html)
 
@@ -76,7 +76,7 @@ class SubtaskIntegrityTests(AppTestCase):
             tid = A.db().execute("SELECT id FROM tasks").fetchone()[0]
             seen = A.task_appearances(1)
         self.assertEqual(seen[tid], {"count": 3, "first": "01.12.26", "last": "15.12.26"})
-        html = self.login("sup@test").get("/sites/1").get_data(as_text=True)
+        html = self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True)
         self.assertIn("הופיעה ב-3 פרוטוקולים · מ-01.12.26 עד 15.12.26", html)
 
     def test_intake_log_counts_responsibility_changes(self):

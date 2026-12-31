@@ -16,7 +16,7 @@ class HeaderSiteTests(AppTestCase):
 
     def test_general_admin_page_names_no_site(self):
         c = self.login("admin@test")
-        c.get(f"/sites/{self.other}")
+        c.get(f"/sites/{self.other}", follow_redirects=True)
         picker = self._picker(c.get("/admin").get_data(as_text=True))
         self.assertIn('<option value="" selected disabled>כל האתרים · ניהול כללי</option>', picker)
         self.assertEqual(picker.count("selected"), 1)
@@ -27,20 +27,20 @@ class HeaderSiteTests(AppTestCase):
             html = c.get(url).get_data(as_text=True)
             self.assertIn('<header class="top gen">', html, url)
             self.assertIn("לא בתוך אתר", self._picker(html), url)
-        html = c.get(f"/sites/{self.other}").get_data(as_text=True)
+        html = c.get(f"/sites/{self.other}", follow_redirects=True).get_data(as_text=True)
         self.assertIn('<header class="top">', html)
         self.assertIn('<span class="lbl">בתוך אתר</span>', self._picker(html))
-        self.assertIn('<header class="top">', self.login("sup@test").get("/sites/1").get_data(as_text=True))
+        self.assertIn('<header class="top">', self.login("sup@test").get("/sites/1?full=1").get_data(as_text=True))
 
     def test_site_page_names_its_site(self):
         c = self.login("admin@test")
-        picker = self._picker(c.get(f"/sites/{self.other}").get_data(as_text=True))
+        picker = self._picker(c.get(f"/sites/{self.other}", follow_redirects=True).get_data(as_text=True))
         self.assertIn(f'<option value="{self.other}" selected>', picker)
         self.assertEqual(picker.count("selected"), 1)
 
     def test_administrator_goes_back_to_all_sites_from_the_picker(self):
         c = self.login("admin@test")
-        picker = self._picker(c.get(f"/sites/{self.other}").get_data(as_text=True))
+        picker = self._picker(c.get(f"/sites/{self.other}", follow_redirects=True).get_data(as_text=True))
         self.assertIn('<option value="all">כל האתרים · ניהול כללי</option>', picker)
         self.assertEqual(c.get("/switch-site?to=all").headers["Location"], "/")
 
@@ -51,7 +51,7 @@ class HeaderSiteTests(AppTestCase):
             d.execute("INSERT INTO memberships(site_id, contact_id, site_role) VALUES (?,?, 'מפקח')", (self.other, sup))
             d.commit()
         c = self.login("sup@test")
-        self.assertNotIn("כל האתרים", self._picker(c.get("/sites/1").get_data(as_text=True)))
+        self.assertNotIn("כל האתרים", self._picker(c.get("/sites/1?full=1").get_data(as_text=True)))
         self.assertEqual(c.get("/switch-site?to=all").status_code, 403)
 
 
@@ -66,7 +66,7 @@ class AdminScreensFollowTheSiteTests(AppTestCase):
             d.execute("INSERT INTO admin_queue(site_id, reason, item_json, status) VALUES (?, 'סיבה', '{\"task\": \"שורת ורשה\"}', 'פתוח')", (self.other,))
             d.commit()
         self.c = self.login("admin@test")
-        self.c.get(f"/sites/{self.other}")
+        self.c.get(f"/sites/{self.other}", follow_redirects=True)
 
     def test_queue_shows_the_current_site_and_all_on_request(self):
         html = self.c.get("/admin/queue").get_data(as_text=True)

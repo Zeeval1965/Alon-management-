@@ -112,8 +112,8 @@ class CsrfTests(AppTestCase):
         token = TOKEN.search(c.get("/login").get_data(as_text=True)).group(1)
         r = c.post("/login", data={"email": "sup@test", "password": "pw", "csrf_token": token})
         self.assertEqual(r.status_code, 302)
-        page = c.get("/sites/1").get_data(as_text=True)
-        self.assertEqual(c.get("/sites/1").status_code, 200)
+        page = c.get("/sites/1?full=1").get_data(as_text=True)
+        self.assertEqual(c.get("/sites/1?full=1").status_code, 200)
         posts = re.findall(r"<form\b[^>]*method=[\"']?post[^>]*>", page, re.I)
         self.assertEqual(len(TOKEN.findall(page)), len(posts))
 

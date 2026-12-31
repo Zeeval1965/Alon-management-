@@ -34,7 +34,7 @@ class ActiveSiteTests(AppTestCase):
 
     def test_opening_a_page_of_another_site_asks_first(self):
         c = self._in_site(1)
-        r = c.get("/sites/2", headers=NAV)
+        r = c.get("/sites/2?full=1", headers=NAV)
         self.assertEqual(r.status_code, 302)
         self.assertIn("/switch-site?", r.headers["Location"])
         self.assertIn("ask=1", r.headers["Location"])
@@ -51,7 +51,7 @@ class ActiveSiteTests(AppTestCase):
         self.assertEqual(r.headers["Location"], "/sites/2/protocols")
         with c.session_transaction() as s:
             self.assertEqual(s["last_site_id"], 2)
-        self.assertEqual(c.get("/sites/2", headers=NAV).status_code, 200)
+        self.assertEqual(c.get("/sites/2?full=1", headers=NAV).status_code, 200)
 
     def test_next_of_another_site_or_outside_is_not_followed(self):
         c = self._in_site(1)
@@ -60,12 +60,12 @@ class ActiveSiteTests(AppTestCase):
 
     def test_same_site_pages_files_and_updates_pass(self):
         c = self._in_site(1)
-        self.assertEqual(c.get("/sites/1", headers=NAV).status_code, 200)
+        self.assertEqual(c.get("/sites/1?full=1", headers=NAV).status_code, 200)
         self.assertEqual(c.get("/sites/2/intake/status", headers={"Sec-Fetch-Dest": "empty"}).status_code, 200)
 
     def test_from_a_page_of_no_site_the_choice_is_deliberate(self):
         c = self._in_site(1)
-        r = c.get("/sites/2", headers={**NAV, "Referer": "http://localhost/choose-site"})
+        r = c.get("/sites/2?full=1", headers={**NAV, "Referer": "http://localhost/choose-site"})
         self.assertEqual(r.status_code, 200)
 
     def test_change_from_an_old_tab_is_not_saved(self):
