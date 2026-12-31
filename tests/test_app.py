@@ -1269,9 +1269,9 @@ class ProtocolDatesTests(AppTestCase):
             A.db().execute("INSERT INTO meetings(site_id, kind, source_name, staged_rows, status) VALUES (1,'שבועית','merged.pdf','[]','draft')")
             A.db().commit()
         html = self.login("sup@test").get("/sites/1/protocols").get_data(as_text=True)
-        self.assertIn("הועלו ולא פורסמו", html)
+        self.assertIn("טיוטות שעוד לא פורסמו", html)
         self.assertIn("merged.pdf", html)
-        self.assertIn("לא זוהו שורות", html)
+        self.assertIn("לא זוהו סעיפים", html)
 
     def test_existing_records_get_dates_from_their_protocol_rows(self):
         row = {"number": "1", "topic": "חשמל", "task": "ישן", "assignee": "", "target": "", "meeting_date": "10.11.26"}
@@ -1663,7 +1663,7 @@ class MultiUploadTests(AppTestCase):
         with A.app.app_context():
             A.publish_meeting(mid)
         html = c.get("/sites/1/protocols?on=2026-11-10").get_data(as_text=True)
-        table = html.split("<th>זמן הפרסום</th>", 1)[1].split("</table>", 1)[0]  # the drafts stand above it
+        table = html.split('id="published"', 1)[1].split("</section>", 1)[0]  # the drafts stand above it
         self.assertIn("2026-11-10", table)
         self.assertNotIn("2026-11-04", table)
         view = c.get(f"/meetings/{mid}/view").get_data(as_text=True)

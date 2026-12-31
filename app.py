@@ -36,6 +36,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
                              scan_picture_tables, guess_columns)
 import bar_news
 import nav_bar
+import protocols_page
 import mail_fetch
 import tasks_page
 import remind
@@ -2349,7 +2350,7 @@ def site_updates(site_id):
                           ("בדיקת כללי משימות", "task_hygiene_view"), ("החלטות", "decisions_view"),
                           ("בדיקת המשכיות", "continuity_view"), ("חוטי נושא", "topic_threads_view"),
                           ("צימודי מילים ונושאים", "site_equivalences"), ("אנשי קשר", "site_contacts")]),
-        ("פרוטוקולים", [("העלאת פרוטוקול", "meeting_upload"), ("מאגר פרוטוקולים", "site_protocols"),
+        ("פרוטוקולים", [("העלאת פרוטוקול", "meeting_upload"), ("פרוטוקולים", "site_protocols"),
                         ("פרוטוקולים לפי פגישה", "meetings_index"), ("תמונות לפי נושא", "site_images")]),
         ("דוחות ושליחה", [("פיקוח", "supervision_view"), ("תוכניות", "plans_view"),
                           ("התקדמות", "progress_view"), ("לוח התקדמות", "progress_board"),
@@ -3401,7 +3402,7 @@ def protocol_dates(site_id):
     only = request.args.get("only") == "1"
     shown = [i for i in items if i["flags"]] if only else items
     return page("עריכת תאריכים וסוגי פרוטוקולים", """
-<p class="subnav"><a href="{{ url_for('site_protocols', site_id=s['id']) }}">מאגר הפרוטוקולים</a><a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת ומחיקה</a></p>
+<p class="subnav"><a href="{{ url_for('site_protocols', site_id=s['id']) }}">פרוטוקולים</a><a href="{{ url_for('site_audit', site_id=s['id']) }}">ביקורת ומחיקה</a></p>
 <p class="note">משנים תאריך או סוג בשורה, או מסמנים "לפי שם הקובץ", ולוחצים "שמירת השינויים". רק שורות שהשתנו נשמרות, וכל שינוי נרשם ביומן הקליטה. המשימות והסטטוסים שלהן לא משתנים.</p>
 <nav class="chips" aria-label="סינון"><a href="{{ url_for('protocol_dates', site_id=s['id']) }}"{% if not only %} class="on" aria-current="true"{% endif %}>הכול <b>{{ items|length }}</b></a><a href="{{ url_for('protocol_dates', site_id=s['id'], only=1) }}"{% if only %} class="on" aria-current="true"{% endif %}>רק לבדיקה <b>{{ items|selectattr('flags')|list|length }}</b></a></nav>
 <form method="post" id="pd">{% if only %}<input type="hidden" name="only" value="1">{% endif %}
@@ -9705,7 +9706,7 @@ SITE_HUB = [
         ("כפילויות ואיחוד", "dedupe_hub", "משימות כפולות, המשכיות, כללי איחוד וצימודי מילים, בלשוניות", "dedupe"),
     ]),
     ("קליטת פרוטוקולים", [
-        ("מאגר פרוטוקולים וטיוטות", "site_protocols", "כל הפרוטוקולים שעלו לצפייה, וטיוטות לבדיקה ופרסום", "drafts"),
+        ("פרוטוקולים", "site_protocols", "מה שמחכה לאישור, וכל מה שפורסם", "drafts"),
         ("עריכת תאריכים וסוגים", "protocol_dates", "טבלה אחת לתיקון ידני, מול התאריך שבשם הקובץ", None),
         ("העלאת פרוטוקול", "meeting_upload", "קובץ PDF ידני, באותם כללים כמו מייל", None),
         ("כל הסיכומים שהגיעו", "meetings_index", "כולל טיוטות, נמענים וחיפוש לפי תאריך", None),
@@ -11305,7 +11306,7 @@ def raised_cards(site_id, untreated, returned_ids, open_t, n):
 WAITING_CARDS = [
     ("closure", "ממתינות לאישור סגירה", "לא הופיעו בפרוטוקול האחרון", "site_inbox", "hot"),
     ("late", "משימות באיחור", "עבר תאריך היעד, או \"מיידי\"", "site_view", "hot"),
-    ("drafts", "פרוטוקולים ממתינים לאישור", "הגיעו ומחכים לטיפול במסך הפרוטוקולים", "protocol_desk", "warm"),
+    ("drafts", "פרוטוקולים ממתינים לאישור", "הגיעו ומחכים לטיפול בדף הפרוטוקולים", "protocol_desk", "warm"),
     ("splits", "פרוטוקולים לתיקון", "חלקים לאיחוד ותאריכים לבדיקה", "site_split_repair", "warm"),
 ]
 
@@ -12157,7 +12158,7 @@ HELD_ADVICE = [
     ("תבנית טבלה לא מזוהה", "לחצו 'מיפוי עמודות' ובחרו לכל עמודה מה היא מכילה."),
     ("התאריך בשם הקובץ", "בחרו את התאריך הנכון ולחצו 'פתח ובדוק'."),
     ("מייל בלי קובץ PDF", "אין כאן קובץ לקלוט. לחצו 'התעלם'."),
-    ("הקליטה נקטעה", "העלו את הקובץ מהמייל ב'+ העלאה' במסך הפרוטוקולים, ואז לחצו כאן 'התעלם'."),
+    ("הקליטה נקטעה", "העלו את הקובץ מהמייל ב'+ העלאת פרוטוקול' בדף הפרוטוקולים, ואז לחצו כאן 'התעלם'."),
 ]
 
 
@@ -13571,7 +13572,7 @@ def mail_poll_now():
     return page("תוצאת קליטה", """
 {% if result.error %}<p style="font-weight:600;color:#B42318">הקליטה מהמייל נכשלה: {{ result.error }}</p>
 {% elif result['items'] %}<table class="cards"><tr><th>מייל</th><th>מה קרה איתו</th></tr>{% for i in result['items'] %}<tr><td data-label="מייל">{{ i.subject }}</td><td data-label="מה קרה איתו"><b>{{ i.status }}</b></td></tr>{% endfor %}</table>
-<p>{% for x in sites %}<a class="btn" href="{{ url_for('protocol_desk', site_id=x['id']) }}">מסך הפרוטוקולים: {{ x['name'] }} ({{ x['n'] }})</a> {% endfor %}<a href="{{ url_for('admin_overview') }}#pending-h">כל מה שממתין לבדיקה</a></p>
+<p>{% for x in sites %}<a class="btn" href="{{ url_for('protocol_desk', site_id=x['id']) }}">פרוטוקולים: {{ x['name'] }} ({{ x['n'] }})</a> {% endfor %}<a href="{{ url_for('admin_overview') }}#pending-h">כל מה שממתין לבדיקה</a></p>
 {% else %}<p>לא נמצא מייל חדש לקליטה.</p>{% endif %}
 <p><a href="{{ url_for('admin_overview') }}">חזרה לניהול</a></p>
 """, result=result, sites=[
@@ -14011,12 +14012,12 @@ def catch_up(site_id):
 <td data-label="לעשות"><select name="do_{{ i.rid }}" aria-label="מה לעשות ב-{{ i.name }}">{% for v, label in choices %}{% if v != 'replace' or i.match %}<option value="{{ v }}" {% if v == defaults.get(i.group) %}selected{% endif %}>{{ label }}</option>{% endif %}{% endfor %}</select></td></tr>{% endfor %}</table></div>
 <p><button class="primary">אישור המיון: קליטה של מה שנבחר</button></p></form>
 {% else %}<p>אין קבצים שנעצרו למיון.</p>{% endif %}
-{% if problems %}<p class="note">{{ problems|length }} קבצים צריכים טיפול ידני (אין שורות, אין תאריך או שהקובץ לא שמור) ונשארים במסך הפרוטוקולים.</p>{% endif %}</section>
+{% if problems %}<p class="note">{{ problems|length }} קבצים צריכים טיפול ידני (אין שורות, אין תאריך או שהקובץ לא שמור) ונשארים בדף הפרוטוקולים.</p>{% endif %}</section>
 <section class="cstep{% if held or not drafts %} off{% endif %}"><h2>שלב 2: קליטה לפי סדר התאריכים</h2>
 <p>{{ drafts|length }} טיוטות{% if drafts %}, מ-{{ drafts[0]['meeting_date']|ddmmyy }} עד {{ drafts[-1]['meeting_date']|ddmmyy }}{% endif %}. פרוטוקול שאין בו מה להכריע מאושר לבד, וכל אחד ממשיך את המשימות של הקודם.</p>
 {% if drafts and not held %}<form method="post"><input type="hidden" name="action" value="run"><button class="primary">קליטה לפי הסדר</button></form>{% elif held %}<p class="note">קודם מסיימים את שלב 1.</p>{% endif %}</section>
 <section class="cstep off"><h2>שלב 3: רק מה שצריך אותך</h2><p>הקליטה נעצרת בפרוטוקול שיש בו סעיף לא ברור, ופותחת אותו במסך הפרוטוקול. אחרי האישור חוזרים לכאן וממשיכים.</p></section>
-<p><a href="{{ url_for('protocol_desk', site_id=s['id']) }}">חזרה למסך הפרוטוקולים</a></p>
+<p><a href="{{ url_for('protocol_desk', site_id=s['id']) }}">חזרה לפרוטוקולים</a></p>
 """, s=s, held=held, problems=problems, drafts=drafts, groups=groups, choices=CATCH_UP_CHOICES, defaults=CATCH_UP_DEFAULT)
 
 
@@ -14038,7 +14039,7 @@ def catch_up_check(site_id):
 <td data-label="מה זה"><b>{{ i.what }}</b></td><td data-label="מוצע">{{ i.action }}{% if i.map %} <a href="{{ url_for('review_columns', review_id=i.rid) }}">מיפוי עמודות</a>{% endif %}</td>
 <td data-label="משימות">{% if i.counts %}{% set c = i.counts %}{{ c.same + c.changed }} ממשיכות ({{ c.changed }} עם שינוי) · {{ c.sub }} תת-משימות · {{ c.new }} חדשות{% if c.yellow %} · <b>{{ c.yellow }} לא ברורות</b>{% endif %}{% if c.history_only %}<div class="note">ישן מהפרוטוקול האחרון: יוסיף היסטוריה בלבד</div>{% endif %}{% else %}—{% endif %}</td>
 <td data-label="מול סיכומים באותו תאריך">{% for o in i.others %}<div>{{ o.title }} ({{ o.status }}): {{ o.kind }}, {{ o.share }}% שורות זהות</div>{% else %}—{% endfor %}</td></tr>{% endfor %}</table></div>{% endif %}
-<p><a href="{{ url_for('protocol_desk', site_id=s['id']) }}">חזרה למסך הפרוטוקולים</a></p>
+<p><a href="{{ url_for('protocol_desk', site_id=s['id']) }}">חזרה לפרוטוקולים</a></p>
 """, s=s, items=items, summary=summary)
 
 
@@ -14271,7 +14272,7 @@ def site_protocols_reset(site_id):
     s_row = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     if request.form.get("confirm", "").strip() != "מחק הכול":
         return page("מחיקת פרוטוקולים", """<p>לא נמחק דבר. כדי לאשר יש לכתוב בדיוק: מחק הכול</p>
-<p><a href="{{ url_for('site_protocols', site_id=s['id']) }}">חזרה למאגר הפרוטוקולים</a></p>""",
+<p><a href="{{ url_for('site_protocols', site_id=s['id']) }}">חזרה לפרוטוקולים</a></p>""",
                     s=s_row, url_for=url_for), 400
     reset_site_protocols(site_id)
     return redirect(url_for("site_protocols", site_id=site_id))
@@ -14347,178 +14348,17 @@ def desk_incoming(held, drafts):
 
 @app.route("/sites/<int:site_id>/protocol-desk")
 def protocol_desk(site_id):
-    """The site's protocols waiting for approval: held files to take in, drafts to handle on the one protocol screen."""
-    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    """The protocols page, for whoever takes protocols in and approves them (its address in the bar and in links)."""
+    db().execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     if not can_approve_protocols(current_contact(), site_id):
         abort(403)
-    held = db().execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id DESC", (site_id,)).fetchall()
-    drafts = [{"m": m, "rows": len([r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")])}
-              for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' "
-                                    "ORDER BY meeting_date IS NULL, meeting_date, id", (site_id,)).fetchall()]
-    left = inbox_count(site_id) if is_task_manager(current_contact(), site_id) else 0
-    return page("מסך הפרוטוקולים - " + s["name"], """
-<p><a href="{{ url_for('site_protocols', site_id=s['id']) }}">חזרה לכל הפרוטוקולים</a></p>
-{% if left %}<div id="left" style="background:#FFF3E0;border:1px solid #F0C98A;border-radius:10px;padding:10px 14px;margin:0 0 12px">
-<b>החלטות שנשארו מפרוטוקולים קודמים ({{ left }})</b>
-<p class="note" style="margin:4px 0 8px">משימות מפרוטוקולים שפורסמו לפני שהמסך האחד נכנס, או שלא הוכרעו בו: שורות שלא זוהו, משימות שנעלמו ומשימות בלי אחראי. זו עבודה חד-פעמית. כשהיא תסתיים החלק הזה ייעלם, ופרוטוקול שמאושר במסך האחד לא מוסיף לכאן.</p>
-<a href="{{ url_for('site_inbox', site_id=s['id'], meeting='all') }}" style="display:inline-block;padding:8px 16px;background:#fff;border:1px solid var(--ink);color:var(--ink);border-radius:8px;text-decoration:none;font-weight:700">טיפול בהחלטות שנשארו</a></div>{% endif %}
-<div class="desk-sum" style="display:flex;gap:12px;align-items:center;background:#fff;border:1px solid #DADDE3;border-radius:14px;padding:12px 14px;margin:0 0 10px">
-<b style="font-size:1.875rem;color:var(--brand)">{{ incoming|length }}</b>
-<span style="line-height:1.4">{{ 'פרוטוקולים מחכים לך' if incoming else 'אין פרוטוקולים שמחכים לך' }}<br><span class="note">{{ held|length }} קבצים שנעצרו · {{ drafts|length }} טיוטות</span></span>
-<a href="{{ url_for('meeting_upload', site_id=s['id']) }}" style="margin-inline-start:auto;padding:8px 12px;border:1px solid #DADDE3;border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">+ העלאה</a></div>
-{% if incoming|length > 1 %}<p style="margin:0 0 8px"><a href="{{ url_for('catch_up', site_id=s['id']) }}" style="display:inline-block;padding:10px 14px;border:1px solid var(--ink);border-radius:10px;text-decoration:none;color:var(--ink);font-weight:700">קליטה מרוכזת של כל הממתינים</a> <a href="{{ url_for('catch_up_check', site_id=s['id']) }}" class="note">בדיקה בלבד</a></p>{% endif %}
-{% if incoming %}<div id="desk-filter" style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px">
-<button type="button" data-f="" class="dchip on">הכול {{ incoming|length }}</button>
-{% if held %}<button type="button" data-f="held" class="dchip">חסר משהו {{ held|length }}</button>{% endif %}
-{% if drafts %}<button type="button" data-f="draft" class="dchip">בבדיקה {{ drafts|length }}</button>{% endif %}</div>
-<p class="note" style="margin:0 0 8px">הישן למעלה. כל פרוטוקול מטופל פעם אחת: קובץ שנעצר הופך לטיוטה, וטיוטה מאושרת במסך הפרוטוקול האחד.</p>{% endif %}
-<div id="incoming">
-{% for it in incoming %}{% set r = it.r %}
-<div class="desk-card desk-item"{% if it.kind == 'held' %} id="held-{{ r['id'] }}"{% endif %} data-kind="{{ it.kind }}" style="border:1px solid #DADDE3;border-radius:14px;padding:12px;margin:8px 0;background:#fff">
-{% if it.kind == 'held' %}
-<div style="font-weight:700;line-height:1.4"><bdi class="fname">{{ r['filename'] }}</bdi></div>
-<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px"><span class="note">קובץ{% if r['received'] %} · הועלה {{ it.when }}{% endif %}{% if r['subject'] %} · {{ r['subject'] }}{% endif %}</span>
-<span class="dstate" style="margin-inline-start:auto;background:#FDE2E1;color:#8E1B1B">נעצר: {{ it.state }}</span></div>
-<details class="dact" style="margin-top:8px"><summary class="dbtn">{{ it.action }}</summary>
-<div class="note" style="margin:8px 0 4px">{{ r['reason'] }}</div>
-<div style="font-weight:600;color:#1B4F8C;margin:4px 0">{{ held_advice(r) }}</div>
-<form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="site_id" value="{{ s['id'] }}"><input type="hidden" name="next" value="{{ url_for('protocol_desk', site_id=s['id']) }}">
-{{ review_date_field(r) }}
-<label>סוג <select name="kind">{% for k in kinds %}<option {% if (r['kind'] or 'ביצוע') == k %}selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
-{% if needs_mapping(r) %}<a href="{{ url_for('review_columns', review_id=r['id']) }}" class="primary" style="padding:8px 12px;border-radius:8px;text-decoration:none">מיפוי עמודות</a>{% else %}<button name="mode" value="open" class="primary">פתח ובדוק</button>{% endif %}
-<button formaction="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" formnovalidate class="secondary">התעלם</button>
-{% if it.same_day %}<button name="mode" value="replace" class="secondary">קלוט והחלף טיוטה קיימת</button>{% endif %}
-</form></details>
-{% else %}{% set d = it.r %}
-<div style="font-weight:700;line-height:1.4">{{ protocol_title(d['m']) }}</div>
-<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px"><label class="note"><input type="checkbox" name="ids" value="{{ d['m']['id'] }}" form="desk-bulk" aria-label="סימון"> טיוטה · {{ d['m']['kind'] }} · {{ it.when or 'תאריך לא זוהה' }} · {{ d['rows'] }} סעיפים</label>
-<span class="dstate" style="margin-inline-start:auto;{{ it.style }}">{{ it.state }}</span></div>
-<a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}" class="dbtn" style="margin-top:8px">{{ it.action }}</a>
-{% endif %}</div>
-{% endfor %}</div>
-{% if incoming|length > 10 %}<button type="button" id="desk-more" class="secondary" style="width:100%">ועוד {{ incoming|length - 10 }} · להציג הכול</button>{% endif %}
-<style>
-.dchip{border:1px solid #DADDE3;background:#fff;color:var(--ink);border-radius:14px;padding:4px 12px;font-weight:700;font-size:0.875rem;cursor:pointer;min-height:34px}
-.dchip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
-.dstate{border-radius:12px;padding:2px 10px;font-size:0.8125rem;font-weight:700;white-space:nowrap}
-.dbtn{display:block;text-align:center;background:var(--brand);color:#fff;border-radius:10px;padding:11px;min-height:44px;box-sizing:border-box;font-weight:700;text-decoration:none;cursor:pointer;list-style:none}
-.dbtn::-webkit-details-marker{display:none}
-@media (min-width:1000px){.dbtn{width:fit-content;min-width:11rem;padding:9px 18px;margin-inline-start:auto}}
-details.dact[open] > summary.dbtn{background:#fff;color:var(--ink);border:1px solid #DADDE3}
-.desk-item.far{display:none}
-</style>
-<script>
-(function(){
-  var items=[].slice.call(document.querySelectorAll('.desk-item')), more=document.getElementById('desk-more'), showAll=false, f='';
-  function draw(){var n=0;items.forEach(function(el){var ok=!f||el.dataset.kind===f;if(ok)n++;el.style.display=ok?'':'none';el.classList.toggle('far',ok&&!showAll&&n>10);});
-    if(more)more.style.display=(!showAll&&n>10)?'':'none';}
-  [].forEach.call(document.querySelectorAll('#desk-filter .dchip'),function(b){b.addEventListener('click',function(){
-    f=b.dataset.f;[].forEach.call(document.querySelectorAll('#desk-filter .dchip'),function(x){x.classList.toggle('on',x===b)});draw();});});
-  if(more)more.addEventListener('click',function(){showAll=true;draw();});
-  // arriving from the line on the site's home: the file's form is open and in view
-  var at=location.hash.indexOf('#held-')===0&&document.getElementById(location.hash.slice(1));
-  if(at)showAll=true;
-  draw();
-  if(at){var det=at.querySelector('details.dact');if(det)det.open=true;at.scrollIntoView({block:'center'});}
-})();
-</script>
-{% if drafts %}<details style="margin-top:10px"><summary>עוד אפשרויות: פרסום או מחיקה של כמה יחד, בלי בדיקה</summary>
-<form method="post" id="desk-bulk" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-<p class="note">פרסום בלי המסך מקבל את כל ההצעות של המערכת, ומה שלא הוכרע עובר לתיבת ההחלטות.</p>
-<p><button name="all" value="1" onclick="return confirm('לפרסם את כל הטיוטות לפי סדר התאריכים, בלי בדיקה?')">פרסם הכל</button>
-<button>פרסם את הנבחרים</button>
-<button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הנבחרים</button></p>
-</form></details>{% endif %}
-""", s=s, held=held, drafts=drafts, kinds=PROTOCOL_KINDS, left=left, incoming=desk_incoming(held, drafts))
+    return protocols_page.view(site_id)
 
 
 @app.route("/sites/<int:site_id>/protocols")
 def site_protocols(site_id):
-    """What waits for a person first (held files, then drafts), then the published protocols, newest protocol date
-    first; sort by publish time or filter to this month."""
-    s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    sort = request.args.get("sort", "date")
-    this_month = request.args.get("month") == "current"
-    month_key = dt.date.today().strftime("%Y-%m")
-    on_date = request.args.get("on", "")  # exact protocol date, ISO
-    ym = request.args.get("ym", "") if not this_month else month_key  # a month, YYYY-MM
-    items = []
-    for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchall():
-        if this_month and not (m["meeting_date"] or "").startswith(month_key):
-            continue
-        if on_date and m["meeting_date"] != on_date:
-            continue
-        if ym and not (m["meeting_date"] or "").startswith(ym):
-            continue
-        rows = [r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")]
-        items.append({"m": m, "rows": len(rows)})
-    if sort == "published":
-        items.sort(key=lambda i: (i["m"]["published_at"] or "", i["m"]["id"]), reverse=True)
-    else:
-        items.sort(key=lambda i: (i["m"]["meeting_date"] or "", i["m"]["published_at"] or ""), reverse=True)
-    drafts, full = [], sees_drafts(current_contact(), site_id)
-    for m in db().execute("SELECT * FROM meetings WHERE site_id=? AND status!='published' ORDER BY id DESC", (site_id,)).fetchall():
-        drafts.append({"m": m, "rows": len([r for r in json.loads(m["staged_rows"] or "[]") if not r.get("skip")])})
-    jobs = intake_jobs_of(site_id)
-    if any(j["status"] in ("waiting", "working") for j in jobs):
-        kick_intake_worker()  # a queue cut off by a restart goes on
-        jobs = intake_jobs_of(site_id)
-    return page("מאגר פרוטוקולים - " + s["name"], ("{% if full %}" + INTAKE_QUEUE_TPL + "{% endif %}") + """
-{% if site_pending %}<h3 id="waiting">ממתין לבדיקה לאתר הזה ({{ site_pending|length }})</h3>
-{% if can_manage and site_pending|length > 1 %}<form method="post" id="heldbulk" action="{{ url_for('site_held_dismiss', site_id=s['id']) }}" onsubmit="return confirm('להתעלם מכל הקבצים שסומנו? הם יורדו מהרשימה ולא ייקלטו.')"
- style="position:sticky;top:0;z-index:5;background:#F5F6F8;padding:6px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-<label><input type="checkbox" onclick="document.querySelectorAll('input[form=heldbulk]').forEach(function(c){c.checked=this.checked}, this)"> סמן הכול</label>
-<button class="secondary">התעלם מהמסומנים</button><span class="note">לקבצים שאינם פרוטוקולים, או שכבר במערכת</span></form>{% endif %}
-{% if can_manage %}{% set nd = no_date_count(site_pending) %}{% if nd %}<form method="post" action="{{ url_for('site_held_retry_dates', site_id=s['id']) }}" style="margin:6px 0 10px">
-<button class="primary">נסה שוב לזהות תאריך ({{ nd }} קבצים)</button> <span class="note">קורא מחדש את הקבצים שנעצרו כי לא נמצא בהם תאריך, עם הזיהוי המשופר (למשל תאריך שכתוב לבד בראש הפרוטוקול)</span></form>{% endif %}{% endif %}
-{% for r in site_pending %}<div id="held-{{ r['id'] }}" style="border:1px solid #ccc;border-radius:12px;background:#fff;padding:10px 12px;margin:6px 0;scroll-margin-top:12px">
-<div>{% if can_manage and site_pending|length > 1 %}<input type="checkbox" name="ids" value="{{ r['id'] }}" form="heldbulk" aria-label="סימון"> {% endif %}<b><bdi class="fname">{{ r['filename'] }}</bdi></b> · {{ r['subject'] or '' }}</div>
-<div class="note">{{ r['reason'] }} · {{ r['received'] or '' }}</div>
-<div style="font-weight:600;color:#1B4F8C;margin:4px 0">← {{ held_advice(r) }}</div>
-{% if review_file_missing(r) %}<p style="color:#B71C1C;font-weight:600;margin:4px 0">הקובץ כבר לא שמור בשרת (נמחק בעדכון גרסה). יש להעלות אותו שוב וללחוץ "התעלם" כאן.</p>{% endif %}
-<form method="post" action="{{ url_for('mail_review_ingest', review_id=r['id']) }}"><input type="hidden" name="next" value="{{ request.full_path }}">
-סוג: <select name="kind">{% for k in ['ביצוע', 'תכנון להיתר', 'שימור', 'סופרפוזיציה'] %}<option value="{{ k }}" {% if (r['kind'] or 'ביצוע') in ([k, 'שבועית'] if k == 'ביצוע' else [k]) %}selected{% endif %}>{{ 'ביצוע / שבועית' if k == 'ביצוע' else k }}</option>{% endfor %}</select>
-{{ review_date_field(r) }}
-<p style="margin:8px 0 4px">{% if needs_mapping(r) %}<a href="{{ url_for('review_columns', review_id=r['id']) }}" class="primary" style="padding:8px 12px;border-radius:8px;text-decoration:none">מיפוי עמודות</a> {% endif %}<button name="mode" value="open" class="primary">פתח ובדוק</button>
-<button formaction="{{ url_for('mail_review_dismiss', review_id=r['id']) }}" formnovalidate class="secondary">התעלם</button></p>
-<details><summary class="note" style="cursor:pointer">עוד אפשרויות</summary>
-<p style="margin:6px 0"><button name="mode" value="keep_both" class="secondary">קלוט</button> <span class="note">שמירה כטיוטה בלי לפתוח אותה</span></p>
-<p style="margin:6px 0"><button name="mode" value="replace" class="secondary">קלוט והחלף טיוטה קיימת</button> <span class="note">גרסה מתוקנת: מחליפה טיוטה קודמת של אותו תאריך</span></p></details>
-</form>
-</div>{% endfor %}{% endif %}
-{% if full and drafts %}<h3>הועלו ולא פורסמו (טיוטות)</h3>
-<form method="post" action="{{ url_for('site_protocols_publish', site_id=s['id']) }}">
-<p><button>פרסם את הנבחרים</button> <button name="all" value="1" onclick="return confirm('לפרסם את כל הטיוטות לפי סדר התאריכים?')">פרסם הכל</button> <span class="note">מסומנים: הפרוטוקולים יפורסמו מהישן לחדש.</span>
-{% if can_manage %} <button formaction="{{ url_for('site_drafts_delete', site_id=s['id']) }}" onclick="return confirm('למחוק את הטיוטות שסומנו? הפעולה אינה הפיכה.')">מחק את הטיוטות שסומנו</button>{% endif %}</p>
-<table class="cards"><tr><th></th><th>סוג</th><th>תאריך הפרוטוקול</th><th>קובץ</th><th>שורות שזוהו</th><th></th></tr>
-{% for d in drafts %}<tr><td data-label="בחירה"><input type="checkbox" name="ids" value="{{ d['m']['id'] }}"></td><td data-label="סוג">{{ d['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ d['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="קובץ"><b>{{ protocol_title(d['m']) }}</b><div class="note"><bdi class="fname">{{ d['m']['source_name'] or '' }}</bdi></div></td><td data-label="שורות שזוהו">{{ d['rows'] }}{% if d['rows'] == 0 %} <span class="note">לא זוהו שורות - בדקו את הקובץ</span>{% endif %}</td>
-<td data-label=""><a href="{{ url_for('meeting_review', meeting_id=d['m']['id']) }}">פתח ובדוק</a></td></tr>{% endfor %}</table></form>{% endif %}
-<p>
-<a href="{{ url_for('site_protocols', site_id=s['id'], sort=sort) }}" {% if not this_month %}style="font-weight:bold"{% endif %}>כל הפרוטוקולים</a> · <a href="{{ url_for('protocol_desk', site_id=s['id']) }}"><b>מסך הפרוטוקולים (קליטה, תיקון, פרסום)</b></a> · <a href="{{ url_for('site_images', site_id=s['id']) }}">תמונות לפי נושא</a> ·
-<a href="{{ url_for('site_protocols', site_id=s['id'], sort=sort, month='current') }}" {% if this_month %}style="font-weight:bold"{% endif %}>החודש</a>
-</p>
-<form method="get" style="margin-bottom:8px">{% if this_month %}<input type="hidden" name="month" value="current">{% endif %}
-מיון לפי <select name="sort">
-<option value="date" {% if sort != 'published' %}selected{% endif %}>תאריך הפרוטוקול (החדשים קודם)</option>
-<option value="published" {% if sort == 'published' %}selected{% endif %}>זמן הפרסום (החדשים קודם)</option>
-</select> <button>מיון</button></form>
-<form method="get" style="margin-bottom:8px">תאריך מסוים <input type="date" name="on" value="{{ on_date }}"> חודש <input type="month" name="ym" value="{{ ym }}"> <button>הצג</button> <a href="{{ url_for('site_protocols', site_id=s['id']) }}">הצג הכול</a></form>
-<table class="cards"><tr><th>סוג</th><th>תאריך הפרוטוקול</th><th>זמן הפרסום</th><th>קובץ</th><th>שורות</th><th></th></tr>
-{% for i in items %}<tr><td data-label="סוג">{{ i['m']['kind'] }}</td><td data-label="תאריך הפרוטוקול">{{ i['m']['meeting_date'] or 'לא זוהה' }}</td>
-<td data-label="זמן הפרסום">{{ i['m']['published_at'] or '' }}</td><td data-label="קובץ"><b>{{ protocol_title(i['m']) }}</b><div class="note"><bdi class="fname">{{ i['m']['source_name'] or '' }}</bdi></div></td><td data-label="שורות">{{ i['rows'] }}</td>
-<td data-label=""><a href="{{ url_for('meeting_view', meeting_id=i['m']['id']) }}">פתיחה</a></td></tr>
-{% else %}<tr><td colspan="6">{{ 'אין פרוטוקולים מפורסמים בחודש הנוכחי' if this_month else 'אין פרוטוקולים מפורסמים' }}</td></tr>{% endfor %}</table>
-{% if is_admin %}<h3>מחיקת כל הפרוטוקולים (למנהל בלבד)</h3>
-<form method="post" action="{{ url_for('site_protocols_reset', site_id=s['id']) }}" onsubmit="return confirm('למחוק את כל הפרוטוקולים והמשימות של האתר? הפעולה אינה הפיכה.')">
-<p class="note">ימחקו כל הפרוטוקולים והטיוטות, המשימות שנוצרו מהם, ההיסטוריה, השיוכים, ההערות והקבצים המקושרים למשימות. אנשי הקשר, האתר, התוכניות והחלטות שנרשמו ידנית נשארים.</p>
-<input name="confirm" placeholder='כתבו "מחק הכול"'> <button>מחיקה</button></form>{% endif %}
-""", s=s, full=full, items=items, sort=sort, this_month=this_month, drafts=drafts, on_date=on_date, ym=ym, jobs=jobs,
-    is_admin=current_contact()["is_admin"], can_manage=is_task_manager(current_contact(), site_id),
-    site_pending=db().execute("SELECT * FROM mail_review WHERE site_id=? AND status='ממתין' ORDER BY id DESC",
-                              (site_id,)).fetchall() if full else [])
+    """The same page, for everyone who may read protocols. What waits and the actions show by permission."""
+    return protocols_page.view(site_id)
 
 
 FILE_DATE = re.compile(r"(?<!\d)(\d{2})\.(\d{2})\.(\d{4}|\d{2})(?!\d)")
@@ -14573,7 +14413,7 @@ def meeting_upload(site_id):
 <form method="post" enctype="multipart/form-data">
 <p>סוג פגישה <select name="kind"><option value="ביצוע">ביצוע / שבועית</option><option>תכנון להיתר</option><option>שימור</option><option>סופרפוזיציה</option></select></p>
 <p>אפשר לבחור כמה קבצים בבת אחת. תאריך הפרוטוקול נקבע לפי התאריך שבקובץ, ואם אין כזה - לפי התאריך שבשם הקובץ.</p>
-<p class="note">קובץ אחד נקרא מיד ופותח את הבדיקה. כמה קבצים נכנסים לתור ונקראים אחד אחרי השני ברקע: אפשר להמשיך לעבוד, ובמאגר הפרוטוקולים רואים את המצב של כל קובץ.</p>
+<p class="note">קובץ אחד נקרא מיד ופותח את הבדיקה. כמה קבצים נכנסים לתור ונקראים אחד אחרי השני ברקע: אפשר להמשיך לעבוד, ובדף הפרוטוקולים רואים את המצב של כל קובץ.</p>
 <input type="file" name="file" accept=".pdf" multiple required> <button>העלאה לבדיקה</button></form>
 <ul id="up-list" class="note" style="list-style:none;padding:0"></ul>
 <script>
@@ -14730,7 +14570,7 @@ def meeting_view(meeting_id):
     for pr in db().execute("SELECT task_id, file FROM task_images WHERE meeting_id=? ORDER BY id", (meeting_id,)).fetchall():
         pics.setdefault(pr["task_id"], []).append(pr["file"])
     return page(f"פרוטוקול {date_txt}", """
-<p class="subnav"><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">מאגר הפרוטוקולים</a><a href="{{ url_for('protocol_dates', site_id=m['site_id']) }}">תיקון תאריך וסוג</a></p>
+<p class="subnav"><a href="{{ url_for('site_protocols', site_id=m['site_id']) }}">פרוטוקולים</a><a href="{{ url_for('protocol_dates', site_id=m['site_id']) }}">תיקון תאריך וסוג</a></p>
 <p><b>{{ protocol_title(m) }}</b></p>
 <p>סוג: {{ m['kind'] }} · תאריך: {{ date_txt }} · קובץ: <bdi class="fname">{{ m['source_name'] or '' }}</bdi></p>
 {% if manage %}<p class="note">שינוי סטטוס נשמר מיד כשבוחרים ברשימה, על שמך.</p>{% endif %}
@@ -15517,7 +15357,7 @@ PROTOCOL_SCREEN_TPL = """
 <div class="pw">
 {% if not draft %}<p class="flash">הפרוטוקול כבר פורסם{% if m['approved_by'] %} (אושר על ידי {{ m['approved_by'] }}){% endif %}. אפשר לצפות בו, לא לשנות אותו כאן.</p>{% endif %}
 {% for o in same_day %}<p class="flash" style="background:#FFF3E0;color:#8A4B00">יש כבר פרוטוקול לאותו תאריך: <a href="{{ url_for('meeting_review', meeting_id=o['id']) if o['status'] != 'published' else url_for('meeting_view', meeting_id=o['id']) }}">{{ protocol_title(o) }}</a> ({{ 'פורסם' if o['status'] == 'published' else 'טיוטה' }}). אם זה אותו פרוטוקול, מחקו את הטיוטה הזו.</p>{% endfor %}
-<p><a href="{{ url_for('protocol_desk', site_id=m['site_id']) }}">חזרה למסך הפרוטוקולים</a>{% if has_pdf %} · <a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">הקובץ המקורי (PDF)</a>{% else %} · <span class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה)</span>{% endif %}</p>
+<p><a href="{{ url_for('protocol_desk', site_id=m['site_id']) }}">חזרה לפרוטוקולים</a>{% if has_pdf %} · <a href="{{ url_for('meeting_original', meeting_id=m['id']) }}" target="_blank">הקובץ המקורי (PDF)</a>{% else %} · <span class="note">הקובץ המקורי כבר לא שמור בשרת (נשמר שנה)</span>{% endif %}</p>
 {% if new_people and can_approve %}<details class="pbox" open style="border-color:#F0C98A;background:#FFF8EE"><summary><b>{{ new_people|length }} אנשים בפרוטוקול הזה לא נמצאים באנשי הקשר</b></summary>
 <p class="note">כדאי להוסיף אותם עכשיו, פעם אחת: המשימות שלהם ישויכו אליהם, והכרטיסים בהמשך יציעו אותם. אפשר לתקן שם ולהשלים ארגון.</p>
 <form method="post" action="{{ url_for('missing_people_view', site_id=m['site_id']) }}"><input type="hidden" name="next" value="{{ url_for('meeting_review', meeting_id=m['id']) }}">
@@ -18628,6 +18468,7 @@ def admin_today_groups(me, today=None):
 plan_docs.register(app, sys.modules[__name__])
 bar_news.register(sys.modules[__name__])
 tasks_page.register(sys.modules[__name__])
+protocols_page.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
 role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])

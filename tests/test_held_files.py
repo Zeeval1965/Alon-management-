@@ -108,8 +108,8 @@ class WaitingFirstTests(AppTestCase):
                            "VALUES (1,'ביצוע','2026-12-10','draft.pdf','draft','[]')")
             A.db().commit()
         html = self.page()
-        self.assertLess(html.index(f'id="held-{rid}"'), html.index("הועלו ולא פורסמו"))
-        self.assertLess(html.index("הועלו ולא פורסמו"), html.index("מיון לפי"))
+        self.assertLess(html.index(f'id="held-{rid}"'), html.index("פרוטוקולים שפורסמו"))
+        self.assertLess(html.index("לא זוהו סעיפים"), html.index("פרוטוקולים שפורסמו"))
 
     def test_upload_that_is_held_opens_on_its_card(self):
         import io
