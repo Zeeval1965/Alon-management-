@@ -76,6 +76,17 @@ class HomeBuildings(AppTestCase):
         self.assertNotIn("באיחור", bar)  # the first card says it, right below
         self.assertNotIn("₪", bar)
 
+    def test_the_position_opens_the_chapters_behind_and_not_the_money_page(self):
+        with A.app.app_context():
+            A.db().execute("UPDATE schedule_acts SET planned_start=date(planned_start,'-4 months'), planned_end=date(planned_end,'-4 months')")
+            A.db().commit()
+        h = self._home("sup@test")
+        self.assertRegex(self._bar(h), "פיגור של .* בלוח הזמנים")
+        bar = h[h.index('<div class="sbar'):h.index('<div class="cw">')]
+        self.assertIn('href="#g-behind"', bar)
+        self.assertNotIn("plan-vs-paid", bar)
+        self.assertIn('id="g-behind"', h)
+
     def test_general_home_shows_the_position_in_the_sites_table_not_in_the_bar(self):
         html = self.login("admin@test").get("/").get_data(as_text=True)
         self.assertEqual(self._bar(html), "")

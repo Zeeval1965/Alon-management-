@@ -17920,7 +17920,7 @@ def site_bar(me, site_id):
     pos = schedule_position(site_id)
     if pos:
         n = len(pos["behind"])
-        pvp = url_for("plan_vs_paid_page", site_id=site_id) if role_caps.can(me, "money", site_id) else ""
+        pvp = "#g-behind" if n else ""  # the chapters behind, on this page: not the money page (the user, 31.12.2026)
         out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
                     "small": f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
         if n:
@@ -18194,7 +18194,7 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 {% if ball and ball.n %}<div class="td cb">{{ tg(ball) }}</div>{% endif %}
 </div></div></div>
 <script>(function(){function o(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(!e)return;for(var p=e;p;p=p.parentElement)if(p.tagName==="DETAILS")p.open=true;e.scrollIntoView();}
-addEventListener("hashchange",o);o();})();</script>"""
+addEventListener("hashchange",o);document.addEventListener("click",function(e){if(e.target.closest('a[href^="#g-"]'))setTimeout(o);});o();})();</script>"""
 
 
 SCENE_TPL = """
@@ -18301,8 +18301,8 @@ def site_today(site_id):
     groups = today_groups(site_id, me)
     pos = schedule_position(site_id)
     if pos:
-        groups.insert(1, {"key": "behind", "title": "פרקי עבודה בפיגור", "why": f"מול לוח הזמנים החוזי, לפי חשבון {pos['month']}",
-                          "rows": [], "n": len(pos["behind"]), "more_label": "פירוט",
+        groups.insert(1, {"key": "behind", "title": "פרקי עבודה בפיגור", "why": f"מול לוח הזמנים, לפי חשבון {pos['month']}",
+                          "rows": [], "n": len(pos["behind"]), "more_label": "לדף התשלומים",
                           "more_url": url_for("plan_vs_paid_page", site_id=site_id) if may_open(me, site_id, "plan_vs_paid_page") else "",
                           "links": [{"name": c, "hot": months_words(n) if n else "עוד לא התחיל"} for c, n in pos["behind"]]})
     last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchone()[0]
