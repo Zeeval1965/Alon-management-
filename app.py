@@ -12223,6 +12223,91 @@ def _ingest_pdf(site_id, pdf_bytes, filename, kind="ביצוע", recipients="", 
             pass
 
 
+DATE_GAP_DAYS = 31  # a file name's date further than this from the document's date is not settled without a person
+
+
+def document_date(site_id, kind, named, inner):
+    """The date written in the document, when it settles a file whose name says another date (user, 31.12.2026: the app
+    chooses by itself). Only when it is clear: one date in the document, not in the future, near the name's date, and
+    with no published protocol of the site on that date (then the document may be an old one saved again). Else None."""
+    if not named or len(inner) != 1 or named in inner:
+        return None
+    day = next(iter(inner))
+    if day > dt.date.today().isoformat() or abs((dt.date.fromisoformat(day) - dt.date.fromisoformat(named)).days) > DATE_GAP_DAYS:
+        return None
+    group = kind_group(norm_kind(kind))
+    taken = db().execute(f"SELECT 1 FROM meetings WHERE site_id=? AND status='published' AND meeting_date=? "
+                         f"AND kind IN ({','.join('?' * len(group))})", (site_id, day, *group)).fetchone()
+    return None if taken else day
+
+
+def _title_of_file(filename, day=None):
+    """A protocol's title from its file name; with a settled date, the title says that date and not the name's."""
+    title = os.path.splitext(filename or "")[0]
+    return FILE_DATE.sub(lambda _m: dt.date.fromisoformat(day).strftime("%d.%m.%Y"), title, count=1) if day else title
+
+
+AUTO_DATE = "בחירת תאריך אוטומטית"
+
+
+def settle_waiting_dates():
+    """Files that waited only for a choice between the name's date and the document's: those the document settles go to
+    the intake queue, once each. Returns how many."""
+    n = 0
+    for r in db().execute("SELECT * FROM mail_review WHERE status='ממתין' AND site_id IS NOT NULL AND date_options IS NOT NULL").fetchall():
+        inner = {parse_date(day) for day, where in json.loads(r["date_options"]) if where == "מתוך הקובץ"} - {None}
+        path = upload_file(r["file_path"])
+        if len(inner) == 1 and db().execute("SELECT 1 FROM meetings WHERE site_id=? AND source_name=? AND meeting_date=?",
+                                            (r["site_id"], r["filename"], *inner)).fetchone():
+            db().execute("UPDATE mail_review SET status='טופל' WHERE id=? AND status='ממתין'", (r["id"],))  # another copy of it is in
+            _log_intake(r["site_id"], "עותק נוסף", f"{r['filename']}: הפרוטוקול כבר במערכת")
+            db().commit()
+            continue
+        if path is None or not document_date(r["site_id"], r["kind"] or "ביצוע", date_from_filename(r["filename"]), inner):
+            continue
+        if db().execute("SELECT 1 FROM intake_jobs WHERE site_id=? AND filename=? AND created_by=?",
+                        (r["site_id"], r["filename"], AUTO_DATE)).fetchone():
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if db().execute("UPDATE mail_review SET status='טופל' WHERE id=? AND status='ממתין'", (r["id"],)).rowcount:
+            enqueue_protocol(r["site_id"], norm_kind(r["kind"] or "ביצוע"), r["filename"], data, AUTO_DATE)
+            n += 1
+        db().commit()
+    return n
+
+
+def settle_draft_of_29_12():
+    """Once: the draft of הלל הזקן 14 whose file is named 22.12.2026 but whose document says 29.12.26, taken in under the
+    name's date. The user asked that the date be set for them (31.12.2026). A published protocol is not touched."""
+    wrong, right = "2026-12-22", "2026-12-29"
+    d = db()
+    if d.execute("SELECT 1 FROM app_settings WHERE key='date_29_12_settled'").fetchone():
+        return False
+    for m in d.execute("SELECT m.* FROM meetings m JOIN sites s ON s.id=m.site_id WHERE s.name LIKE 'הלל הזקן 14%' "
+                       "AND m.status!='published' AND m.meeting_date=?", (wrong,)).fetchall():
+        path = upload_file(m["original_path"]) if m["original_path"] else None
+        if date_from_filename(m["source_name"]) != wrong or path is None:
+            continue
+        if {parse_date(r.get("meeting_date")) for r in extract_rows(path)} != {right}:
+            continue
+        if d.execute("SELECT 1 FROM meetings WHERE site_id=? AND source_name=? AND meeting_date=?",
+                     (m["site_id"], m["source_name"], right)).fetchone():
+            continue
+        rows = json.loads(m["staged_rows"] or "[]")
+        for r in rows:
+            if parse_date(r.get("meeting_date")) == wrong:
+                r["meeting_date"] = _ddmmyy(right)
+        title = m["title"] if m["title"] and date_from_filename(m["title"]) != wrong else _title_of_file(m["source_name"], right)
+        d.execute("UPDATE meetings SET meeting_date=?, staged_rows=?, title=?, date_confirmed=1 WHERE id=? AND status!='published' "
+                  "AND staged_rows IS ?", (right, json.dumps(rows, ensure_ascii=False), title, m["id"], m["staged_rows"]))
+        d.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES ('date_29_12_settled', ?)", (dt.datetime.now().isoformat(timespec="seconds"),))
+        _log_intake(m["site_id"], "תאריך לפי המסמך", f"{m['source_name']}: הטיוטה עברה מ-{_ddmmyy(wrong)} ל-{_ddmmyy(right)}", meeting_id=m["id"])
+        d.commit()
+        return True
+    return False
+
+
 def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, meta, mode,
                    fallback_date, layout, force_date):
     rows = extract_rows(tmp_path, image_dir=os.path.join(UPLOAD_DIR, "protocol_images", str(site_id)), layout=layout)
@@ -12235,7 +12320,7 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
     kind = norm_kind(kind)
     group = kind_group(kind)
     kmarks = ",".join("?" * len(group))
-    named = date_from_filename(filename)
+    named, settled = date_from_filename(filename), None
     if force_date:
         # the date a person chose in review: the whole file is one protocol of that date
         for r in rows:
@@ -12244,7 +12329,11 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
         # A file named with a date is one protocol of that date, when the file agrees: its latest date is
         # that date, or it prints none. Otherwise the intake stops here and a person chooses the date.
         inner = {parse_date(r.get("meeting_date")) for r in rows if r.get("meeting_date")} - {None}
-        if inner and max(inner) != named:
+        settled = document_date(site_id, kind, named, inner)
+        if settled:
+            _log_intake(site_id, "תאריך לפי המסמך", f"{filename}: נבחר {_ddmmyy(settled)}, התאריך שכתוב בתוך המסמך")
+            named = settled
+        elif inner and max(inner) != named:
             options = [(_ddmmyy(named), "לפי שם הקובץ")] + [(_ddmmyy(d), "מתוך הקובץ") for d in sorted(inner, reverse=True)]
             _save_review(meta, site_id, kind,
                          f"התאריך בשם הקובץ ({_ddmmyy(named)}) שונה מהתאריך בתוך הקובץ "
@@ -12288,7 +12377,9 @@ def _ingest_pdf_at(tmp_path, site_id, pdf_bytes, filename, kind, recipients, met
         cur = db().execute(
             "INSERT INTO meetings(site_id, kind, source_name, staged_rows, meeting_date, recipients, title) VALUES (?,?,?,?,?,?,?)",
             (site_id, kind, filename, json.dumps(group, ensure_ascii=False), day, recipients or None,
-             (meta or {}).get("subject") or os.path.splitext(filename or "")[0]))
+             (meta or {}).get("subject") or _title_of_file(filename, settled)))
+        if settled:
+            db().execute("UPDATE meetings SET date_confirmed=1 WHERE id=?", (cur.lastrowid,))
         keep_original_pdf(site_id, cur.lastrowid, pdf_bytes)
         ids.append(cur.lastrowid)
     return ids
@@ -12375,6 +12466,13 @@ def _run_intake_job(job):
 def run_intake_jobs(max_jobs=None):
     """Reads waiting jobs one after another until none is left. Returns how many were read."""
     n = 0
+    with app.app_context():
+        for settle in (settle_waiting_dates, settle_draft_of_29_12):
+            try:
+                settle()
+            except Exception:  # never in the way of the queue itself
+                db().rollback()
+                app.logger.exception("settling protocol dates failed")
     while max_jobs is None or n < max_jobs:
         with app.app_context():
             job = _claim_intake_job()
