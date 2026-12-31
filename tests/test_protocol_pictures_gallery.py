@@ -62,10 +62,18 @@ class GalleryOrderTests(AppTestCase):
             d.commit()
         html = self.login("sup@test").get("/sites/1/images").get_data(as_text=True)
         self.assertLess(html.index("b" * 16), html.index("a" * 16))
-        self.assertIn("13.12.26 <b>0</b>", html)
-        self.assertIn("06.12.26 <b>1</b>", html)
-        self.assertIn("פרוטוקול 06.12.26 · 1 תמונות", html)
+        self.assertIn("06.12.26 (1)</option>", html)
+        self.assertIn("<bdi>06.12.26</bdi><small><bdi>תמונה אחת</bdi></small>", html)
+        # a protocol without pictures takes no place above them: it is in a closed list after the last picture
+        self.assertNotIn("13.12.26 (0)", html)
+        self.assertIn("פרוטוקולים בלי תמונות שמורות (1)", html)
+        self.assertGreater(html.index('<a href="/meetings/3/view">13.12.26</a>'), html.index("a" * 16))
         self.assertIn('id="viewer"', html)
         one = self.login("sup@test").get(f"/sites/1/images?meeting={ids['2026-12-06']}").get_data(as_text=True)
         self.assertIn("b" * 16, one)
         self.assertNotIn("a" * 16, one)
+        self.assertIn("לכל התמונות", one)
+
+    def test_site_without_pictures_says_so(self):
+        html = self.login("sup@test").get("/sites/1/images").get_data(as_text=True)
+        self.assertIn("עוד לא נשמרו תמונות", html)
