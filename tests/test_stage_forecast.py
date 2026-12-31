@@ -326,7 +326,7 @@ class InvoiceReminderTests(AppTestCase):
             sup = self.login("sup@test")
             for path in ("/sites/1/today", "/sites/1/supervisor-board", "/sites/1", "/sites/1/payments"):
                 self.assertIn("הקבלן לא הגיש חשבון 11/2026", sup.get(path).get_data(as_text=True), path)
-            self.assertIn("הלל הזקן 14: הקבלן לא הגיש חשבון 11/2026", self.login("admin@test").get("/").get_data(as_text=True))
+            self.assertRegex(self.login("admin@test").get("/").get_data(as_text=True), "הלל הזקן 14: <span[^>]*>הקבלן לא הגיש חשבון 11/2026")
             payments = sup.get("/sites/1/payments").get_data(as_text=True)
             self.assertIn("הקבלן לא הגיש עד 05.12.26</td>", payments)
             self.assertNotIn("✓ אין חודש חסר", payments)

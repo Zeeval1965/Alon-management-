@@ -15799,7 +15799,7 @@ def invoice_banner(site_id, me, site_name=""):
     url = url_for("site_payments", site_id=site_id)
     if site_name:
         url = url_for("switch_site", to=site_id, next=url)
-    return Markup(render_template_string("""<a class="inv-alert" href="{{ url }}" style="display:block;color:#4B5563;font-size:0.8125rem;line-height:1.4;padding:4px 0;margin:0 0 6px;text-decoration:none">{% if name %}{{ name }}: {% endif %}{{ a.title }} · <span style="text-decoration:underline">{{ 'העלאה' if edit else 'חשבונות' }}</span></a>""",
+    return Markup(render_template_string("""<a class="inv-alert" href="{{ url }}" style="display:block;color:#4B5563;font-size:0.8125rem;line-height:1.4;padding:4px 0;margin:0 0 6px;text-decoration:none">{% if name %}{{ name }}: {% endif %}{% if name %}<span style="text-decoration:underline">{{ a.title }}</span>{% else %}{{ a.title }} · <span style="text-decoration:underline">{{ 'העלאה' if edit else 'חשבונות' }}</span>{% endif %}</a>""",
                                          a=a, url=url, name=site_name, edit=role_caps.can(me, "money_edit", site_id)))
 
 
