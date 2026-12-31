@@ -15773,16 +15773,15 @@ def invoice_alert(site_id, today=None):
             soon = month
     if not late and not soon:
         return None
-    wait = f"החשבון של {_my(soon)} צריך להתקבל עד {_ddmmyy_dot(invoice_deadline(soon).isoformat())}" if soon else ""
+    wait = f"הקבלן צריך להגיש חשבון {_my(soon)} עד {_ddmmyy_dot(invoice_deadline(soon).isoformat())}" if soon else ""
     if not late:
-        return {"late": [], "title": wait, "sub": ""}
+        return {"late": [], "title": wait}
     days = (today - invoice_deadline(late[0])).days
     behind = he_count(days, "איחור של יום אחד", "ימי איחור")
-    title = f"לא התקבל החשבון של {_my(late[0])}: {behind}" if len(late) == 1 else \
-        f"לא התקבלו {len(late)} חשבונות, מ-{_my(late[0])} עד {_my(late[-1])}: {behind}"
-    sub = f"המועד האחרון היה {_ddmmyy_dot(invoice_deadline(late[0]).isoformat())}"
+    title = f"הקבלן לא הגיש חשבון {_my(late[0])} · {behind}" if len(late) == 1 else \
+        f"הקבלן לא הגיש {len(late)} חשבונות, {_my(late[0])} עד {_my(late[-1])} · {behind}"
     return {"late": [{"month": _my(m), "due": _ddmmyy_dot(invoice_deadline(m).isoformat())} for m in late],
-            "title": title, "sub": sub + (f". {wait}" if wait else "")}
+            "title": title}
 
 
 def invoice_due(site_id, today=None):
@@ -15792,18 +15791,16 @@ def invoice_due(site_id, today=None):
 
 
 def invoice_banner(site_id, me, site_name=""):
-    """The alert as a strip at the top of a screen, for whoever sees the site's invoices: red once late, else a notice."""
+    """The alert as one small quiet line, for whoever sees the site's invoices: not sending the invoice is the
+    contractor's matter, so it must not compete with the site's own late tasks (user, 31.12.2026)."""
     a = invoice_alert(site_id) if me is not None and role_caps.can(me, "money", site_id) else None
     if a is None:
         return Markup("")
-    look = "background:#FDE7E7;color:#8E1616;border:1px solid #E5A3A3" if a["late"] else "background:#FEF0E6;color:#16202B;border:1px solid #F3D3B5"
     url = url_for("site_payments", site_id=site_id)
     if site_name:
         url = url_for("switch_site", to=site_id, next=url)
-    return Markup(render_template_string("""<a class="inv-alert{{ ' late' if a.late }}" href="{{ url }}" style="display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;{{ look }};border-radius:12px;padding:12px 16px;margin:0 0 12px;text-decoration:none">
-<span style="flex:1 1 14rem;min-width:0"><b style="display:block">{% if name %}{{ name }}: {% endif %}{{ a.title }}</b>{% if a.sub %}<span style="font-size:0.9375rem">{{ a.sub }}</span>{% endif %}</span>
-<span style="font-size:0.9375rem;text-decoration:underline">{{ 'להעלאת החשבון' if edit else 'לדף החשבונות' }}</span></a>""", a=a, look=look, url=url, name=site_name,
-                                         edit=role_caps.can(me, "money_edit", site_id)))
+    return Markup(render_template_string("""<a class="inv-alert" href="{{ url }}" style="display:block;color:#4B5563;font-size:0.8125rem;line-height:1.4;padding:4px 0;margin:0 0 6px;text-decoration:none">{% if name %}{{ name }}: {% endif %}{{ a.title }} · <span style="text-decoration:underline">{{ 'העלאה' if edit else 'חשבונות' }}</span></a>""",
+                                         a=a, url=url, name=site_name, edit=role_caps.can(me, "money_edit", site_id)))
 
 
 def send_invoice_reminder(site_id, today=None):
@@ -16385,21 +16382,21 @@ def site_payments(site_id):
 {% if not pending %}<div><b>{{ counts['now'] }}</b><small>סעיפים בביצוע</small></div><div><b>{{ counts['next'] }}</b><small>הבאים בתור</small></div><div><b>{{ counts['stalled'] }}</b><small>נעצרו</small></div><div><b>{{ counts['done'] }}</b><small>שולמו במלואם</small></div>{% endif %}
 {% if invoices[0]['index_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['index_cum']) }}</b><small>הצמדות למדד, מצטבר ₪</small></div><div><b>{{ '{:,.0f}'.format(invoices[0]['index_month']) }}</b><small>הצמדות החודש ₪</small></div>{% endif %}</div>
 <p class="note" style="margin:6px 0 0">{% if invoices[0]['index_cum'] is not none %}המצטבר למעלה הוא במחירי החוזה, בלי הצמדות{% if invoices[0]['pay_cum'] is not none %}. לתשלום מצטבר לפי החשבון, לפני מע"מ: {{ '{:,.0f}'.format(invoices[0]['pay_cum']) }} ₪{% endif %}.{% else %}המצטבר הוא במחירי החוזה, בלי הצמדות. כדי לראות כאן את ההצמדות, העלו שוב את החשבון הזה (הוא יוחלף).{% endif %}</p></div>{% endif %}
-{{ due }}{% if due %}<p class="note" style="margin:-4px 0 0">החשבון תמיד מתייחס לחודש הקלנדרי הקודם, וצריך להתקבל עד ה-{{ due_day }} בחודש.</p>{% endif %}
+{{ due }}
 <form method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
 <button>קליטה</button></form>
 <div class="box"><h3>מה נקלט</h3><div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
 {% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2 mute">אין לוח זמנים</span>{% endfor %}</div>
-{% if check %}<p style="margin:6px 0 0;font-weight:600;color:{{ '#8E1616' if late else '#1E7A46' if check.ok else '#B54708' }}">{{ 'חסר בטבלה: ' ~ late|map(attribute='month')|join(', ') if late else '✓ אין חודש חסר' if check.ok else 'יש חשבונות לבדיקה' }} · <a href="#check-h">בקרת קליטה</a></p>{% endif %}
+{% if check %}<p style="margin:6px 0 0;font-weight:600;color:{{ '#4B5563' if late and check.ok else '#1E7A46' if check.ok else '#B54708' }}">{{ 'חסר בטבלה: ' ~ late|map(attribute='month')|join(', ') if late else '✓ אין חודש חסר' if check.ok else 'יש חשבונות לבדיקה' }} · <a href="#check-h">בקרת קליטה</a></p>{% endif %}
 <p class="note" style="margin:6px 0 0">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p></div>
 </div></div>
 {% if check %}
 <h2 id="check-h">בקרת קליטה לפי חודשים</h2>
-<p style="margin:0 0 8px;font-weight:600;color:{{ '#8E1616' if late else '#1E7A46' if check.ok else '#B54708' }}">{% if late %}חסר בטבלה: {% for x in late %}{{ x.month }}{{ ', ' if not loop.last }}{% endfor %}. {% endif %}{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו{{ ' ואין חודש חסר' if not late }}. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: {{ 'אין חודש חסר ביניהם' if late else 'אין חודש חסר' }}, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
+<p style="margin:0 0 8px;font-weight:600;color:{{ '#4B5563' if late and check.ok else '#1E7A46' if check.ok else '#B54708' }}">{% if late %}חסר בטבלה: {% for x in late %}{{ x.month }}{{ ', ' if not loop.last }}{% endfor %}. {% endif %}{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו{{ ' ואין חודש חסר' if not late }}. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: {{ 'אין חודש חסר ביניהם' if late else 'אין חודש חסר' }}, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
 <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:0.875rem;background:#fff;white-space:nowrap">
 <thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>הצמדות החודש</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
-{% for x in late|reverse %}<tr style="background:#FDE7E7;color:#8E1616;font-weight:700"><td>{{ x.month }}</td><td colspan="7">לא התקבל עד {{ x.due }}</td></tr>{% endfor %}
+{% for x in late|reverse %}<tr style="color:#4B5563"><td>{{ x.month }}</td><td colspan="7">הקבלן לא הגיש עד {{ x.due }}</td></tr>{% endfor %}
 {% for r in check.rows|reverse %}<tr style="border-top:1px solid #EEF0F3{% if r.issues %};background:#FEF0E6{% endif %}"><td>{{ r.month }}</td><td>{{ r.no }}</td><td>{{ r.n }}</td><td>{{ '{:,.0f}'.format(r.month_amount) if r.month_amount is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.cum) if r.cum is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.index) if r.index is not none else '–' }}</td><td>{{ '{:,.0f}'.format(r.pay) if r.pay is not none else '–' }}</td><td>{% if r.issues %}{{ r.issues|join(' · ') }}{% elif r.match %}✓ תואם לסיכום{% else %}✓ להעלות שוב להשוואה{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 <details style="margin:10px 0"><summary>אחוז ששולם לפי פרק וחודש</summary>
@@ -16409,7 +16406,7 @@ def site_payments(site_id):
 </tbody></table></div></details>
 {% endif %}
 </div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
-                pending=pending, first_time=first_time, due=invoice_banner(site_id, current_contact()), late=(invoice_alert(site_id) or {}).get('late', []), due_day=INVOICE_DUE_DAY, check=check,
+                pending=pending, first_time=first_time, due=invoice_banner(site_id, current_contact()), late=(invoice_alert(site_id) or {}).get('late', []), check=check,
                 refine=bool(approved_history(site_id)), refine_waits=refine_waiting(site_id))
 
 

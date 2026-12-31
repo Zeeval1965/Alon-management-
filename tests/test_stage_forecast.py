@@ -302,15 +302,14 @@ class InvoiceReminderTests(AppTestCase):
     def test_late_after_the_5th_of_the_next_month(self):
         with A.app.app_context():
             self.assertIsNone(A.invoice_due(1, dt.date(2026, 12, 5)))  # the 5th itself is still on time
-            self.assertIn("צריך להתקבל עד 05.12.26", A.invoice_alert(1, dt.date(2026, 12, 5))["title"])
+            self.assertIn("הקבלן צריך להגיש חשבון 11/2026 עד 05.12.26", A.invoice_alert(1, dt.date(2026, 12, 5))["title"])
             self.assertEqual(A.invoice_due(1, dt.date(2026, 12, 6)), "2026-11")
-            self.assertIn("החשבון של 11/2026: איחור של יום אחד", A.invoice_alert(1, dt.date(2026, 12, 6))["title"])
+            self.assertIn("הקבלן לא הגיש חשבון 11/2026 · איחור של יום אחד", A.invoice_alert(1, dt.date(2026, 12, 6))["title"])
             self.assertIn("25 ימי איחור", A.invoice_alert(1, dt.date(2026, 12, 30))["title"])
             self.assertIsNone(A.invoice_alert(2, dt.date(2026, 12, 30)))  # a site that takes in no invoices
             new_year = A.invoice_alert(1, dt.date(2027, 1, 2))  # a new month does not hide the one still missing
             self.assertEqual([x["month"] for x in new_year["late"]], ["11/2026"])
-            self.assertIn("החשבון של 12/2026 צריך להתקבל עד 05.01.27", new_year["sub"])
-            self.assertIn("לא התקבלו 2 חשבונות, מ-11/2026 עד 12/2026", A.invoice_alert(1, dt.date(2027, 1, 6))["title"])
+            self.assertIn("הקבלן לא הגיש 2 חשבונות, 11/2026 עד 12/2026", A.invoice_alert(1, dt.date(2027, 1, 6))["title"])
             A.db().execute("INSERT INTO invoices(site_id, invoice_no, month) VALUES (1,17,'2026-11')")
             self.assertIsNone(A.invoice_alert(1, dt.date(2026, 12, 30)))
 
@@ -322,16 +321,16 @@ class InvoiceReminderTests(AppTestCase):
         self.assertIn("החשבון של 11/2026", body)
 
     def test_banner_where_the_day_starts(self):
-        late = {"late": [{"month": "11/2026", "due": "05.12.26"}], "title": "לא התקבל החשבון של 11/2026: 25 ימי איחור", "sub": "x"}
+        late = {"late": [{"month": "11/2026", "due": "05.12.26"}], "title": "הקבלן לא הגיש חשבון 11/2026 · 25 ימי איחור"}
         with mock.patch.object(A, "invoice_alert", side_effect=lambda site_id, today=None: late if site_id == 1 else None):
             sup = self.login("sup@test")
             for path in ("/sites/1/today", "/sites/1/supervisor-board", "/sites/1", "/sites/1/payments"):
-                self.assertIn("לא התקבל החשבון של 11/2026", sup.get(path).get_data(as_text=True), path)
-            self.assertIn("הלל הזקן 14: לא התקבל החשבון של 11/2026", self.login("admin@test").get("/").get_data(as_text=True))
+                self.assertIn("הקבלן לא הגיש חשבון 11/2026", sup.get(path).get_data(as_text=True), path)
+            self.assertIn("הלל הזקן 14: הקבלן לא הגיש חשבון 11/2026", self.login("admin@test").get("/").get_data(as_text=True))
             payments = sup.get("/sites/1/payments").get_data(as_text=True)
-            self.assertIn("לא התקבל עד 05.12.26</td>", payments)
+            self.assertIn("הקבלן לא הגיש עד 05.12.26</td>", payments)
             self.assertNotIn("✓ אין חודש חסר", payments)
-            self.assertNotIn("לא התקבל החשבון", self.login("cons@test").get("/sites/1").get_data(as_text=True))
+            self.assertNotIn("הקבלן לא הגיש", self.login("cons@test").get("/sites/1").get_data(as_text=True))
 
     def test_opening_the_screens_sends_nothing(self):
         n = self.db_val("SELECT COUNT(*) FROM outbox")
