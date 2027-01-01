@@ -50,7 +50,9 @@ class HomeBuildings(AppTestCase):
         for x in ("התבור 44", "התבור 46", "נבנה כלפי מעלה", "נבנה כלפי מטה", "הבאה: קומה 2"):
             self.assertIn(x, h)
         near = h[h.index('id="near-h"'):h.index('id="bld"')]
-        self.assertIn("שינוי קוטר זיון", near)      # one floor ahead
+        self.assertIn("/sites/1/recipients?stage=now&amp;b=44", near)  # one floor ahead: the decisions are behind the building's line
+        self.assertNotIn("שינוי קוטר זיון", near)
+        self.assertIn("שינוי קוטר זיון", self.login("sup@test").get("/sites/1/recipients?stage=now&b=44").get_data(as_text=True))
         self.assertIn("לאשר תבניות", near)
         self.assertNotIn("הגבהת שטור", near)        # the roof is not near yet: only on a tap on the roof
         self.assertIn("הגבהת שטור", h[h.index('id="tp-44-roof"'):])
@@ -174,7 +176,7 @@ class HomeBuildings(AppTestCase):
         self.login("sup@test").post(f"/tasks/{self.task}/blocks", data={"value": "1"})
         h = self._home("pm@test")
         near = h[h.index('id="near-h"'):h.index('id="g-blocks"')]
-        self.assertLess(near.index("לאשר תבניות"), near.index("שינוי קוטר זיון"))
+        self.assertIn("לאשר תבניות", near)
         self.assertIn("עלולה לעכב</span>", near)
 
     def test_position_on_the_home_over_all_sites(self):

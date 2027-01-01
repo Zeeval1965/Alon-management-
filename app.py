@@ -32,6 +32,7 @@ import search_engine
 import threads as thread_engine
 import baskets
 import same_items
+import before_stage
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
@@ -777,6 +778,7 @@ def init_db():
     c.executescript(check_docs.SCHEMA)
     c.executescript(bar_news.SCHEMA)
     c.executescript(remind.SCHEMA)
+    c.executescript(before_stage.SCHEMA)
     _seed_topic_equivalences(c)
     _drop_site_copies_of_general_pending(c)
     c.execute("UPDATE tasks SET status='בוטלה' WHERE status='לא רלוונטי'")
@@ -3018,7 +3020,7 @@ def duplicate_pairs(site_id):
 
 TASK_TABLES = ("task_status_log", "task_comments", "task_docs", "task_links", "task_assignments", "task_images",
                "task_attachments", "task_closure_pending", "task_targets", "task_occurrences", "task_subitems",
-               "task_keywords", "task_reminders", "task_reminder_waits")
+               "task_keywords", "task_reminders", "task_reminder_waits", "stage_marks")
 
 
 def delete_task_rows(task_id):
@@ -3638,7 +3640,7 @@ SECTION_OF = {
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
     "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_money": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "slab_save": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
-    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_unsure": "tasks", "baskets_view": "tasks", "task_basket": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
+    "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_stage": "tasks", "task_unsure": "tasks", "baskets_view": "tasks", "task_basket": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "same_items_view": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
     "supervision_view": "supervision",
@@ -6564,7 +6566,7 @@ def task_card_data(t, me):
             "block": block_state(t, place, floors), "floor_choices": floor_choices(floors),
             "rem": reminder_state(t), "sched": sched, "people": people, "ball": ball, "ball_days": ball_n, "events": events,
             "seen": len(occ), "merged": merged, "subs": subs, "parent": parent, "same_topic": same_topic[:8],
-            "same_topic_n": len(same_topic), "pending": pending, "target_words": tg[1], "kind": task_work_kinds(site_id).get(tid, "ביצוע")}
+            "same_topic_n": len(same_topic), "pending": pending, "target_words": tg[1], "kind": task_work_kinds(site_id).get(tid, "ביצוע"), "stage": before_stage.link_of(tid)}
 
 
 TASK_CARD_TPL = """
@@ -6591,6 +6593,7 @@ TASK_CARD_TPL = """
 {% if t['info_for'] %}<div><dt>לידיעת</dt><dd>{{ t['info_for'] }}</dd></div>{% endif %}
 {% for p in c.people if p.cc %}{% if loop.first %}<div><dt>מכותבים</dt><dd>{% endif %}{{ p.name }}{% if not loop.last %}, {% endif %}{% if loop.last %}</dd></div>{% endif %}{% endfor %}
 </dl>
+{% if c.stage %}<p class="note">{{ c.stage[0] }} <a href="{{ url_for('task_view', task_id=c.stage[1]) }}">{{ c.stage[2]|pubno }}</a></p>{% endif %}
 {% if c.parent %}<p class="note">תת-משימה של <a href="{{ url_for('task_view', task_id=c.parent['id']) }}">{{ c.parent['public_no']|pubno }} · {{ c.parent['text'] }}</a></p>{% endif %}
 {% if c.subs %}<h2 class="tk-h">תת-משימות ({{ c.subs|length }})</h2><ul class="tk-list">{% for x in c.subs %}<li><a href="{{ url_for('task_view', task_id=x['id']) }}">{{ x['text'] }}</a> <span class="pill {{ sclass.get(x['status'], '') }}">{{ x['status'] }}</span></li>{% endfor %}</ul>{% endif %}
 {% if c.plan and see_plans %}<h2 class="tk-h">התוכנית</h2><p>{% if c.plan.url %}<a href="{{ c.plan.url }}">{{ c.plan.title }}</a>{% else %}{{ c.plan.title }}{% endif %}{% if c.plan.edition %} · מהדורה {{ c.plan.edition }}{% endif %} · {{ c.plan.state }}</p>
@@ -16949,7 +16952,8 @@ def plan_vs_paid(site_id, hist=None):
         return None if i is None else i - months.index(last_month)
 
     rows = []
-    for ch in sorted(sched, key=lambda c: min(st for st, _ in sched[c])):
+    # chapters that start on the same day: the one already paid comes first, so what follows it is next; then the invoice's order
+    for ch in sorted(sched, key=lambda c: (min(st for st, _ in sched[c]), -round(paid(c, inv[-1][0])), min(by_ch[c]))):
         rows.append({"chapter": ch, "label": label[ch], "amount": amount[ch], "acts": len(sched[ch]),
                      "plan": round(planned(ch, today)), "paid": round(paid(ch, inv[-1][0])),
                      "start": min(st for st, _ in sched[ch]), "advances": advances.get(ch, [])})
@@ -16978,7 +16982,7 @@ PROCESS_TASKS = 3  # tasks named per process
 PROCESS_RECORDS = 5  # decisions / for-information items named per process
 
 
-def next_processes(site_id, pvp=None, fc=None):
+def next_processes(site_id, pvp=None, fc=None, shown=PROCESS_SHOWN):
     """What comes next by the payments and the work order, each with the protocols' tasks of its topic that are still
     open (to do, for information, to follow): the next floor (or item) after one being paid, then the chapters of
     the schedule not yet paid, earliest in the contract order first."""
@@ -17010,8 +17014,11 @@ def next_processes(site_id, pvp=None, fc=None):
     if pvp:
         rows = pvp["rows"]
         for i, row in enumerate(rows):
-            if i and row["paid"] < PAY_MIN_STEP and rows[i - 1]["paid"] >= PAY_MIN_STEP:
-                before = rows[i - 1]["label"]
+            # chapters that start on one day stand together: a paid one of this day, or of the day before it in the order, leads here
+            prev = max((r["start"] for r in rows[:i] if r["start"] < row["start"]), default=None)
+            led = [r for r in rows[:i] if r["start"] in (row["start"], prev) and r["paid"] >= PAY_MIN_STEP]
+            if row["paid"] < PAY_MIN_STEP and led:
+                before = led[-1]["label"]
                 codes = {c for c, it in hist["items"].items() if it["chapter"] == row["chapter"]}
                 late = row["plan"] >= PAY_MIN_STEP
                 out.append({"title": row["label"], "chapter": row["label"],
@@ -17033,7 +17040,7 @@ def next_processes(site_id, pvp=None, fc=None):
                     key=lambda t: (t["closed_at"] or t["created_at"] or "", t["id"]), reverse=True)
         p.update(topics=topics, tasks=ts[:PROCESS_TASKS], n_tasks=len(ts), mains=sorted(p_mains),
                  records=rs[:PROCESS_RECORDS], n_records=len(rs))
-    return out[:PROCESS_SHOWN]
+    return out[:shown]
 
 
 def is_record(t):
@@ -18670,9 +18677,9 @@ SCENE_TPL = """
 {% macro item(i) %}<a class="it" href="{{ i.url }}"><span class="hd"><span class="k {{ {'החלטה': 'd', 'משימה': 'm'}.get(i.kind, '') }}">{{ i.kind }}</span>{% if i.block == 'yes' %}<span class="pill blk">עלולה לעכב</span>{% elif i.block %}<span class="pill blk-q">אולי מעכבת</span>{% endif %}<span>{{ i.floor }}{% if i.unsure %} · בניין לא צוין{% endif %}{% if i.topic %} · {{ i.topic }}{% endif %}</span></span><span class="tx">{{ i.text }}</span></a>{% endmacro %}
 <div class="scp" id="near-h">{% for b in sc.buildings %}<section class="near">{% if sc.buildings|length > 1 %}<h3>{{ b.label }}</h3>{% endif %}
 {% if b.strip %}<div class="stp">{% for f in b.strip %}<span class="{{ f.state }}" style="--p:{{ f.p[-1] }}%"><b>{{ f.label }}</b>{{ 'הושלמה' if f.state == 'done' else 'בביצוע, ' ~ f.p[-1] ~ '%' if f.state == 'now' else 'הבאה' }}</span>{% endfor %}</div>{% else %}<span class="s">השלד הושלם</span>{% endif %}
-{% if b.near %}<span class="s">חשוב לשלב הזה ולשלב הבא:</span>{% endif %}
-{% for i in b.near[:near_shown] %}{{ item(i) }}{% else %}<span class="s">אין החלטות, משימות או סעיפים לידיעה שנוקבים בקומות האלה.</span>{% endfor %}
-{% if b.near|length > near_shown %}<details><summary>ועוד {{ b.near|length - near_shown }}</summary>{% for i in b.near[near_shown:] %}{{ item(i) }}{% endfor %}</details>{% endif %}</section>{% endfor %}</div>
+{{ stage_line(stage.get(b.name)) }}{% if b.near %}<span class="s">משימות פתוחות בקומות האלה:</span>{% endif %}
+{% for i in b.near[:near_shown] %}{{ item(i) }}{% else %}{% if not stage.get(b.name) %}<span class="s">אין החלטות, משימות או סעיפים לידיעה לשלב הזה.</span>{% endif %}{% endfor %}
+{% if b.near|length > near_shown %}<details><summary>ועוד {{ b.near|length - near_shown }}</summary>{% for i in b.near[near_shown:] %}{{ item(i) }}{% endfor %}</details>{% endif %}</section>{% endfor %}{{ stage_line(stage.get("none"), True) }}</div>
 <!--near-->
 <section class="sc{{ ' one' if sc.buildings|length == 1 }}" id="scene" aria-label="התקדמות השלד לפי החשבונות">
 <div class="shd"><h2>התקדמות השלד</h2><span class="src wide">לפי החשבונות ששולמו לקבלן, עד חשבון {{ sc.months[-1] }}. כל ריבוע הוא קומה.</span>
@@ -18749,7 +18756,12 @@ def site_today(site_id):
         js = {"months": sc["months"], "done": MAP_DONE, "step": PAY_MIN_STEP, "b": [
             {"l": b["label"], "n": b["nexts"], "f": [{"id": f["id"], "k": f["k"], "l": f["label"], "p": f["p"], "low": f["low"], "kept": f.get("kept", False)}
                                                       for f in b["up"] + b["low"]]} for b in sc["buildings"]]}
-        near, scene = (Markup(x) for x in render_template_string(SCENE_TPL, sc=sc, js=js, near_shown=NEAR_SHOWN).split("<!--near-->"))
+        stage = before_stage.lines(site_id, me)
+        if may_open(me, site_id, "recipient_file"):  # the decisions and information of the stage are behind its line, not a second time here
+            there = {k for k, i in before_stage.items(site_id, me).items() if i["when"] in ("now", "done")}
+            for b in sc["buildings"]:
+                b["near"] = [i for i in b["near"] if i["id"] not in there]
+        near, scene = (Markup(x) for x in render_template_string(before_stage.LINE_TPL + SCENE_TPL, sc=sc, js=js, stage=stage, near_shown=NEAR_SHOWN).split("<!--near-->"))
     return page("ראשי", SITE_TODAY_TPL, s=s, groups=with_busy(groups), first=TODAY_FIRST, shown=TODAY_LATE, near_shown=TODAY_NEAR, by={g["key"]: g for g in groups}, noone=BALL_NOONE, invoice_alert=invoice_banner(site_id, me),
                 protocol_alert=arrived,
                 extra=home_status.html(s), scene_html=scene, near_html=near, can_mark=manage and not me["is_guest"],
@@ -18798,6 +18810,7 @@ role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])
 baskets.register(app, sys.modules[__name__])
 same_items.register(app, sys.modules[__name__])
+before_stage.register(app, sys.modules[__name__])
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
 # so the database schema must be created here on the server.
