@@ -49,7 +49,7 @@ class SupervisorMenuTests(AppTestCase):
     def test_supervisor_menu_order(self):
         nav = self.nav("sup@test")
         # the fixed bar (31.12.2026): the same five places for everyone, then the rest
-        labels = ["ראשי", "משימות", "פרוטוקולים", "תוכניות", "תמונות", "ביצוע וכסף", "אנשי קשר", "כלים"]
+        labels = ["ראשי", "משימות", "ביצוע וכסף", "תוכניות", "תמונות", "פרוטוקולים", "אנשי קשר", "כלים"]
         pos = [nav.index(f">{x}<") for x in labels]
         self.assertEqual(pos, sorted(pos))
 

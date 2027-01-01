@@ -103,7 +103,7 @@ details.dact[open]>summary.dbtn{background:var(--brand-light);color:var(--ink)}
 .pr-x .ln a{display:block;padding:10px 0;min-height:44px;line-height:1.5;box-sizing:border-box;border-top:1px solid var(--line)}
 </style>
 <div class="pr-top">{% if edit %}<a class="btn primary" href="{{ url_for('meeting_upload', site_id=s['id']) }}">+ העלאת פרוטוקול</a>{% endif %}
-{% if may('site_protocol_search') %}<form action="{{ url_for('site_protocol_search', site_id=s['id']) }}"><input type="search" name="q" placeholder="חיפוש בתוך הפרוטוקולים" aria-label="חיפוש בתוך הפרוטוקולים"><button class="secondary">חיפוש</button></form>{% endif %}</div>
+{% if may('site_protocol_search') and not may('site_search') %}<form action="{{ url_for('site_protocol_search', site_id=s['id']) }}"><input type="search" name="q" placeholder="חיפוש בתוך הפרוטוקולים" aria-label="חיפוש בתוך הפרוטוקולים"><button class="secondary">חיפוש</button></form>{% endif %}</div>
 {% if full %}<!--intake-->{% endif %}
 {% if incoming %}<section id="waiting"><h2 class="pr-h">מחכים {{ 'לך' if edit else 'לאישור' }} <b>{{ incoming|length }}</b> <small>{{ held|length }} קבצים שנעצרו · {{ drafts|length }} טיוטות שעוד לא פורסמו</small></h2>
 {% if edit %}{% set nd = no_date_count(held) %}{% if nd > 1 or (nd and incoming|length > 1) %}<form method="post" action="{{ url_for('site_held_retry_dates', site_id=s['id']) }}" style="margin:0 0 8px"><button class="secondary">נסה שוב לזהות תאריך ({{ nd }} קבצים)</button></form>{% endif %}{% endif %}

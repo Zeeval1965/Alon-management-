@@ -4742,7 +4742,12 @@ def my_items():
     buckets, sites = my_items_of(me, managed=managed)
     scopes = [{"label": "שלי", "on": not managed, "url": url_for("my_items", scope="mine")},
               {"label": "כל הפתוחות באתרים שאני מנהל" if len(sites) > 1 else "כל הפתוחות באתר", "on": managed, "url": url_for("my_items", scope="managed")}] if manages else []
+    # whose "משימות" in the bar is this list searches from here as well; on several sites the box names its site
+    sid = _desk_site(me) if desk_kind(me) else None
+    seek = next((x for x in my_sites(me) if x["id"] == sid), None) if sid is not None and may_open(me, sid, "site_search") else None
     return page("הפריטים שלי מכל האתרים" if len(my_sites(me)) > 1 else "המשימות שלי", """
+{% if seek %}<form class="myseek" method="get" action="{{ url_for('site_search', site_id=seek['id']) }}" role="search"><input type="search" name="q" maxlength="200" enterkeyhint="search" aria-label="חיפוש במשימות, בהחלטות ובפרוטוקולים" placeholder="{{ 'חיפוש ב' ~ seek['name'] if many else 'משימה או פרוטוקול' }}"><button class="primary">חיפוש</button></form>
+<style>.myseek{display:flex;gap:8px;margin:0 0 12px}.myseek input{flex:1;min-width:0;width:100%;min-height:48px;margin:0;padding:0 14px;font-size:1rem;border:1px solid #8A97A5;border-radius:12px;background:#fff;box-sizing:border-box}.myseek button{min-height:48px;margin:0;border-radius:12px;padding:0 16px}</style>{% endif %}
 {% if scopes %}<nav class="chips" aria-label="איזה פריטים">{% for c in scopes %}<a href="{{ c.url }}"{% if c.on %} class="on" aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}</nav>{% endif %}
 <p class="note">{% if managed %}כל המשימות הפתוחות {{ 'באתרים שאתה מנהל' if sites|length > 1 else 'באתר' }}{% else %}המשימות שבאחריותך או שויכו אליך{{ ', בכל האתרים שלך' if sites|length > 1 }}{% endif %}{% if sites|length > 1 %} ({{ sites|map(attribute='name')|join(', ') }}){% endif %}. לחיצה פותחת את האתר.</p>
 {% for b in buckets %}<section class="mybox" aria-labelledby="my-{{ b.key }}"><h2 id="my-{{ b.key }}" style="background:{{ b.color }}">{{ b.label }} <span>{{ b.rows|length }}</span></h2>
@@ -4753,7 +4758,7 @@ def my_items():
 .myrow{display:flex;flex-direction:column;gap:3px;padding:9px 14px;border-top:1px solid #EEF1F5;color:var(--ink);text-decoration:none;min-height:44px}
 .myrow:hover{background:var(--gray-light)}.mytop{display:flex;gap:8px;align-items:center}.mytop small{margin-inline-start:auto;color:#4A5260;font-size:0.8125rem}
 .mywho{font-size:0.8125rem;color:#36404D}.sitetag{color:#fff;border-radius:999px;padding:2px 9px;font-size:0.8125rem;font-weight:600;white-space:nowrap}.mytext{font-size:1rem}</style>
-""", buckets=buckets, sites=sites, scopes=scopes, managed=managed)
+""", buckets=buckets, sites=sites, scopes=scopes, managed=managed, seek=seek, many=len(my_sites(me)) > 1)
 
 
 # ---------- שולחן העבודה: a home of their own for the contractor's people and for the consultants ----------
@@ -8080,7 +8085,6 @@ def site_search(site_id, embed=False):
 <a href="{{ url_for('site_search', site_id=s['id'], kind='החלטות') }}">כל ההחלטות</a>
 <a href="{{ url_for('site_search', site_id=s['id'], view='repeat3') }}">חזרו 3 פעמים ומעלה</a>
 <a href="{{ url_for('site_tasks_pdf', site_id=s['id']) }}" download>ייצוא כל המשימות ל-PDF</a>
-<a href="{{ url_for('site_protocol_search', site_id=s['id']) }}">חיפוש בכל הפרוטוקולים</a>
 <a href="{{ url_for('site_warnings', site_id=s['id']) }}">ללא שיוך</a>
 </div>
 {% endif %}
@@ -18500,7 +18504,7 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 </style>
 {% macro fold(g, open=false) %}<details class="fold"{% if open %} open{% endif %}><summary>{{ g.title }}{% if not g.plain %} <span class="n">{{ g.n }}</span>{% endif %}</summary>{{ tg(dict(g, bare=true, plain=true)) }}</details>{% endmacro %}
 {% set late, week, fc, ball, blocks = by['late'], by['week'], by.get('forecast'), by.get('ball'), by['blocks'] %}
-<div class="cw">{{ protocol_alert }}{{ invoice_alert }}
+<div class="cw">{{ protocol_alert }}{{ extra.top }}{{ invoice_alert }}
 <div class="home"><div class="hm">
 <div class="td cn"><section class="tg now">{{ tg(dict(late, title='לטפל עכשיו', plain=true, head_n=('משימה באיחור' if late.n == 1 else late.n ~ ' משימות באיחור') if late.n else 'אין משימות באיחור')) }}{% if week.busy %}{{ tg(week) }}{% endif %}</section></div>
 {% if extra.pinned %}<div class="td cp">{{ extra.pinned }}</div>{% endif %}
