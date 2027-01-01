@@ -118,7 +118,9 @@ header.top nav.side .more a.on{background:#E3EEF8!important;color:#1D4F7C!import
 .bulk-bar{bottom:calc(var(--tabs) + 6px)!important}.rv .bar,.rv .bar.on{bottom:var(--tabs)}
 /* while typing on a phone the keyboard takes half the screen: the bar steps aside */
 }
-@media (max-width:640px){body:has(main :is(input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=file]),textarea):focus) nav.side .tabs{display:none}}
+@media (max-width:640px){body:has(main :is(input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=file]),textarea):focus) nav.side .tabs{visibility:hidden;transition:none}
+/* it returns a moment after the field is left, or it would slide under the finger that presses a save button there */
+nav.side .tabs{transition:visibility 0s .4s}}
 @media (max-width:900px){.pside{bottom:var(--tabs)!important}}
 @media (min-width:641px) and (max-width:1199px){header.top{display:flex!important;align-items:center}header.top .bar{display:contents}header.top form.switch,header.top .site-name{flex:1}}
 @media (min-width:1200px){
