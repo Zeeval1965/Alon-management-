@@ -25,7 +25,7 @@ FINISHES = {"ריצוף וחיפוי", "טיח, צבע וגבס", "נגרות ו
 NOT_WORK = {"לוחות זמנים והתארגנות", "חריגים ותשלומים", "היתרים ורשויות", "שינויי דיירים"}  # never a stage of their own
 MORE_WORDS = {"טייח": "טיח, צבע וגבס", "מתועשות": "טיח, צבע וגבס", "סינטרי": "אינסטלציה"}  # a chapter's word -> its trade
 NONE = "none"  # the building of an item that names none, in the address
-WHEN = {"now": "לפני השלב", "unset": "בלי שלב", "done": "טופלו"}
+WHEN = {"now": "לפני ביצוע", "unset": "בלי שלב", "done": "טופלו"}
 STATE_WORDS = {"handled": "טופל", "task": "נפתחה משימה", "never": "לא שייך לשלב"}
 
 
@@ -292,6 +292,6 @@ addEventListener("submit",function(e){if(!e.target.closest(".bs-r,.bs-f"))return
 addEventListener("DOMContentLoaded",function(){try{var v=JSON.parse(sessionStorage.getItem(k)||"null");sessionStorage.removeItem(k);if(!v)return;L().forEach(function(d){d.open=v[1].indexOf(d.dataset.k)>=0});scrollTo(0,v[0])}catch(x){}})})()</script>{% endif %}"""
 
 # The lines of the home page, under the floors of each building
-LINE_TPL = """{% macro stage_line(x, loose=False) %}{% if x %}<a class="bs-go{{ ' bs-loose' if loose }}" href="{{ x.url }}"><span><b>{{ he_count(x.n, 'סעיף אחד', 'סעיפים') }} {{ 'בלי בניין, לפני השלב' if loose else 'לבדוק לפני השלב' }}</b><small>{{ x.sub }}</small></span><i aria-hidden="true"></i></a>{% endif %}{% endmacro %}
+LINE_TPL = """{% macro stage_line(x, loose=False) %}{% if x %}<a class="bs-go{{ ' bs-loose' if loose }}" href="{{ x.url }}"><span><b>{{ he_count(x.n, 'סעיף אחד', 'סעיפים') }} {{ 'בלי בניין, לפני ביצוע' if loose else 'לבדיקה לפני ביצוע' }}</b><small>{{ x.sub }}</small></span><i aria-hidden="true"></i></a>{% endif %}{% endmacro %}
 <style>.bs-go{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:52px;box-sizing:border-box;margin:8px 0;padding:8px 14px;border:1.5px solid var(--brand);border-radius:12px;background:#F4F9FD;color:var(--brand-dark);text-decoration:none}
 .bs-loose{margin-top:20px}.bs-go b{display:block}.bs-go small{display:block;color:var(--gray);font-size:.875rem}.bs-go i{flex:none;width:9px;height:9px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}.bs-go:hover{background:var(--brand-light)}</style>"""
