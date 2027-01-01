@@ -171,6 +171,9 @@ CREATE TABLE IF NOT EXISTS task_attachment_captions (
 CREATE TABLE IF NOT EXISTS task_docs (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, name TEXT NOT NULL, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS login_codes (
+  id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL, code_hash TEXT, sent_at REAL, expires_at REAL, tries INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS task_links (
   token_hash TEXT PRIMARY KEY, task_id INTEGER NOT NULL, contact_id INTEGER NOT NULL,
   created_at TEXT, expires_at TEXT
@@ -319,7 +322,7 @@ def _csrf_failed(e):
     app.logger.warning("form refused on %s: %s", request.endpoint, e.description)
     if request.headers.get("X-Requested-With") == "fetch":
         return jsonify(ok=False, message="הדף היה פתוח זמן רב. רעננו את הדף ונסו שוב."), 400
-    if "cid" not in session or request.endpoint == "login":
+    if "cid" not in session or request.endpoint in ("login", "login_code"):
         return redirect(url_for("login", expired=1))  # the sign-in page says the earlier sign-in ended
     from urllib.parse import urlsplit
     ref = urlsplit(request.referrer or "")
@@ -3634,7 +3637,7 @@ SECTION_OF = {
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
-PUBLIC_ENDPOINTS = {"login", "logout", "static", "task_link_view", "admin_site_delete_approve", "guest_enter", "mail_poll",
+PUBLIC_ENDPOINTS = {"login", "login_code", "logout", "static", "task_link_view", "admin_site_delete_approve", "guest_enter", "mail_poll",
                     "tasks_auto_merge_all", "pwa_manifest", "pwa_service_worker"}  # both scheduled runs are protected by their own token
 # contact import and editing: administrator and supervisors (deleting field values: administrator only)
 MANAGER_ENDPOINTS = {"contacts_import", "contacts_import_preview", "contacts_import_confirm", "contact_edit",
@@ -3664,7 +3667,7 @@ SESSION_MAX_HOURS = float(os.environ.get("SESSION_MAX_HOURS", "24"))
 app.config["PERMANENT_SESSION_LIFETIME"] = dt.timedelta(hours=SESSION_MAX_HOURS)
 
 
-def start_session(contact_id):
+def start_session(contact_id, by_code=False):
     """A fresh sign-in: nothing of the previous one is kept (no last site), so it starts from the site choice."""
     session.clear()
     # The cookie outlives closing the browser (phones close it often); the server still ends the
@@ -3673,6 +3676,8 @@ def start_session(contact_id):
     now = dt.datetime.now().timestamp()
     session["cid"] = contact_id
     session["since"] = session["seen"] = now
+    if by_code:
+        session["by_code"] = 1  # came in with a one-time code: no password is asked for, not even to replace a first one
 
 
 def _session_expired():
@@ -4112,7 +4117,7 @@ def require_access():
             return redirect(url_for("choose_site"))
         if mine:
             return redirect(site_home_url(me, mine[0]["id"]))
-    if me is not None and me["must_change_password"] and request.endpoint not in (
+    if me is not None and me["must_change_password"] and not session.get("by_code") and request.endpoint not in (
             "change_password", "logout", "login", "static") and request.endpoint not in PUBLIC_ENDPOINTS:
         return redirect(url_for("change_password"))  # signed in with a temporary password: choose one first
     decision = access_decision(me, request.endpoint, request.view_args, request.method)
@@ -4451,6 +4456,146 @@ def first_password_ok(row, typed):
                for x in dict.fromkeys((pw, pw.lower(), pw.split(":")[-1].strip().lower())) if x)
 
 
+def first_page_of(row):
+    """Where signing in leads. One site: straight in; more than one: the person picks the site to open."""
+    if row["is_admin"]:
+        return url_for("sites")
+    if desk_kind(row):
+        return desk_home(row)
+    mine = my_sites(row)
+    return site_home_url(row, mine[0]["id"]) if len(mine) == 1 else url_for("choose_site")
+
+
+DOOR_CSS = """<style>.door{display:flex;flex-direction:column;gap:12px;max-width:24rem}.door button,.door a.b{min-height:44px;font-size:1rem}.door button.second{background:#fff;color:#0F2E46;border:1px solid #0F2E46}
+.door input.f{display:block;width:100%;box-sizing:border-box;min-height:44px;margin:2px 0;font-size:1rem}.door p{margin:0}.door .err{color:#C62828;font-weight:700}</style>"""
+
+
+def door_page(title, body, status=200, **ctx):
+    """A page on the way in, for someone not signed in yet. Never kept."""
+    resp = app.make_response(render_template_string(PAGE_CSS + DOOR_CSS + "<h1>{{ title }}</h1>" + body, title=title, **ctx))
+    resp.status_code = status
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+CODE_MINUTES = 10
+CODE_TRIES = 5      # wrong tries on one code
+CODE_WAIT = 60      # seconds between two codes to one person
+CODES_PER_HOUR = 5
+
+
+def send_aside(to, subject, body):
+    """Mails a sign-in code outside the request, so the page answers as fast for an address that is not registered."""
+    import mail_sender
+
+    def work():
+        try:
+            mail_sender.deliver(to, subject, body, enabled=True)
+        except Exception as e:
+            app.logger.warning("sign-in code not sent: %s", type(e).__name__)
+    threading.Thread(target=work, name="login-code", daemon=True).start()
+
+
+def contact_by_email(email):
+    # two contacts may hold one address in different letter case: the one with a login is meant
+    return db().execute("SELECT * FROM contacts WHERE lower(trim(email))=? ORDER BY password_hash IS NULL, id", (email,)).fetchone()
+
+
+def code_hash(row, code):
+    """Six digits alone could be guessed from a plain hash: the server's key goes into it, and the address it was sent to."""
+    import hmac
+    key = app.secret_key if isinstance(app.secret_key, bytes) else str(app.secret_key).encode()
+    return hmac.new(key, f"{row['id']}:{row['email']}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def may_sign_in(row):
+    """A person who was given a login (not a guest of an hour)."""
+    return row is not None and row["password_hash"] is not None and not row["is_guest"]
+
+
+def typed_email(text):
+    return re.sub(r"^mailto:", "", typed_clean(text).lower())
+
+
+def send_login_code(row):
+    """A new code replaces the one before it. Nothing is sent within a minute of the last one or past the hourly number."""
+    now = dt.datetime.now().timestamp()
+    db().execute("DELETE FROM login_codes WHERE sent_at<?", (now - 86400,))
+    sent = [x[0] for x in db().execute("SELECT sent_at FROM login_codes WHERE contact_id=? AND sent_at>?", (row["id"], now - 3600))]
+    if len(sent) >= CODES_PER_HOUR or (sent and now - max(sent) < CODE_WAIT):
+        db().commit()
+        return False
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    db().execute("UPDATE login_codes SET expires_at=0 WHERE contact_id=?", (row["id"],))
+    db().execute("INSERT INTO login_codes(contact_id, code_hash, sent_at, expires_at) VALUES (?,?,?,?)",
+                 (row["id"], code_hash(row, code), now, now + CODE_MINUTES * 60))
+    db().commit()
+    send_aside(row["email"], f"קוד כניסה חד-פעמי: {code}",
+               f"שלום {row['first_name'] or ''},\nקוד הכניסה שלך למערכת ניהול הפרוטוקולים: {code}\n"
+               f"הקוד בתוקף {CODE_MINUTES} דקות ולשימוש פעם אחת. אין למסור אותו לאף אחד.\n"
+               "אם לא ביקשת קוד, אפשר להתעלם מההודעה.")
+    return True
+
+
+def login_code_ok(row, code):
+    """Uses up the person's code when it is right. Each try is counted before it is compared."""
+    now = dt.datetime.now().timestamp()
+    c = db().execute("SELECT * FROM login_codes WHERE contact_id=? AND expires_at>? ORDER BY id DESC", (row["id"], now)).fetchone()
+    if c is None:
+        return False
+    counted = db().execute("UPDATE login_codes SET tries=tries+1 WHERE id=? AND tries<? AND expires_at>?", (c["id"], CODE_TRIES, now)).rowcount
+    db().commit()
+    if not counted or not secrets.compare_digest(c["code_hash"], code_hash(row, code)):
+        return False
+    used = db().execute("UPDATE login_codes SET expires_at=0 WHERE id=? AND expires_at>0", (c["id"],)).rowcount
+    db().commit()
+    return bool(used)
+
+
+def let_in(row, by_code=False):
+    """Signs the person in, and leads on."""
+    kept = app.config["SESSION_COOKIE_NAME"] in request.cookies or not request.headers.get("Origin")
+    start_session(row["id"], by_code=by_code)
+    if row["must_change_password"] or by_code:
+        note_first_login(row)
+    if not kept:  # no cookie came with the form: see that this browser keeps one, and say so if it does not
+        return redirect(url_for("login", signed=1))
+    return redirect(url_for("change_password") if row["must_change_password"] and not by_code else first_page_of(row))
+
+
+@app.route("/login/code", methods=["GET", "POST"])
+@csrf.exempt
+def login_code():
+    """Signing in with a code sent to the person's mail. The page says the same whether or not an address is registered."""
+    if not invite_mail_on() or request.method == "POST" and not sent_from_here():
+        return redirect(url_for("login"))
+    email, asked, error = typed_email(request.form.get("email")), False, ""
+    if request.method == "POST" and email:
+        row = contact_by_email(email)
+        row = row if may_sign_in(row) else None
+        if "code" in request.form and not request.form.get("send"):
+            code = re.sub(r"\D", "", typed_clean(request.form.get("code")))
+            if row is not None and login_code_ok(row, code):
+                return let_in(row, by_code=True)
+            error = "הקוד שגוי או שכבר לא בתוקף"
+        elif row is not None:
+            send_login_code(row)
+        asked = True
+    elif request.method == "POST":
+        error = "יש לכתוב את כתובת הדוא״ל"
+    return door_page("כניסה חד-פעמית", """{% if asked %}<form method="post" class="door" action="{{ url_for('login_code') }}"><input type="hidden" name="email" value="{{ email }}">
+{% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+<p>אם הכתובת <bdi>{{ email }}</bdi> רשומה במערכת, נשלח אליה קוד בן 6 ספרות. הוא בתוקף {{ minutes }} דקות.</p>
+<label>הקוד מהמייל<input class="f" name="code" required dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="12" autofocus></label>
+<button>כניסה</button></form>
+<form method="post" class="door" action="{{ url_for('login_code') }}" style="margin-top:20px"><input type="hidden" name="email" value="{{ email }}"><p>לא הגיע? כדאי לבדוק בתיקיית הספאם. קוד חדש אפשר לבקש אחרי דקה.</p>
+<button class="second" name="send" value="1">שליחת קוד חדש</button></form>
+{% else %}<form method="post" class="door" action="{{ url_for('login_code') }}">{% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+<label>דוא״ל<input class="f" name="email" required dir="ltr" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+<button name="send" value="1">שליחת קוד למייל</button></form>{% endif %}
+<p style="margin-top:20px"><a href="{{ url_for('login') }}">כניסה עם סיסמה</a></p>""", email=email, asked=asked, error=error, minutes=CODE_MINUTES, url_for=url_for)
+
+
 def sent_from_here():
     """The form came from a page of this application, as the browser itself reports. For the forms of signing in, which
     cannot rely on the token: it is tied to a cookie that a phone drops when the browser closes, while the page stays open,
@@ -4471,48 +4616,34 @@ def login():
     if request.args.get("signed") and request.method == "GET":
         me = current_contact()
         if me is not None:
-            if me["must_change_password"]:
-                note_first_login(me)
             return redirect(url_for("sites"))  # leads on to each person's own first page
-        error = "הסיסמה נכונה, אבל הדפדפן לא שומר קובצי Cookie לאתר הזה, ולכן הכניסה לא נשמרת. יש לאפשר Cookies בהגדרות הדפדפן"
+        error = "הפרטים נכונים, אבל הדפדפן לא שומר קובצי Cookie לאתר הזה, ולכן הכניסה לא נשמרת. יש לאפשר Cookies בהגדרות הדפדפן"
     if request.method == "POST" and not sent_from_here():
         return redirect(url_for("login"))
     if request.method == "POST":
-        email = re.sub(r"^mailto:", "", typed_clean(request.form.get("email")).lower())
+        email = typed_email(request.form.get("email"))
         pw = request.form.get("password") or ""
-        # two contacts may hold one address in different letter case: the one with a login is meant
-        row = db().execute("SELECT * FROM contacts WHERE lower(trim(email))=? ORDER BY password_hash IS NULL, id", (email,)).fetchone()
+        row = contact_by_email(email)
         ok = row and row["password_hash"] and check_password_hash(row["password_hash"], pw)
         if not ok and row and row["password_hash"]:
             ok = first_password_ok(row, pw) if row["must_change_password"] else \
                 typed_clean(pw) != pw and check_password_hash(row["password_hash"], typed_clean(pw))
         if ok:
-            kept = app.config["SESSION_COOKIE_NAME"] in request.cookies or not request.headers.get("Origin")
-            start_session(row["id"])
-            if not kept:  # no cookie came with the form: see that this browser keeps one, and say so if it does not
-                return redirect(url_for("login", signed=1))
-            if row["must_change_password"]:
-                note_first_login(row)
-                return redirect(url_for("change_password"))
-            if row["is_admin"]:
-                return redirect(url_for("sites"))
-            if desk_kind(row):
-                return redirect(desk_home(row))
-            mine = my_sites(row)
-            # one site: straight in; more than one: the person picks the site to open
-            if len(mine) == 1:
-                return redirect(site_home_url(row, mine[0]["id"]))
-            return redirect(url_for("choose_site"))
+            return let_in(row)
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
         PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}
 {% if error %}<div role="alert" style="max-width:24rem"><p style="color:#C62828;font-weight:700;margin:0 0 6px">{{ error }}</p>
-<p style="margin:0 0 14px"{% if 'Cookie' in error %} hidden{% endif %}>בכניסה ראשונה הסיסמה היא זו שבהזמנה האחרונה שהתקבלה, באנגלית ובאותיות קטנות. מי שכבר בחר סיסמה נכנס רק איתה. אם זה לא עוזר, מנהל המערכת יכול לשלוח סיסמה חדשה.</p></div>{% endif %}
+<p style="margin:0 0 14px"{% if 'Cookie' in error %} hidden{% endif %}>בכניסה ראשונה הסיסמה היא זו שבהזמנה האחרונה שהתקבלה, באנגלית ובאותיות קטנות. מי שכבר בחר סיסמה נכנס רק איתה. {% if mail_on %}אפשר גם להיכנס בלי סיסמה, בכניסה חד-פעמית.{% else %}אם זה לא עוזר, מנהל המערכת יכול לשלוח סיסמה חדשה.{% endif %}</p></div>{% endif %}
 <form method="post" style="display:flex;flex-direction:column;gap:12px;max-width:24rem">
 <label>דוא״ל<input name="email" value="{{ email }}" required dir="ltr" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
 <label>סיסמה<input id="pw" name="password" type="password" required dir="ltr" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
 <label style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" style="width:20px;height:20px" onchange="document.getElementById('pw').type=this.checked?'text':'password'">הצגת הסיסמה</label>
-<button style="min-height:44px">כניסה</button></form>""", error=error, email=email, expired=request.args.get("expired") == "1")
+<button style="min-height:44px">כניסה</button></form>
+{% if mail_on %}<form method="post" action="{{ url_for('login_code') }}" style="display:flex;flex-direction:column;gap:8px;max-width:24rem;margin-top:28px;padding-top:16px;border-top:1px solid #ddd">
+<h2 style="margin:0;font-size:1.125rem">כניסה חד-פעמית, בלי סיסמה</h2><p style="margin:0">נשלח למייל קוד, ונכנסים איתו.</p>
+<label>דוא״ל<input name="email" value="{{ email }}" required dir="ltr" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
+<button name="send" value="1" style="min-height:44px;background:#fff;color:#0F2E46;border:1px solid #0F2E46">שליחת קוד למייל</button></form>{% endif %}""", error=error, email=email, mail_on=invite_mail_on(), url_for=url_for, expired=request.args.get("expired") == "1")
 
 
 @app.route("/choose-site")
@@ -8735,7 +8866,7 @@ def site_contacts(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
     rows = db().execute(
         """SELECT c.id, c.first_name, c.last_name, c.org, c.role AS title, c.phone, c.mobile, c.email,
-                  c.password_hash IS NOT NULL AS has_login, COALESCE(c.must_change_password, 0) AS pw_temp, c.is_admin,
+                  c.password_hash IS NOT NULL AS has_login, (COALESCE(c.must_change_password, 0)=1 AND c.first_login_at IS NULL) AS pw_temp, c.is_admin,
                   MIN(COALESCE(m.no_access, 0)) AS no_access,
                   GROUP_CONCAT(m.site_role, ', ') AS site_roles
            FROM contacts c JOIN memberships m ON m.contact_id = c.id
@@ -8971,7 +9102,8 @@ def invitation_text(first_name, site_name, email, password, guide):
     """The one wording of an invitation: what is mailed, copied, and shown to the administrator beforehand."""
     return (f"שלום {first_name},\nנפתחה לך כניסה למערכת ניהול הפרוטוקולים של {site_name}.\n"
             f"כתובת: {url_for('login', _external=True)}\nשם משתמש (דוא\"ל): {email}\nסיסמה ראשונה: {password}\n"
-            "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n\n" + guide)
+            "בכניסה הראשונה תתבקש לבחור סיסמה משלך.\n"
+            + ("אפשר גם להיכנס בלי סיסמה: בדף הכניסה לוחצים \"שליחת קוד למייל\".\n" if invite_mail_on() else "") + "\n" + guide)
 
 
 def sample_invitation(role, site_name):
@@ -9104,6 +9236,11 @@ SITES_PICK_TPL = """{% macro sites_pick(cid, here, others) %}<fieldset style="bo
 </fieldset>{% endmacro %}"""
 
 
+def been_in(c):
+    """The person already uses the system: signed in at least once (with or without a password of their own)."""
+    return c["password_hash"] is not None and (not c["must_change_password"] or bool(c["first_login_at"]))
+
+
 def open_login(s, c, chosen="", sites=None):
     """Gives contact c a login on site s with a temporary password (a new one if they already have a login),
     applies the chosen system role, opens site s to them (a first login opens that site only) and emails them
@@ -9160,7 +9297,7 @@ def contacts_bulk_invite(site_id):
         for cid in dict.fromkeys(ids):
             c = db().execute("SELECT c.* FROM contacts c JOIN memberships m ON m.contact_id=c.id WHERE c.id=? AND m.site_id=?", (cid, site_id)).fetchone()
             if c is None or c["id"] == me["id"] or c["is_admin"] or c["is_guest"] or not c["email"] or c["email"].endswith("@contact.invalid") \
-                    or (c["password_hash"] is not None and not c["must_change_password"]) \
+                    or been_in(c) \
                     or (not _chosen_system_role(cid) and lacks_system_role(cid, site_id)):
                 continue
             others = other_sites(cid, site_id)
@@ -9185,7 +9322,7 @@ def contacts_bulk_invite(site_id):
             skipped.append((name, "מנהל מערכת"))
         elif not c["email"] or c["email"].endswith("@contact.invalid"):
             skipped.append((name, 'אין כתובת דוא"ל'))
-        elif c["password_hash"] is not None and not c["must_change_password"]:
+        elif been_in(c):
             blocked = site_id not in open_sites(cid)
             skipped.append((name, "כבר משתמש במערכת" + (', בלי גישה לאתר הזה. לפתיחה: לחיצה על השם באנשי הקשר, ואז "תן גישה לאתר"' if blocked else "")))
         elif not _chosen_system_role(cid) and lacks_system_role(cid, site_id):
