@@ -55,6 +55,61 @@ class MoneyPageTests(S.PlanVsPaidTests):
         self.assertEqual(A.plan_groups(None), [])
 
 
+class ExtraWorksTests(S.PlanVsPaidTests):
+    """עבודות נוספות are paid on top of the contract: shown apart, never progress against the schedule (1.1.2027)."""
+    def add(self, *rows, link=None):
+        with A.app.app_context():
+            d = A.db()
+            no = d.execute("SELECT invoice_no FROM invoices ORDER BY month DESC LIMIT 1").fetchone()[0]
+            d.execute("UPDATE invoice_items SET cum = amount * pct / 100")
+            for code, desc, amt, cum in rows:
+                d.execute("INSERT INTO invoice_items(site_id, invoice_no, code, chapter, description, pct, amount, cum) VALUES (1,?,?,'עבודות נוספות',?,100,?,?)",
+                          (no, code, desc, amt, cum))
+            d.execute("INSERT INTO invoice_chapters(site_id, chapter, approved_at) VALUES (1,'עבודות נוספות','x')")
+            if link:
+                d.execute("INSERT INTO chapter_schedule_links(site_id, chapter, link, invoice_no) VALUES (1,'עבודות נוספות',?,?)", (link, no))
+            d.commit()
+
+    def position(self):
+        with A.app.app_context():
+            p = A.plan_vs_paid(1)
+            return p, (p["ahead"], p["plan_now"], p["paid_now"], [(r["chapter"], r["plan"], r["paid"]) for r in p["rows"]])
+
+    def test_extras_never_move_the_position_even_when_linked_to_the_schedule(self):
+        before = self.position()[1]
+        with A.app.app_context():
+            name = A.db().execute("SELECT name FROM schedule_acts LIMIT 1").fetchone()[0]
+        # one as Ramdor lists it, with no contract amount, and one with an amount of its own
+        self.add(("18.01.01.010ק", "פינוי פסולת", 0, 5000), ("18.01.01.020", "שינוי תכנון", 3000, 3000), link=name)
+        p, after = self.position()
+        self.assertEqual(after, before)
+        self.assertAlmostEqual(p["bridge"]["extra"], 8000)
+        self.assertAlmostEqual(p["bridge"]["other"], 0)
+        self.assertNotIn("עבודות נוספות", p["unlinked"])
+        with A.app.app_context():
+            self.assertNotIn("עבודות נוספות", [q["key"] for q in A.refine_questions(1, A.approved_history(1))])
+
+    def test_extras_are_shown_apart_and_not_in_the_percent(self):
+        self.add(("18.01.01.010ק", "פינוי פסולת", 0, 5000))
+        get = lambda p: self.login("sup@test").get(f"/sites/1/{p}").get_data(as_text=True)
+        h = get("money")
+        self.assertIn("<b>30%</b> מהחוזה", h)
+        self.assertIn('id="m-extra"', h)
+        self.assertIn("5 אלף ₪", h)
+        h = get("payments")
+        self.assertIn("עבודות נוספות, מעבר לחוזה: <b>5,000 ₪</b>", h)
+        self.assertIn("(30% מהחוזה)", h)
+        self.assertIn("עוד 5,000 ₪ שולמו על עבודות נוספות", get("plan-vs-paid"))
+
+    def test_no_line_without_extras(self):
+        self.assertNotIn('id="m-extra"', self.login("sup@test").get("/sites/1/money").get_data(as_text=True))
+
+    def test_what_is_an_extra(self):
+        for code, ch, want in (("01.18.1.010ק", "", True), ("01.18.1.130ח#2", "", True), ("19.01.01.001", "עבודות נוספות - חריגים", True),
+                               ("02.01.01.006", "עבודות בטון", False), ("02.01.01.006#2", "", False)):
+            self.assertEqual(A.is_extra_item(code, ch), want, code)
+
+
 class NextFloorTests(AppTestCase):
     def test_next_process_is_the_floor_the_home_page_names(self):
         """A building cast downwards: the schedule's order says one floor, what was paid says another. One answer on all pages."""
