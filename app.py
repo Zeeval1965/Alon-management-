@@ -38,6 +38,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
 import bar_news
 import nav_bar
 import home_status
+import floor_pace
 import money_pages
 import protocols_page
 import mail_fetch
@@ -237,6 +238,11 @@ CREATE TABLE IF NOT EXISTS chapter_schedule_links (
 );
 CREATE TABLE IF NOT EXISTS floor_holds (
   site_id INTEGER NOT NULL, invoice_no INTEGER NOT NULL, code TEXT NOT NULL, PRIMARY KEY(site_id, invoice_no, code)
+);
+-- what is known on site about a slab: the step under way, or that it was cast and when (floor_pace.py)
+CREATE TABLE IF NOT EXISTS slab_state (
+  site_id INTEGER NOT NULL, building TEXT NOT NULL, floor TEXT NOT NULL, step TEXT NOT NULL, cast_date TEXT, set_by TEXT, set_at TEXT,
+  PRIMARY KEY(site_id, building, floor)
 );
 CREATE TABLE IF NOT EXISTS invoice_reviews (
   site_id INTEGER NOT NULL, invoice_no INTEGER NOT NULL, done_at TEXT, done_by TEXT, PRIMARY KEY(site_id, invoice_no)
@@ -817,6 +823,8 @@ def init_db():
                  "ALTER TABLE contacts ADD COLUMN expires_at TEXT",
                  "ALTER TABLE sites ADD COLUMN levels TEXT",
                  "ALTER TABLE sites ADD COLUMN stages TEXT",
+                 "ALTER TABLE sites ADD COLUMN contract_gap_days INTEGER",
+                 "ALTER TABLE sites ADD COLUMN extension_months INTEGER",
                  "ALTER TABLE tasks ADD COLUMN created_at TEXT",
                  "ALTER TABLE tasks ADD COLUMN severity TEXT",
                  "ALTER TABLE tasks ADD COLUMN item_type TEXT",
@@ -2339,8 +2347,10 @@ def site_manage(site_id):
 {% if is_admin %}<form method="post" action="{{ url_for('admin_site_dates', site_id=s['id']) }}">
 <label>תאריך עלייה לקרקע <input type="date" aria-label="תאריך עלייה לקרקע" name="land_date" value="{{ s['land_date'] or '' }}" required></label>
 <label>תאריך מסירה לפי החוזה <input type="date" aria-label="תאריך מסירה לפי החוזה" name="delivery_date" value="{{ s['delivery_date'] or '' }}" required></label>
+<label>הארכה שאושרה לקבלן, בחודשים <input type="number" aria-label="הארכה שאושרה לקבלן, בחודשים" name="extension_months" min="0" max="36" value="{{ s['extension_months'] or '' }}" style="width:5em"></label>
+<label>בכמה ימים הלוח שהועלה מאוחר מהלוח החוזי <input type="number" aria-label="בכמה ימים הלוח שהועלה מאוחר מהלוח החוזי" name="contract_gap_days" min="0" max="999" value="{{ s['contract_gap_days'] if s['contract_gap_days'] is not none else '' }}" style="width:5em"></label>
 <button>שמירת התאריכים</button></form>
-<p class="note">מספר חודשי הביצוע מחושב משני התאריכים.</p>{% endif %}
+<p class="note">מספר חודשי הביצוע מחושב משני התאריכים. אם אושרה הארכה, תאריך המסירה צריך כבר לכלול אותה. ההארכה והפער מהלוח החוזי משמשים לחישוב האיחור של השלד. בלי הפער, האיחור נמדד מול הלוח שהועלה.</p>{% endif %}
 """
     return page("כלים · ניהול אתר - " + s["name"], body, s=s, hub=hub, waiting=waiting, weekly=weekly, rest=rest, rest_n=sum(len(g['links']) for g in rest), is_admin=bool(me and me["is_admin"]),
                 can_settings=access_decision(me, "site_schedule", {"site_id": site_id}, "POST") is None or bool(me["is_guest"]), weekdays=WEEKDAYS,
@@ -3627,7 +3637,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_money": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_money": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "slab_save": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_unsure": "tasks", "baskets_view": "tasks", "task_basket": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "same_items_view": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -4005,7 +4015,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "same_items_view", "continuity_view",
                  "task_edit", "task_reminder", "remind_view", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board", "site_money", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view", *plan_docs.MANAGER_PAGES}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_money", "site_payments", "plan_vs_paid_page", "invoice_refine", "slab_save", "building_map_page", "next_meeting_view", *plan_docs.MANAGER_PAGES}
 
 
 def _site_of_args(view_args):
@@ -14352,6 +14362,14 @@ def admin_site_dates(site_id):
         flash("תאריך המסירה חייב להיות אחרי תאריך העלייה לקרקע.")
         return redirect(url_for("site_manage", site_id=site_id))
     d.execute("UPDATE sites SET land_date=?, delivery_date=? WHERE id=?", (land.isoformat(), end.isoformat(), site_id))
+    for key, top in (("extension_months", 36), ("contract_gap_days", 999)):
+        if key in request.form:
+            n = request.form[key].strip()
+            if n and not (n.isascii() and n.isdigit() and int(n) <= top):
+                d.rollback()
+                flash("ההארכה והפער צריכים להיות מספרים שלמים.")
+                return redirect(url_for("site_manage", site_id=site_id))
+            d.execute(f"UPDATE sites SET {key}=? WHERE id=?", (int(n) if n else None, site_id))
     d.commit()
     flash("התאריכים נשמרו.")
     return redirect(url_for("site_manage", site_id=site_id))
@@ -16832,7 +16850,8 @@ def chapter_activities(site_id, hist):
         words = [w for k, ws in _SCHEDULE_TRADES.items() if k in text for w in ws]
         if "חרש" in text or "תלית" in text:  # heavy steel to hang the building over the excavation: the dig's stage
             words = ["חפירה", "דיפון"]
-        if ch in linked:  # the supervisor's answer when an invoice was taken in
+        # the skeleton is in every schedule: 'not in the schedule', once the suggestion saved for it by default, is not an answer
+        if ch in linked and (linked[ch] or not words or not any(w in text for w in SKELETON_WORDS)):  # the supervisor's answer when an invoice was taken in
             words = _SCHEDULE_TRADES.get(linked[ch][6:], ()) if linked[ch].startswith("trade:") else [linked[ch]] if linked[ch] else []
         b = _building(text)
         hit = [(st, fn, c) for bb, name, st, fn, c in acts if words and any(w in name for w in words) and (not b or bb == b)]
@@ -17746,8 +17765,12 @@ REFINE_TPL = """
 </div>"""
 
 
-def plan_headline(pvp):
-    """The page's finding in a sentence; '' when there is nothing to compare."""
+def plan_headline(pvp, slab=None):
+    """The page's finding in a sentence; '' when there is nothing to compare. slab (floor_pace.worst) leads when it is worse:
+    money averaged over all the chapters hides a floor that is not cast."""
+    if slab and slab["months"] > -((pvp or {}).get("ahead") or 0):
+        n = slab["months"]
+        return f"השלד{' של ' + slab['label'] if slab['label'] else ''} מאחר ב{'-' if n >= 3 else ''}{floor_pace.words(n)}"
     if not pvp or pvp["ahead"] is None:
         return ""
     n = abs(pvp["ahead"])
@@ -17802,7 +17825,8 @@ def plan_vs_paid_page(site_id):
 </style>
 <div class="pvp cw">
 {{ tabs }}
-{% if pvp and pvp.reach_month %}<p class="note" style="margin:0 0 10px">מה ששולם עד עכשיו היה אמור להגיע {{ 'רק' if pvp.ahead > 0 else 'כבר' if pvp.ahead < 0 else '' }} ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}</p>{% endif %}
+{{ slabs }}
+{% if pvp and pvp.reach_month %}<h2 style="margin:0 0 4px;font-size:1.125rem">כל הפרקים, לפי כסף</h2><p class="note" style="margin:0 0 10px">{{ money_line }}. מה ששולם עד עכשיו היה אמור להגיע {{ 'רק' if pvp.ahead > 0 else 'כבר' if pvp.ahead < 0 else '' }} ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}</p>{% endif %}
 {% if not pvp %}<p class="note">צריך חשבון מאושר ולוח זמנים כדי להשוות. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
 {% else %}
 <div class="cwg side-m"><div class="col"><div class="box">
@@ -17832,7 +17856,8 @@ def plan_vs_paid_page(site_id):
 {% else %}<p class="note">אין תהליך שמתקרב לפי החשבון האחרון.</p>{% endfor %}
 <p class="note" style="margin:8px 0 0">אחרי ה-5 בכל חודש, כשהחשבון של החודש הקודם כבר הועלה, הרשימה הזאת נשלחת כתזכורת למפקח.</p></div></div>
 {% endif %}
-</div>""", s=s, tabs=money_pages.tabs(site_id, "plan_vs_paid_page"), pvp=pvp, procs=procs, curve=curve, groups=plan_groups(pvp), months_words=months_words, headline=plan_headline(pvp))
+</div>""", s=s, tabs=money_pages.tabs(site_id, "plan_vs_paid_page"), pvp=pvp, procs=procs, curve=curve, groups=plan_groups(pvp), months_words=months_words, headline=plan_headline(pvp, floor_pace.worst(site_id)),
+                money_line=plan_headline(pvp), slabs=floor_pace.html(site_id, role_caps.can(current_contact(), "money_edit", site_id) and not current_contact()["is_guest"]))
 
 
 MAP_STATE_LABEL = {"done": "שולם במלואו", "now": "בביצוע לפי החשבון", "next": "הבא בתור", "": "טרם"}
@@ -18255,7 +18280,11 @@ def schedule_position(site_id):
                    and r["plan"] >= PAY_MIN_STEP]
         behind.sort(key=lambda x: not x[2])  # what holds up the end of the project first
         out = {"ahead": a, "behind": behind, "critical": None if crit is None else sum(x[2] for x in behind), "month": f"{pvp['month'][5:]}/{pvp['month'][:4]}",
-               "words": f"הקדמה של {months_words(a)} בלוח הזמנים" if a > 0 else f"פיגור של {months_words(-a)} בלוח הזמנים" if a < 0 else "לפי לוח הזמנים"}
+               "words": f"הקדמה של {months_words(a)} בלוח הזמנים" if a > 0 else f"פיגור של {months_words(-a)} בלוח הזמנים" if a < 0 else "לפי לוח הזמנים", "base": ""}
+        slab = floor_pace.worst(site_id)
+        if slab and slab["months"] > -a:  # the floor that is not cast says more than the average of the money
+            out.update(ahead=-slab["months"], base=slab["base"],
+                       words=f"פיגור של {floor_pace.words(slab['months'])} בשלד" + (f" של {slab['label']}" if slab["label"] else "") + f", מול {slab['short']}")
     if has_request_context():
         g.setdefault("_position", {})[site_id] = out
     return out
@@ -18314,7 +18343,7 @@ def site_bar(me, site_id):
         n = len(pos["behind"])
         pvp = "#g-behind" if n else ""  # the chapters behind, on this page: not the money page (the user, 31.12.2026)
         out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
-                    "small": f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
+                    "small": f"לפי הקומה שנוצקה, מול {pos['base']}" if pos.get("base") else f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
         if n:
             out.append({"big": n, "small": "פרק עבודה בפיגור" if n == 1 else "פרקי עבודה בפיגור", "tone": "bad", "url": pvp})
             if pos.get("critical"):
@@ -18763,6 +18792,7 @@ tasks_page.register(sys.modules[__name__])
 protocols_page.register(sys.modules[__name__])
 home_status.register(sys.modules[__name__])
 money_pages.register(sys.modules[__name__])
+floor_pace.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
 role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])
