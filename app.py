@@ -18622,7 +18622,7 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 {% if fc %}<div class="td cf"><section class="tg" id="g-forecast"><h2>צפוי להיתקע בישיבה הבאה{% if fc.n and fc.more_url %}<a class="all" href="{{ fc.more_url }}">הכל</a>{% endif %}</h2>
 {% for x in fc.topics[:3] %}<a class="fcr" href="{{ x.url }}"><span class="hd"><b>{{ x.name }}</b>{% if x.words %}<span><bdi>{{ x.words[0].who }}</bdi></span>{% endif %}</span>{% for w in x.words %}<span class="ln">{{ w.text }}: {{ w.said }}.</span>{% endfor %}{% if x.stage %}<span class="ln">{{ x.stage }}.</span>{% endif %}</a>{% else %}<p class="why">אין כרגע נושאים שצפויים להיתקע, או שעוד אין מספיק פרוטוקולים כדי לצפות.</p>{% endfor %}
 {% if fc.pct is not none %}<p class="fnote">{{ 'בבדיקה על פרוטוקול קודם אחד' if fc.n_checks == 1 else 'בבדיקה על ' ~ fc.n_checks ~ ' פרוטוקולים קודמים' }}, {{ fc.pct }}% מהנושאים שנצפו אכן נתקעו.{% if board_url %} <a href="{{ board_url }}#check-h">הבדיקה</a>{% endif %}</p>{% endif %}</section></div>{% endif %}
-{% if scene_html or blocks.n %}<div class="td cx"><section class="tg" id="g-next"><h2>מה הבא בבנייה</h2>{{ near_html }}
+{% if scene_html or blocks.n %}<div class="td cx"><section class="tg" id="g-next"><h2>שלבי הביצוע</h2>{{ near_html }}
 {% if blocks.n %}{{ fold(blocks) }}{% endif %}{% if scene_html %}<details class="fold" id="bld"><summary>הבניין המלא, קומה אחר קומה</summary>{{ scene_html }}</details>{% endif %}</section></div>{% endif %}
 {% if ball and ball.n %}<div class="td cb">{{ tg(ball) }}</div>{% endif %}
 </div></div></div>
