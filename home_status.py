@@ -40,7 +40,7 @@ def topics(site_id):
 
 
 def html(s):
-    """(the project's state, the topics to follow) for the home page; an empty text for what there is nothing to show of."""
+    """The parts of the home page (the building and its months on top, the tasks' state, the pinned, the topics); an empty text for what there is nothing to show of."""
     site_id = s["id"]
     kp = core.site_kpis(site_id)
     total = kp["open"] + kp["closed"]
@@ -50,25 +50,29 @@ def html(s):
         "SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND dash_flag=1 ORDER BY public_no", (site_id,)).fetchall())
     names = core.task_status_names("open")
     pinned = [t for t in pinned if t["status"] in names][:core.DASHBOARD_PIN_LIMIT]
-    state = Markup(render_template_string(STATE, s=s, kp=kp, total=total, pct=round(100 * kp["closed"] / total) if total else 0,
-                                          strip=core.construction_months_strip(s), month=month[1], end=month[0], image=image)) \
-        if total or month[0] or image else ""
+    state = Markup(render_template_string(STATE, s=s, kp=kp, total=total, pct=round(100 * kp["closed"] / total))) if total else ""
+    top = Markup(render_template_string(TOP, strip=core.construction_months_strip(s), month=month[1], end=month[0], image=image)) \
+        if month[0] or image else ""
     watch = topics(site_id)
-    return {"state": state, "pinned": Markup(render_template_string(PINNED, rows=pinned)) if pinned else "",
+    return {"top": top, "state": state, "pinned": Markup(render_template_string(PINNED, rows=pinned)) if pinned else "",
             "topics": Markup(render_template_string(FOLLOW, cards=watch, first=TOPICS)) if watch else ""}
 
 
-STATE = """<section class="tg hst" id="g-state"><h2>מצב הפרויקט</h2>{% if image %}<img class="hpic" src="{{ image }}" alt="הדמיית הבניין">{% endif %}
-{% if total %}<a class="hl" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><span>הושלמו <b>{{ kp.closed }}</b> מתוך {{ total }} משימות</span><b>{{ pct }}%</b></a>
+# first on the page (the user, 1.1.2027): the building, the month of execution and the end date; low, so that what waits still shows
+TOP = """<section class="tg htop" id="g-months" aria-label="חודשי הביצוע ותאריך הסיום">{% if image %}<img class="hpic" src="{{ image }}" alt="הדמיית הבניין">{% endif %}
+{% if strip or end %}<div class="hm0"><div class="hl">{% if strip %}<span style="white-space:nowrap">חודש ביצוע <b>{{ month }}</b></span>{% endif %}{% if end %}<span title="לפי החוזה">סיום <b>{{ end }}</b></span>{% endif %}</div>
+{% if strip %}<span class="hmon" aria-hidden="true">{% for m in strip %}<i class="{{ m }}"></i>{% endfor %}</span>{% endif %}</div>{% endif %}</section>
+<style>.cw .htop{padding:0;overflow:hidden;margin:0 0 12px;background:#fff;border:1px solid var(--line);border-radius:16px}.htop .hpic{display:block;width:100%;height:104px;object-fit:cover}
+.htop .hm0{padding:8px 14px 12px}.htop .hl{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 10px;margin:0 0 6px;color:var(--ink)}
+.htop .hmon{display:flex;gap:2px}.htop .hmon i{flex:1;height:8px;border-radius:2px;background:#DDE3EA}.htop .hmon .done{background:#5B8DB8}.htop .hmon .cur{background:#B4560A}
+@media (min-width:1000px){.cw .htop{display:flex;align-items:center;margin-bottom:16px}.htop .hpic{width:24rem;flex:none;height:112px}.htop .hm0{flex:1;padding:12px 24px}.htop .hl{font-size:1.125rem;margin-bottom:10px}.htop .hmon i{height:12px}}</style>"""
+
+STATE = """<section class="tg hst" id="g-state"><h2>מצב המשימות</h2>
+<a class="hl" href="{{ url_for('site_search', site_id=s['id'], view='done') }}"><span>הושלמו <b>{{ kp.closed }}</b> מתוך {{ total }} משימות</span><b>{{ pct }}%</b></a>
 <span class="hbar" role="img" aria-label="{{ pct }}% הושלמו"><i style="width:{{ pct }}%"></i></span>
-<a class="hl" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><span>משימות פתוחות</span><b>{{ kp.open }}</b></a>{% endif %}
-{% if strip %}<div class="hl"><span style="white-space:nowrap">חודש ביצוע <b>{{ month }}</b></span>{% if end %}<span class="note" title="לפי החוזה">סיום {{ end }}</span>{% endif %}</div>
-<span class="hmon" aria-hidden="true">{% for m in strip %}<i class="{{ m }}"></i>{% endfor %}</span>{% endif %}</section>
-<style>.hst .hpic{display:block;width:100%;height:130px;object-fit:cover;border-radius:10px;margin:2px 0 8px}
-.hst .hl{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:44px;color:var(--ink);text-decoration:none}.hst a.hl:hover{background:#F7FAFC}
-.hst .hbar{display:block;height:8px;background:#E8ECF1;border-radius:4px;overflow:hidden;margin:0 0 6px}.hst .hbar i{display:block;height:100%;background:#1E7A46}
-.hst .hmon{display:flex;gap:2px;margin:0 0 6px}.hst .hmon i{flex:1;height:8px;border-radius:2px;background:#DDE3EA}.hst .hmon .done{background:#5B8DB8}.hst .hmon .cur{background:#B4560A}
-@media (max-width:640px){.hst .hpic{height:96px}}</style>"""
+<a class="hl" href="{{ url_for('site_search', site_id=s['id'], view='open') }}"><span>משימות פתוחות</span><b>{{ kp.open }}</b></a></section>
+<style>.hst .hl{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:44px;color:var(--ink);text-decoration:none}.hst a.hl:hover{background:#F7FAFC}
+.hst .hbar{display:block;height:8px;background:#E8ECF1;border-radius:4px;overflow:hidden;margin:0 0 6px}.hst .hbar i{display:block;height:100%;background:#1E7A46}</style>"""
 
 PINNED = """<section class="tg" id="g-pinned"><h2>סומנו כדחופות <span class="n">{{ rows|length }}</span></h2>
 {% for t in rows %}<a class="fcr" href="{{ url_for('task_view', task_id=t['id']) }}"><span class="ln">{{ task_line(t) }}</span></a>{% endfor %}</section>"""

@@ -16,7 +16,31 @@ class FixedBarTests(AppTestCase):
 
     def test_five_places_for_those_who_run_the_site(self):
         for who in ("sup@test", "admin@test"):
-            self.assertEqual([t.strip() for t in self.tabs(who)], ["ראשי", "משימות", "פרוטוקולים", "תוכניות", "תמונות"], who)
+            self.assertEqual([t.strip() for t in self.tabs(who)], ["ראשי", "משימות", "ביצוע וכסף", "תוכניות", "תמונות"], who)
+
+    def test_protocols_are_first_in_the_menu_and_money_only_for_whoever_may_see_it(self):
+        for who in ("sup@test", "admin@test"):
+            more = self.nav(who).split('<div class="more"')[1]
+            self.assertTrue(re.findall(r'<a [^>]*>([^<]+)', more)[0].startswith("פרוטוקולים"), who)
+        self.assertNotIn("/payments", self.nav("owner@test"))
+
+    def test_a_waiting_protocol_shows_its_number_on_the_menu_button(self):
+        with A.app.app_context():
+            d = A.db()
+            d.execute("DELETE FROM meetings WHERE site_id=1 AND status!='published'")
+            d.commit()
+        button = lambda: re.search(r'<button type="button" class="menub".*?</button>', self.login("sup@test").get("/sites/1/today").get_data(as_text=True), re.S).group(0)
+        self.assertNotIn("מחכה", button())
+        with A.app.app_context():
+            d = A.db()
+            d.execute("INSERT INTO meetings(site_id,kind,meeting_date,source_name,status,staged_rows) VALUES (1,'ביצוע','2026-12-29','a.pdf','draft','[]')")
+            d.commit()
+        self.assertIn('aria-label="פרוטוקול אחד מחכה">1<', button())
+
+    def test_one_search_and_it_is_on_the_tasks_page(self):
+        c = self.login("sup@test")
+        self.assertNotIn('type="search"', c.get("/sites/1/protocol-desk").get_data(as_text=True).split("<main")[1])
+        self.assertIn('placeholder="משימה או פרוטוקול"', c.get("/sites/1/search").get_data(as_text=True))
 
     def test_never_more_than_five_and_never_twice(self):
         for who in ("sup@test", "admin@test", "owner@test"):

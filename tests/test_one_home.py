@@ -22,8 +22,13 @@ class OneHomeTests(AppTestCase):
         for who in ("sup@test", "admin@test", "dev@x.test", "pmc@x.test"):
             h = self.login(who).get("/sites/1", follow_redirects=True).get_data(as_text=True)
             state = h[h.index('id="g-state"'):]
-            for x in ("הושלמו", "מתוך", "חודש ביצוע"):
+            for x in ("הושלמו", "מתוך"):
                 self.assertIn(x, state, (who, x))
+            top = h.index('id="g-months"')  # the months and the end date stand first, before what is late (the user, 1.1.2027)
+            self.assertLess(top, h.index('id="g-late"'), who)
+            self.assertIn("חודש ביצוע", h[top:h.index("</section>", top)], who)
+            self.assertIn("03.2028", h[top:h.index("</section>", top)], who)
+            self.assertEqual(h.count("חודש ביצוע <b>"), 1, who)
             topics = h[h.index('id="g-topics"'):]
             self.assertIn("חלונות", topics[:topics.index("</section>")], who)
             self.assertIn("משימה 1 חלונות", h[h.index('id="g-pinned"'):], who)
