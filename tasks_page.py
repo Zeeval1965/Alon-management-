@@ -165,6 +165,9 @@ def index_view(site_id):
     rows = [dict(i, kind=name) for key, name in (("decisions", "החלטה"), ("info", "לידיעה")) if tab in ("all", key)
             for i in f[key] if not role or role in i["roles"]]
     docs = f["docs"] if tab in ("all", "docs") and not role else []
+    stg = core.before_stage.choice(site_id, me)  # only what waits for the coming stage, from the home page's line
+    if stg:
+        rows, docs = [i for i in rows if i["id"] in stg["ids"]], []
     terms, res = [], None
     if q:  # for whoever has the index without the tasks page; the others' search field looks at the whole site
         words = core.approved_equivalents(site_id, kind="word")
@@ -179,19 +182,20 @@ def index_view(site_id):
     for i in rows:
         i["opens"] = core.access_decision(me, "task_view", {"task_id": i["id"]}, "GET") is None
     groups = sorted(groups.values(), key=lambda x: (x["name"] == NO_TRADE, -len(x["rows"]) - len(x["docs"]), x["name"]))
-    keep = {k: v for k, v in (("who", who), ("tab", tab if tab != "all" else ""), ("role", role), ("q", q)) if v}
-    chips = [(label, url_for("recipient_file", site_id=site_id, **{k: v for k, v in keep.items() if k != key and (key, k) != ("who", "role")}))
-             for key, label in (("who", who), ("tab", KINDS[tab] if tab != "all" else ""), ("role", role), ("q", f"חיפוש: {q}" if q else "")) if label]
+    keep = {k: v for k, v in (("who", who), ("tab", tab if tab != "all" else ""), ("role", role), ("q", q), ("stage", stg and stg["when"]), ("b", stg and stg["b"])) if v}
+    chips = [(label, url_for("recipient_file", site_id=site_id, **{k: v for k, v in keep.items() if k != key and (key, k) not in (("who", "role"), ("stage", "b"))}))
+             for key, label in (("who", who), ("tab", KINDS[tab] if tab != "all" else ""), ("role", role), ("q", f"חיפוש: {q}" if q else ""),
+                               ("stage", stg and core.before_stage.WHEN[stg["when"]]), ("b", stg and stg["label"])) if label]
     people = []
     if manager and who:
         ids = sorted({c for i in f["decisions"] + f["info"] for c in i["contacts"]})
         people = d.execute(f"SELECT id, first_name, last_name, role FROM contacts WHERE id IN ({','.join('?' * len(ids)) or 'NULL'}) "
                            "ORDER BY first_name, last_name", ids).fetchall()
     tabs = _tabs(site_id, me, "index", {"index": len(everything["decisions"]) + len(everything["info"])})
-    return core.page("החלטות ולידיעה - " + s["name"], core.baskets.INDEX_TPL + TPL, s=s, q="", view="index", index=groups, terms=terms, res=res,
+    return core.page("החלטות ולידיעה - " + s["name"], core.baskets.INDEX_TPL + core.before_stage.ROW_TPL + TPL, s=s, stg=stg, q="", view="index", index=groups, terms=terms, res=res,
                      sides=[(k, len(files[k]["decisions"]) + len(files[k]["info"])) for k in sides], side=who, kinds=KINDS, tab=tab, typed=q,
                      manager=manager, side_people=people, trades=[n for n, _ in core.MAIN_TOPICS], bk_found=core.baskets.for_index(site_id, me) if not keep else [],
-                     same_n=core.same_items.index_note(site_id, me), tabs=tabs, chips=chips, filters=len([k for k in keep if k != "q"]), hl=core.highlight,
+                     same_n=core.same_items.index_note(site_id, me) if not stg else 0, tabs=tabs, chips=chips, filters=len([k for k in keep if k != "q"]), hl=core.highlight,
                      more=_more(site_id, me, who, role), here=request.full_path.rstrip("?"), groups=[], people=[], found=[], who=None, nobody=False, topic="", first=FIRST,
                      where="site_search" if core.may_open(me, site_id, "site_search") else "recipient_file")
 
@@ -293,7 +297,7 @@ details.tp-r>summary{list-style:none;cursor:pointer}details.tp-r[open] b{display
 {% else %}
 <div class="tp-b"><nav class="tp-t" aria-label="הרשימות בדף">{% for label, url, n, on in tabs %}<a href="{{ url }}"{% if on %} class="on" aria-current="page"{% endif %}>{{ label }} <span>{{ n }}</span></a>{% endfor %}</nav>
 <button type="button" aria-expanded="false" aria-controls="tp-f"{% if filters %} class="on"{% endif %} onclick="var f=document.getElementById('tp-f');f.hidden=!f.hidden;this.setAttribute('aria-expanded',!f.hidden)">סינון{% if filters %} {{ filters }}{% endif %}</button>
-{% if index is not none %}<form method="get" class="tp-f" id="tp-f" hidden action="{{ url_for('recipient_file', site_id=s['id']) }}">
+{% if index is not none %}<form method="get" class="tp-f" id="tp-f" hidden action="{{ url_for('recipient_file', site_id=s['id']) }}">{% if stg %}<input type="hidden" name="stage" value="{{ stg.when }}"><input type="hidden" name="b" value="{{ stg.b }}">{% endif %}
 <label class="c">למי זה מיועד<select name="who"><option value="">כל הגורמים</option>{% for name, n in sides %}<option value="{{ name }}"{% if name == side %} selected{% endif %}>{{ name }} ({{ n }})</option>{% endfor %}</select></label>
 <label class="c">סוג<select name="tab">{% for k, name in kinds.items() %}<option value="{{ k if k != 'all' else '' }}"{% if k == tab %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
 <button class="primary">הצגה</button></form>{% else %}<form method="get" class="tp-f" id="tp-f" hidden action="{{ url_for('site_search', site_id=s['id']) }}">{% if topic %}<input type="hidden" name="topic" value="{{ topic }}">{% endif %}{% if view == 'done' %}<input type="hidden" name="view" value="done">{% endif %}
@@ -304,12 +308,13 @@ details.tp-r>summary{list-style:none;cursor:pointer}details.tp-r[open] b{display
 {% if chips %}<div class="tp-c">{% for label, url in chips %}<a href="{{ url }}" title="הסרת הסינון">{{ label }} <span aria-hidden="true">✕</span></a>{% endfor %}</div>{% endif %}
 {% if index is not none %}{% if res %}{% for typed, forms in res.guessed.items() %}<p>"{{ typed }}" לא נמצאה. חיפשנו במקומה: {{ forms[:4]|join(', ') }}.</p>{% endfor %}{% endif %}
 {% if same_n %}<p class="tp-w">{{ he_count(same_n, 'סעיף אחד רשום', 'סעיפים רשומים') }} יותר מפעם אחת. <a href="{{ url_for('same_items_view', site_id=s['id']) }}">לרשימה ולאיחוד</a></p>{% endif %}
-{% if index or index_baskets|trim %}<div class="tp-l">{{ index_baskets }}{% for x in index %}<details class="tp-g" data-k="{{ x.name }}"{% if index|length == 1 or typed %} open{% endif %}><summary><b>{{ x.name }}</b><span>{{ x.rows|length + x.docs|length }}</span></summary>
+{% if stg and stg.other %}<p class="bs-o">{% for w, n, url in stg.other %}<a href="{{ url }}">{{ he_count(n, 'סעיף אחד', 'סעיפים') }} {{ {'now': 'לפני השלב', 'unset': 'בלי שלב, לבחור ' ~ ('לו' if n == 1 else 'להם'), 'done': 'שכבר טופל' if n == 1 else 'שכבר טופלו'}[w] }}</a>{% endfor %}</p>{% endif %}
+{% if index or index_baskets|trim %}<div class="tp-l">{{ index_baskets }}{% for x in index %}<details class="tp-g" data-k="{{ x.name }}"{% if index|length == 1 or typed or (stg and loop.first) %} open{% endif %}><summary><b>{{ x.name }}</b><span>{{ x.rows|length + x.docs|length }}</span></summary>
 {% for d in x.docs %}<a class="tp-r" href="{{ url_for('topic_summary_view', site_id=s['id'], summary_id=d.id) }}"><b>סיכום: {{ d.title }}</b><small>{{ d.date|ddmmyy }} · {{ he_count(d.count, 'סעיף אחד', 'סעיפים') }}</small></a>{% endfor %}
 {% for i in x.rows %}{% set line %}<small><span class="tp-k {{ 'd' if i.kind == 'החלטה' else 'i' }}">{{ i.kind }}</span>{% if i.date and i.date|ddmmyy not in i.no|pubno %} · {{ i.date|ddmmyy }}{% endif %}{% if i.status not in ('החלטה', 'לידיעה') %} · {{ i.status }}{% endif %}{% if i.roles %} · {{ hl(i.roles|join(', '), terms) }}{% endif %} · <span class="no">{{ i.no|pubno }}</span></small>{% endset %}
 {% if i.opens %}<a class="tp-r" href="{{ url_for('task_view', task_id=i.id, next=here) }}"><b>{{ hl(i.text, terms) }}</b>{{ line }}</a>{% else %}<details class="tp-r"><summary><b>{{ hl(i.text, terms) }}</b>{{ line }}</summary></details>{% endif %}
-{% if i.unsure %}<form method="post" class="tp-u" action="{{ url_for('task_main_topic_set', task_id=i.id) }}"><span class="tp-k u">תחום לא זוהה</span>{% if manager %}<input type="hidden" name="next" value="{{ here }}"><select name="main" aria-label="תחום" required><option value="">לבחור תחום…</option>{% for n in trades %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select><button class="secondary">שמירה</button>{% endif %}</form>{% endif %}{% endfor %}</details>{% endfor %}</div>{% endif %}
-{% if not index %}<p>אין החלטות או סעיפים לידיעה{{ ' בסינון הזה' if chips else '' if manager else ' שמיועדים אליך' }}.</p>{% endif %}
+{% if stg %}{{ stage_row(i, stg.info[i.id], stg, here) }}{% elif i.unsure %}<form method="post" class="tp-u" action="{{ url_for('task_main_topic_set', task_id=i.id) }}"><span class="tp-k u">תחום לא זוהה</span>{% if manager %}<input type="hidden" name="next" value="{{ here }}"><select name="main" aria-label="תחום" required><option value="">לבחור תחום…</option>{% for n in trades %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select><button class="secondary">שמירה</button>{% endif %}</form>{% endif %}{% endfor %}</details>{% endfor %}</div>{% endif %}
+{% if not index %}<p>{% if stg and not chips[2:] %}{{ {'now': 'אין סעיפים שמחכים לשלב הזה.', 'unset': 'לכל הסעיפים יש שלב.', 'done': 'עוד לא טופלו סעיפים.'}[stg.when] }}{% else %}אין החלטות או סעיפים לידיעה{{ ' בסינון הזה' if chips else '' if manager else ' שמיועדים אליך' }}.{% endif %}</p>{% endif %}
 {% if side_people %}<details class="tp-p"><summary>מי נמצא תחת {{ side }} ({{ side_people|length }}) · שינוי צד</summary>
 <p class="note">הצד נקבע בכרטיס איש הקשר (שדה "צד") או בקובץ אנשי הקשר (עמודה "צד"). בלי צד הוא נקבע לפי התפקיד.</p>
 <ul>{% for p in side_people %}<li>{{ p['first_name'] or '' }} {{ p['last_name'] or '' }}{% if p['role'] %} · {{ p['role'] }}{% endif %} · <a href="{{ url_for('contact_edit', contact_id=p['id']) }}">שינוי צד</a></li>{% endfor %}</ul></details>{% endif %}
