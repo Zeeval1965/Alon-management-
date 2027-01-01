@@ -14371,7 +14371,7 @@ def admin_site_dates(site_id):
                 return redirect(url_for("site_manage", site_id=site_id))
             d.execute(f"UPDATE sites SET {key}=? WHERE id=?", (int(n) if n else None, site_id))
     d.commit()
-    flash("התאריכים נשמרו.")
+    flash("✓ התאריכים נשמרו.")
     return redirect(url_for("site_manage", site_id=site_id))
 
 
