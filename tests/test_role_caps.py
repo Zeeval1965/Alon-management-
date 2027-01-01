@@ -149,7 +149,7 @@ class SwitchTests(AppTestCase):
         h = self.save(CON, before | {"money"}, keep="1").get_data(as_text=True)
         self.assertIn("נפתח: חשבונות, לוח זמנים ומפת בניינים", h)
         self.assertIn("פתוח לך גם: חשבונות, לוח זמנים ומפת בניינים.", h)  # the invitation says what is really open
-        self.assertIn('href="/sites/1/payments"', self.person("con@test").get("/desk").get_data(as_text=True))
+        self.assertIn('href="/sites/1/money"', self.person("con@test").get("/desk").get_data(as_text=True))
         with A.app.app_context():
             self.assertEqual(json.loads(A.db().execute("SELECT value FROM app_settings WHERE key='role_caps'").fetchone()[0]), {CON: {"money": 1}})
             self.assertEqual({r[0] for r in A.db().execute("SELECT site_id FROM audit_log WHERE action='שינוי הרשאות'")}, {1, 2})

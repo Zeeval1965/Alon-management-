@@ -60,7 +60,7 @@ class SupervisorMenuTests(AppTestCase):
 
     def test_money_is_on_for_its_pages(self):
         nav = self.nav("sup@test", "/sites/1/building-map")
-        self.assertIn('class="on" aria-current="page" href="/sites/1/payments">ביצוע וכסף', nav)
+        self.assertIn('class="on" aria-current="page" href="/sites/1/money">ביצוע וכסף', nav)
 
     def test_owner_has_no_money_or_supervision(self):
         nav = self.nav("owner@test")

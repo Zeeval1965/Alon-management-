@@ -22,7 +22,7 @@ class FixedBarTests(AppTestCase):
         for who in ("sup@test", "admin@test"):
             more = self.nav(who).split('<div class="more"')[1]
             self.assertTrue(re.findall(r'<a [^>]*>([^<]+)', more)[0].startswith("פרוטוקולים"), who)
-        self.assertNotIn("/payments", self.nav("owner@test"))
+        self.assertNotIn("/money", self.nav("owner@test"))
 
     def test_a_waiting_protocol_shows_its_number_on_the_menu_button(self):
         with A.app.app_context():
@@ -51,7 +51,7 @@ class FixedBarTests(AppTestCase):
 
     def test_one_item_is_on_on_every_page(self):
         for url in ("/sites/1/today", "/sites/1", "/sites/1/search", "/sites/1/protocols", "/sites/1/protocol-desk", "/sites/1/plans",
-                    "/sites/1/images", "/sites/1/payments", "/sites/1/contacts", "/sites/1/manage", "/sites/1/recipients"):
+                    "/sites/1/images", "/sites/1/money", "/sites/1/payments", "/sites/1/contacts", "/sites/1/manage", "/sites/1/recipients"):
             self.assertEqual(self.nav("sup@test", url).count('aria-current="page"'), 1, url)
 
     def test_every_named_page_exists(self):

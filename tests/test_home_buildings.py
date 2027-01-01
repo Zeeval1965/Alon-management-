@@ -42,9 +42,8 @@ class HomeBuildings(AppTestCase):
     def test_the_ways_between_the_money_pages_are_buttons(self):
         c = self.login("sup@test")
         for path in ("payments", "plan-vs-paid", "building-map"):
-            nav = c.get(f"/sites/1/{path}").get_data(as_text=True).split('<nav class="btnrow"')[1].split("</nav>")[0]
-            self.assertGreater(nav.count("<a "), 2, path)
-            self.assertEqual(nav.count("<a "), nav.count('<a class="btn'), path)
+            nav = c.get(f"/sites/1/{path}").get_data(as_text=True).split('<nav class="mtabs"')[1].split("</nav>")[0]
+            self.assertEqual(nav.count("<a "), 4, path)  # the same four tabs on each of them (1.1.2027)
 
     def test_buildings_and_what_waits_for_the_next_floor(self):
         h = self._home("sup@test")

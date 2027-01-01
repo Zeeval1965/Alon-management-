@@ -38,6 +38,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
 import bar_news
 import nav_bar
 import home_status
+import money_pages
 import protocols_page
 import mail_fetch
 import tasks_page
@@ -3626,7 +3627,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_money": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_unsure": "tasks", "baskets_view": "tasks", "task_basket": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "same_items_view": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -4004,7 +4005,7 @@ def log_task_status(task_id, status, handled_by=""):
 MANAGER_PAGES = {"audit_log_view", "missing_people_view", "dedupe_hub", "site_warnings", "site_inbox", "site_audit", "assignments", "site_send_links", "site_duplicates",
                  "site_split_repair", "cc_report", "repeat_duplicates", "same_items_view", "continuity_view",
                  "task_edit", "task_reminder", "remind_view", "topic_threads_view", "progress_board", "site_equivalences", "yellow_view",
-                 "protocol_dates", "topic_model_view", "supervisor_board", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view", *plan_docs.MANAGER_PAGES}
+                 "protocol_dates", "topic_model_view", "supervisor_board", "site_money", "site_payments", "plan_vs_paid_page", "invoice_refine", "building_map_page", "next_meeting_view", *plan_docs.MANAGER_PAGES}
 
 
 def _site_of_args(view_args):
@@ -4342,8 +4343,8 @@ def _forbidden(_):
                        + _who_may_open())
 
 
-SCREEN_NAMES = {"admin_overview": "ניהול כללי", "site_manage": "כלים", "plan_vs_paid_page": "לוח זמנים מול תשלומים",
-                "building_map_page": "מפת בניינים", "site_payments": "חשבונות ולוח זמנים", "invoice_refine": "דיוק חשבון", "site_weekly": "סיכום שבועי",
+SCREEN_NAMES = {"admin_overview": "ניהול כללי", "site_manage": "כלים", "site_money": "ביצוע וכסף", "plan_vs_paid_page": "מול הלוח",
+                "building_map_page": "מפת בניינים", "site_payments": "חשבונות", "invoice_refine": "דיוק חשבון", "site_weekly": "סיכום שבועי",
                 "contacts": "אנשי קשר", "contact_edit": "כרטיס איש קשר", "task_edit": "עריכת משימה",
                 "meeting_view": "פרוטוקול", "task_view": "כרטיס משימה"}
 
@@ -4828,7 +4829,7 @@ def _desk_menu(me, kind, site_id):
         if kind == "contractor":
             items.append(("לוח זמנים וקומות", "progress_view", sid))
         items += [("פרוטוקולים", "site_protocols", sid), ("תמונות", "site_images", sid), ("פיקוח", "supervision_view", sid),
-                  ("ביצוע וכסף", "site_payments", sid), ("לוח בקרה מפקח", "supervisor_board", sid)]
+                  ("ביצוע וכסף", "site_money", sid), ("לוח בקרה מפקח", "supervisor_board", sid)]
         if role_caps.can(me, "phones", sid) or role_caps.can(me, "emails", sid):
             items.append(("אנשי קשר", "site_contacts", sid))
     side = []
@@ -9869,7 +9870,7 @@ SIDE_SITE_ITEMS = [
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols (see _side_menu)
     ("משימות", "משימות וחיפוש", "site_search", "tasks"),
     ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
-    ("משימות", "ביצוע וכסף", "site_payments", "tasks"),  # task managers only: invoices, schedule, building map
+    ("משימות", "ביצוע וכסף", "site_money", "tasks"),  # task managers only: invoices, schedule, building map
     ("משימות", "תוכניות", "plans_view", "plans"),
     ("משימות", "פרוטוקולים", "site_protocols", "protocols"),  # to read, for whoever does not approve them
     ("משימות", "תמונות", "site_images", "protocols"),
@@ -9892,7 +9893,7 @@ SIDE_MANAGER_ITEMS = [
     ("משימות", "החלטות שנשארו", "site_inbox", "tasks"),  # task managers who do not approve protocols
     ("משימות", "תמונות", "site_images", "protocols"),
     ("משימות", "אינדקס החלטות", "recipient_file", "tasks"),
-    ("משימות", "ביצוע וכסף", "site_payments", "tasks"),
+    ("משימות", "ביצוע וכסף", "site_money", "tasks"),
     ("משימות", "אנשי קשר", "site_contacts", "tasks"),
     ("אתר", "כלים", "site_manage", "tasks"),
 ]
@@ -16120,7 +16121,7 @@ def send_invoice_reminder(site_id, today=None):
         return False
     s = db().execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
     text = (f"תזכורת: לא התקבל החשבון של {want[5:]}/{want[:4]} באתר {s['name'] if s else ''}. המועד האחרון היה "
-            f"{_ddmmyy_dot(invoice_deadline(want).isoformat())}. יש להעלות אותו (לוח בקרה מפקח > חשבונות ולוח זמנים). החשבון משפר את ניבוי המשימות.")
+            f"{_ddmmyy_dot(invoice_deadline(want).isoformat())}. יש להעלות אותו (ביצוע וכסף > חשבונות). החשבון משפר את ניבוי המשימות.")
     for contact, mode in recipients_for_event(site_id):
         if contact["site_role"] in SUPERVISOR_ROLES:
             enqueue(site_id, contact, text, mode)
@@ -16429,6 +16430,28 @@ def pay_watch(tasks, topic_of, open_ids, gone_ids, topic_codes, state):
     return {"gone": sorted(gone, key=key), "paid_open": sorted(paid_open, key=key)}
 
 
+def site_pay_watch(site_id, tasks=None, untreated=None, topic_of=None, topic_codes=None, state=None):
+    """pay_watch of a site: the supervisor's board passes what it already has, the money page lets it be worked out."""
+    if topic_codes is None:
+        hist = approved_history(site_id)
+        if not hist:
+            return {"gone": [], "paid_open": []}
+        tasks = outside_plans(site_id, db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL", (site_id,)).fetchall())
+        topic_of = site_trades(site_id, db().execute("SELECT * FROM tasks WHERE site_id=?", (site_id,)).fetchall())
+        topic_codes, state = topic_items(topic_of, tasks, hist), pay_state(hist, chapter_orders(site_id, hist))
+    if not topic_codes:
+        return {"gone": [], "paid_open": []}
+    open_t = [t for t in tasks if t["status"] not in CLOSED_STATUSES + INFO_STATUSES]
+    if untreated is None:
+        stages, today = reached_stages(site_id), dt.date.today().isoformat()
+        parked = {t["id"] for t in open_t if t["status"] == DEFERRED_STATUS and not deferred_due(t, today, stages)}
+        untreated = {k for k in untreated_since(site_id, open_t) if k not in parked}
+    pending = {r[0] for r in db().execute(
+        "SELECT p.task_id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?", (site_id,))}
+    gone = pending | set(untreated)
+    return pay_watch(tasks, topic_of, {t["id"] for t in open_t} - gone, gone, topic_codes, state)
+
+
 def invoice_check(site_id):
     """The monthly check of what was taken in: a row per invoice, oldest first, with the sum of its items' cumulative
     amounts against the invoice's own summary, and marks for a missing month, a skipped number, or a percent that
@@ -16616,22 +16639,23 @@ def site_payments(site_id):
     tot["month"] = sum(c["month"] for c in chapters if c.get("month") is not None) if any(
         c.get("month") is not None for c in chapters) else None
     check = invoice_check(site_id) if invoices else None
-    return page("חשבונות ולוח זמנים", """
+    return page("חשבונות", """
 <style>
 .pay{max-width:none}
 .pay .grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 @media (min-width:1000px){.pay .grid{grid-template-columns:minmax(0,1fr) 18.75rem}}
-.pay .side{display:flex;flex-direction:column;gap:10px}
+.pay .side{display:flex;flex-direction:column;gap:10px}.pay .side a{display:inline;min-height:0;padding:0;border-radius:0;background:transparent!important;color:var(--brand-dark);text-decoration:underline}  /* .side is also the bar's menu, white on blue */
 .pay .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px}
 .pay .box h3{margin:0 0 6px;font-size:1.0625rem}
 .pay .drop{display:block;border:2px dashed #1240e0;border-radius:12px;padding:14px;text-align:center;background:#F5F7FF;margin:0 0 8px}
 .pay .drop input{font-size:1rem;max-width:100%}
-.pay #upload{scroll-margin-top:11rem}.pay .up-top{margin:0 0 10px}@media (max-width:759px){.pay .up-top .btn{display:flex}}@media (min-width:760px){.pay .up-top{display:none}}
+.pay #upload{scroll-margin-top:11rem}.pay .top{margin:0 0 12px}.pay .top h2{margin:0 0 6px;font-size:1.125rem}.pay .acts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}@media (max-width:999px){.pay .acts .btn{flex:1 1 100%}}@media (min-width:1000px){.pay .up-top{display:none}}
+.pay .ck>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.pay .ck>summary h2{margin:0;font-size:1.125rem}
 .pay .chips2{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
 .pay .c2{display:inline-block;padding:2px 9px;border-radius:999px;background:#E8F0FA;color:#1D4E89;font-size:0.8125rem;white-space:nowrap}
 .pay .c2.ok{background:#E7F4EC;color:#1E7A46}.pay .c2.hot{background:#FEF0E6;color:#B54708}.pay .c2.mute{background:#F1F2F4;color:#4A5568}
-.pay .sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.pay .sum div{border:1px solid var(--line);border-radius:10px;padding:6px 10px}.pay .sum b{font-size:1.375rem;display:block;line-height:1.2}.pay .sum small{color:var(--gray)}
+.pay .sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}@media (min-width:760px){.pay .sum{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.pay .sum div{min-width:0}.pay .sum b{font-size:1.375rem;display:block;line-height:1.2}.pay .sum small{color:var(--gray)}
 .pay .chs{background:#fff;border:1px solid var(--line);border-radius:12px;padding:0 12px}
 .pay .ch{border-top:1px solid #EEF0F3}.pay .ch:first-of-type{border-top:0}
 .pay .ch>summary,.pay .chead{list-style:none;display:grid;grid-template-columns:minmax(0,1fr) 4.375rem 6.875rem;gap:4px 12px;align-items:center;padding:10px 0;cursor:pointer}
@@ -16639,11 +16663,12 @@ def site_payments(site_id):
 .pay .chead{cursor:default;font-size:0.8125rem;color:var(--gray);padding:8px 0}
 .pay .nm b{font-size:1rem}.pay .nm small{display:block;color:var(--gray);font-size:0.8125rem}
 .pay .track{grid-column:1/-1;position:relative;height:12px;background:#E8ECF1;border-radius:6px;overflow:hidden}
-.pay .track i{position:absolute;inset-block:0;inset-inline-start:0;background:#5B6B80}.pay .track em{position:absolute;inset-block:0;background:#C62828}
+.pay .track i{position:absolute;inset-block:0;inset-inline-start:0;background:#1D4E89}.pay .track em{position:absolute;inset-block:0;background:#E08A2E}
 .pay .num{text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
 .pay .hide{display:none}
+@media (max-width:759px){.pay .ch>summary .track{order:1}.pay .ch>summary,.pay .chead,.pay .total{grid-template-columns:minmax(0,1fr) 3rem 5.25rem!important;column-gap:8px!important}.pay .chead>:last-child,.pay .ch>summary>:last-child,.pay .total>:last-child{text-align:end}}
 @media (min-width:760px){.pay .ch>summary,.pay .chead{grid-template-columns:minmax(0,15rem) minmax(0,1fr) 3.75rem 6.875rem 6.25rem}.pay .track{grid-column:auto}.pay .hide{display:block}}
-.pay .legend{display:flex;gap:14px;font-size:0.8125rem;color:var(--gray);margin:0 0 6px}.pay .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-inline-end:5px;background:#5B6B80;vertical-align:middle}.pay .legend span.m::before{background:#C62828}
+.pay .legend{display:flex;gap:14px;font-size:0.8125rem;color:var(--gray);margin:0 0 6px}.pay .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-inline-end:5px;background:#1D4E89;vertical-align:middle}.pay .legend span.m::before{background:#E08A2E}
 .pay .sub{padding:0 0 12px}.pay .sub table{width:100%;border-collapse:collapse;font-size:0.8125rem}
 .pay .total{display:grid;grid-template-columns:minmax(0,1fr) 4.375rem 6.875rem;gap:12px;padding:10px 0;border-top:2px solid #16202B;font-weight:700}
 @media (min-width:760px){.pay .total{grid-template-columns:minmax(0,15rem) minmax(0,1fr) 3.75rem 6.875rem 6.25rem}}
@@ -16658,8 +16683,12 @@ def site_payments(site_id):
 .pay .items td:nth-child(2){grid-column:1/-1;white-space:normal}.pay .items td.num::before{content:attr(data-label);display:block;color:var(--gray);font-size:0.8125rem}}.pay .st-next{background:#E7F4EC;color:#1E7A46}.pay .st-stalled{background:#FEF0E6;color:#B54708}
 </style>
 <div class="pay">
-<p class="up-top"><a class="btn primary" href="#upload">העלאת חשבון או לוח זמנים</a></p>
-<nav class="btnrow" aria-label="דפי ביצוע וכסף">{% if buildings and not pending %}<a class="btn" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a><a class="btn" href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a>{% endif %}{% if refine %}<a class="btn{{ ' primary' if refine_waits }}" href="{{ url_for('invoice_refine', site_id=s['id']) }}">{{ 'חשבון ' ~ refine_waits[0] ~ ' מחכה לדיוק' if refine_waits else 'דיוק החשבון האחרון' }}</a>{% endif %}<a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
+{{ tabs }}
+{% if invoices %}<section class="box top"><h2>חשבון {{ invoices[0]['invoice_no'] }} · {{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }}</h2><div class="sum">
+<div><b>{{ '{:,.0f}'.format(tot.cum) }}</b><small>מצטבר ₪ ({{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%)</small></div><div><b>{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</b><small>החודש ₪</small></div>
+{% if invoices[0]['index_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['index_cum']) }}</b><small>הצמדות למדד, מצטבר ₪</small></div>{% if invoices[0]['pay_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['pay_cum']) }}</b><small>לתשלום מצטבר ₪</small></div>{% endif %}{% endif %}</div>
+<p class="note" style="margin:8px 0 0">{% if not pending %}סעיפים: {{ counts['now'] }} בביצוע · {{ counts['next'] }} הבאים בתור · {{ counts['stalled'] }} נעצרו · {{ counts['done'] }} שולמו במלואם. {% endif %}{% if invoices[0]['index_cum'] is not none %}הסכומים לפני מע"מ. המצטבר כולל מקדמות ובלי הצמדות{% if invoices[0]['index_month'] is not none %} (החודש: {{ '{:,.0f}'.format(invoices[0]['index_month']) }} ₪ הצמדות){% endif %}.{% else %}המצטבר הוא במחירי החוזה, בלי הצמדות. כדי לראות כאן את ההצמדות, העלו שוב את החשבון הזה (הוא יוחלף).{% endif %}</p></section>{% endif %}
+<p class="acts">{% if refine and refine_waits %}<a class="btn primary" href="{{ url_for('invoice_refine', site_id=s['id']) }}">חשבון {{ refine_waits[0] }} מחכה לדיוק</a>{% endif %}<a class="btn up-top{{ ' primary' if not (refine and refine_waits) }}" href="#upload">העלאת חשבון או לוח זמנים</a></p>
 <div class="grid"><div>
 {% if pending %}
 <h2 id="approve-h" style="margin-top:0">{{ 'אישור החלוקה לפרקים ראשיים' if first_time else 'פרקים חדשים בחשבון לאישור' }}</h2>
@@ -16667,30 +16696,25 @@ def site_payments(site_id):
 <form method="post" style="margin:0 0 10px"><input type="hidden" name="action" value="approve_chapters"><button>{{ 'אשר את החלוקה' if first_time else 'אשר את הפרקים החדשים' }}</button></form>
 {% endif %}
 {% if chapters %}
-{% if not pending %}<h2 id="chapters-h" style="margin-top:0">פרקי החשבון <span class="note" style="font-weight:400">כמו בחשבון {{ invoices[0]['invoice_no'] }} · לחיצה על פרק פותחת את תת הסעיפים</span></h2>{% endif %}
+{% if not pending %}<h2 id="chapters-h" style="margin-top:0">פרקי החשבון <span class="note" style="font-weight:400">לחיצה על פרק פותחת את הסעיפים שלו</span></h2>{% endif %}
 <div class="legend"><span>שולם עד החודש הקודם</span><span class="m">שולם החודש</span></div>
 <div class="chs{% if pending %} wait{% endif %}">
 <div class="chead"><span>פרק</span><span class="hide">שולם</span><span class="num">%</span><span class="num hide">מצטבר ₪</span><span class="num">החודש ₪</span></div>
 {% for c in chapters %}{% set prevc = (c.cum or 0) - (c.month or 0) %}
-<details class="ch"><summary{% if c.pending and not first_time %} style="background:#FEF0E6"{% endif %}><span class="nm"><b>{{ c.label or 'ללא פרק' }}</b>{% if c.label != c.name %} <span class="note">(בחשבון: {{ c.name or 'ללא פרק' }})</span>{% endif %}<small>{{ c["items"]|length }} תת סעיפים · חוזה {{ '{:,.0f}'.format(c.amount) }}</small>{% if c.topics or c.moving %}<span class="chips2">{% for t in c.topics %}<span class="c2 ok">{{ t }}</span>{% endfor %}{% if c.moving %}<span class="c2">{{ c.moving }} בתנועה</span>{% endif %}</span>{% endif %}</span>
+<details class="ch"><summary{% if c.pending and not first_time %} style="background:#FEF0E6"{% endif %}><span class="nm"><b>{{ c.label or 'ללא פרק' }}</b>{% if c.label != c.name %} <span class="note">(בחשבון: {{ c.name or 'ללא פרק' }})</span>{% endif %}</span>
 <span class="track" role="img" aria-label="שולם {{ c.pct }}%">{% if c.amount %}<i style="width:{{ (100 * prevc / c.amount)|round(1) }}%"></i><em style="inset-inline-start:{{ (100 * prevc / c.amount)|round(1) }}%;width:{{ (100 * (c.month or 0) / c.amount)|round(1) }}%"></em>{% endif %}</span>
 <b class="num">{{ c.pct }}%</b><span class="num hide">{{ '{:,.0f}'.format(c.cum) if c.cum is not none else '–' }}</span><span class="num">{{ '{:,.0f}'.format(c.month) if c.month else '–' }}</span></summary>
-<div class="sub">{% if c["items"] %}<form method="post"><input type="hidden" name="action" value="advances"><div style="overflow-x:auto"><table class="items">
+<div class="sub"><p class="note" style="margin:0 0 6px">{{ c["items"]|length }} תת סעיפים · חוזה {{ '{:,.0f}'.format(c.amount) }} ₪{% if c.cum %} · מצטבר {{ '{:,.0f}'.format(c.cum) }} ₪{% endif %}{% if c.moving %} · {{ c.moving }} בתנועה{% endif %}{% if c.topics %} · נושאים בפרוטוקולים: {{ c.topics|join(', ') }}{% endif %}</p>{% if c["items"] %}<form method="post"><input type="hidden" name="action" value="advances"><div style="overflow-x:auto"><table class="items">
 <thead><tr><th>סעיף</th><th style="text-align:start">תיאור</th><th>סכום חוזה</th><th>מצטבר</th><th>שולם</th><th>החודש</th><th>מצב</th><th>מקדמה %</th></tr></thead><tbody>
 {% for it in c["items"] %}{% set ip = it.pct or 0 %}{% set im = (100 * (it.month or 0) / it.amount) if it.amount else 0 %}<tr><td data-label="סעיף" style="white-space:nowrap;direction:ltr;color:var(--gray)">{{ it.code }}</td><td data-label="תיאור"><b style="font-weight:600">{{ it.desc }}</b><span class="track mini"><i style="width:{{ (ip - im)|round(1) }}%"></i><em style="inset-inline-start:{{ (ip - im)|round(1) }}%;width:{{ im|round(1) }}%"></em></span></td><td data-label="סכום חוזה" class="num">{{ '{:,.0f}'.format(it.amount) }}</td><td data-label="מצטבר" class="num">{{ '{:,.0f}'.format(it.cum) }}</td><td data-label="שולם" class="num">{{ ip|round|int }}%</td><td data-label="החודש" class="num">{{ '{:,.0f}'.format(it.month) if it.month else '–' }}</td><td data-label="מצב">{% if it.state %}<span class="st st-{{ it.code_state }}">{{ it.state }}</span>{% endif %}</td><td data-label="מקדמה %"><input type="number" name="adv:{{ it.code }}" value="{{ '%g'|format(it.adv) if it.adv else '' }}" min="0" max="100" step="1" placeholder="0" aria-label="אחוז מקדמה בסעיף {{ it.code }}" style="width:72px"></td></tr>{% endfor %}
 </tbody></table></div><p style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button>שמור מקדמות</button><span class="note">מקדמה = החלק בסעיף שמשולם לפני העבודה בשטח (כנגד ערבות, הזמנה, שופ דרואינג). 100 = כל הסעיף. החלק הזה לא נספר בהתקדמות מול לוח הזמנים.</span></p></form>{% endif %}
 <details style="margin-top:6px"><summary class="note" style="cursor:pointer">שינוי שם הפרק</summary><form method="post" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0"><input type="hidden" name="action" value="rename_chapter"><input type="hidden" name="chapter" value="{{ c.name }}"><input name="name" value="{{ c.label }}" aria-label="שם הפרק באתר הזה" style="min-width:180px"><button>שמור</button></form><span class="note">לאתר הזה בלבד. ריק = השם שבחשבון.</span></details></div></details>{% endfor %}
 <div class="total"><span>סה"כ · {{ tot.n }} סעיפים · חוזה {{ '{:,.0f}'.format(tot.amount) }}</span><span class="hide"></span><span class="num">{{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%</span><span class="num hide">{{ '{:,.0f}'.format(tot.cum) }}</span><span class="num">{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</span></div>
 </div>
-{% if not pending %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות). הנושאים בירוק הם הנושאים בפרוטוקולים שהניבוי קישר לפרק בעצמו, לפי שם הנושא ולפי נוסח המשימות.</p>{% endif %}
+{% if not pending %}<p class="note">הסכומים כפי שהם בחשבון (כולל עבודות חריגות).</p>{% endif %}
 {% elif not pending %}<p class="note">עוד לא נקלטו חשבונות. העלו את החשבון הראשון כדי לראות כאן את הפרקים.</p>{% endif %}
 </div>
 <div class="side">
-{% if invoices %}<div class="box"><h3>חשבון {{ invoices[0]['invoice_no'] }} · {{ invoices[0]['month'][5:] }}/{{ invoices[0]['month'][:4] }}</h3><div class="sum">
-<div><b>{{ '{:,.0f}'.format(tot.cum) }}</b><small>מצטבר ₪ ({{ (100 * tot.cum / tot.amount)|round|int if tot.amount else 0 }}%), כולל מקדמות</small></div><div><b>{{ '{:,.0f}'.format(tot.month) if tot.month is not none else '–' }}</b><small>החודש ₪</small></div>
-{% if not pending %}<div><b>{{ counts['now'] }}</b><small>סעיפים בביצוע</small></div><div><b>{{ counts['next'] }}</b><small>הבאים בתור</small></div><div><b>{{ counts['stalled'] }}</b><small>נעצרו</small></div><div><b>{{ counts['done'] }}</b><small>שולמו במלואם</small></div>{% endif %}
-{% if invoices[0]['index_cum'] is not none %}<div><b>{{ '{:,.0f}'.format(invoices[0]['index_cum']) }}</b><small>הצמדות למדד, מצטבר ₪</small></div><div><b>{{ '{:,.0f}'.format(invoices[0]['index_month']) }}</b><small>הצמדות החודש ₪</small></div>{% endif %}</div>
-<p class="note" style="margin:6px 0 0">{% if invoices[0]['index_cum'] is not none %}המצטבר למעלה הוא במחירי החוזה, בלי הצמדות{% if invoices[0]['pay_cum'] is not none %}. לתשלום מצטבר לפי החשבון, לפני מע"מ: {{ '{:,.0f}'.format(invoices[0]['pay_cum']) }} ₪{% endif %}.{% else %}המצטבר הוא במחירי החוזה, בלי הצמדות. כדי לראות כאן את ההצמדות, העלו שוב את החשבון הזה (הוא יוחלף).{% endif %}</p></div>{% endif %}
 {{ due }}
 <form id="upload" method="post" enctype="multipart/form-data">
 <label class="drop"><b>חשבון חודשי (PDF) או לוח זמנים (XML)</b><br><span class="note">אפשר כמה קבצים יחד. חשבון שכבר נקלט מתעדכן.</span><br><input type="file" name="files" multiple accept=".pdf,.xml,.mpp" required></label>
@@ -16698,10 +16722,10 @@ def site_payments(site_id):
 <div class="box"><h3>מה נקלט</h3><div class="chips2">{% if invoices %}<span class="c2 ok">{{ invoices|length }} חשבונות</span>{% else %}<span class="c2 hot">עוד לא נקלטו חשבונות</span>{% endif %}
 {% for b in buildings %}<span class="c2 ok">לוח זמנים בניין {{ b['building'] }} · {{ b['n'] }} פעילויות</span>{% else %}<span class="c2 mute">אין לוח זמנים</span>{% endfor %}</div>
 {% if check %}<p style="margin:6px 0 0;font-weight:600;color:{{ '#4B5563' if late and check.ok else '#1E7A46' if check.ok else '#B54708' }}">{{ 'חסר בטבלה: ' ~ late|map(attribute='month')|join(', ') if late else '✓ אין חודש חסר' if check.ok else 'יש חשבונות לבדיקה' }} · <a href="#check-h">בקרת קליטה</a></p>{% endif %}
-<p class="note" style="margin:6px 0 0">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p></div>
+<p class="note" style="margin:6px 0 0">את לוח הזמנים שומרים מ-Project בתור XML (קובץ > שמירה בשם > XML). משתמשים רק בסדר העבודות שבו, לא בתאריכים.</p>{% if refine and not refine_waits %}<p style="margin:8px 0 0"><a href="{{ url_for('invoice_refine', site_id=s['id']) }}">דיוק החשבון האחרון</a></p>{% endif %}</div>
 </div></div>
 {% if check %}
-<h2 id="check-h">בקרת קליטה לפי חודשים</h2>
+<details class="ck" id="check-h"{% if not check.ok %} open{% endif %}><summary><h2>בקרת קליטה לפי חודשים</h2><span class="note">{{ '✓ ' ~ check.rows|length ~ ' חשבונות נקלטו' if check.ok else 'יש חשבונות לבדיקה' }}</span></summary>
 <p style="margin:0 0 8px;font-weight:600;color:{{ '#4B5563' if late and check.ok else '#1E7A46' if check.ok else '#B54708' }}">{% if late %}חסר בטבלה: {% for x in late %}{{ x.month }}{{ ', ' if not loop.last }}{% endfor %}. {% endif %}{% if check.ok and check.unchecked %}✓ כל {{ check.rows|length }} החשבונות נקלטו{{ ' ואין חודש חסר' if not late }}. {{ check.unchecked }} מהם נקלטו לפני שנוספה ההשוואה לסיכום: העלו אותם שוב (הם יוחלפו) כדי לראות את הסכומים ואת ההשוואה{% elif check.ok %}✓ כל {{ check.rows|length }} החשבונות נקלטו: {{ 'אין חודש חסר ביניהם' if late else 'אין חודש חסר' }}, וסכום הסעיפים שווה לסיכום של כל חשבון{% else %}יש {{ check.rows|selectattr('issues')|list|length }} חשבונות לבדיקה (מסומנים בכתום){% endif %}</p>
 <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:0.875rem;background:#fff;white-space:nowrap">
 <thead><tr><th>חודש</th><th>חשבון</th><th>סעיפים</th><th>סעיפי חוזה החודש</th><th>מצטבר</th><th>הצמדות החודש</th><th>לתשלום ללא מע"מ</th><th>בדיקה</th></tr></thead><tbody>
@@ -16712,9 +16736,10 @@ def site_payments(site_id):
 <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:0.8125rem;background:#fff;white-space:nowrap">
 <thead><tr><th style="text-align:start;padding:4px 6px">פרק</th>{% for h in check.heads %}<th style="padding:4px 6px">{{ h }}</th>{% endfor %}</tr></thead><tbody>
 {% for g in check.grid %}<tr style="border-top:1px solid #EEF0F3"><td style="padding:4px 6px">{{ g.name or 'ללא פרק' }}</td>{% for c in g.cells %}<td style="padding:4px 6px;text-align:center">{{ c if c is not none else '' }}</td>{% endfor %}</tr>{% endfor %}
-</tbody></table></div></details>
+</tbody></table></div></details></details>
+<script>(function(){function o(){if(location.hash==='#check-h')document.getElementById('check-h').open=true}o();addEventListener('hashchange',o)})()</script>
 {% endif %}
-</div>""", s=s, invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
+</div>""", s=s, tabs=money_pages.tabs(site_id, "site_payments"), invoices=invoices, buildings=buildings, chapters=chapters, counts=counts, tot=tot,
                 pending=pending, first_time=first_time, due=invoice_banner(site_id, current_contact()), late=(invoice_alert(site_id) or {}).get('late', []), check=check,
                 refine=bool(approved_history(site_id)), refine_waits=refine_waiting(site_id))
 
@@ -16925,9 +16950,17 @@ def next_processes(site_id, pvp=None, fc=None):
     pvp = pvp if pvp is not None else plan_vs_paid(site_id, hist)
     state, topic_codes = fc["state"], fc["topic_codes"]
     label = {it["chapter"]: it.get("label", it["chapter"]) for it in hist["items"].values()}
-    out = []
+    out, skel = [], skeleton_floors(hist, marked=advance_pcts(site_id))[1]
+    for b, x in site_floors(site_id).items():  # the skeleton's next floor is the one the home page and the building map name
+        code = next((c for c, it in sorted(hist["items"].items()) if it["chapter"] in skel.get(b, ()) and x["next"]
+                     and _floor_key(it["desc"]) == x["next"]), None)
+        if code and x["now"]:
+            ch = label[hist["items"][code]["chapter"]]
+            out.append({"title": f"{ch}, {FLOOR_LABEL(x['next'])}", "chapter": ch, "codes": {code},
+                        "why": f"הקומה הבאה בשלד. עכשיו משולמת {', '.join(FLOOR_LABEL(k) for k in reversed(x['now']))}"})
+    by_floor = {ch for v in skel.values() for ch in v}
     for code, r in sorted(state.items(), key=lambda x: x[0]):
-        if r["state"] == "next":
+        if r["state"] == "next" and not (r["chapter"] in by_floor and _floor_key(r["desc"])):
             out.append({"title": f"{label.get(r['chapter'], r['chapter'])}, {r['desc']}", "chapter": label.get(r["chapter"], r["chapter"]),
                         "why": f"הבא בסדר העבודות אחרי {r.get('after', '')}, שמשולם עכשיו", "codes": {code}})
     if pvp:
@@ -16990,7 +17023,7 @@ def send_process_reminder(site_id, today=None):
             lines += [f"  · {t['status'] if t['status'] in ('החלטה', 'לידיעה') else ('החלטה' if 'החלטה' in (t['target_text'] or '') else 'לידיעה')}"
                       f" {_ddmmyy_dot((t['closed_at'] or t['created_at'] or '')[:10])}: {(t['text'] or '')[:120]}" for t in p["records"]]
     text = (f"התהליכים הבאים באתר {s['name'] if s else ''}, לפי החשבון האחרון וסדר לוח הזמנים. כדאי לעבור על המשימות "
-            f"שלהם לפני שהעבודה מגיעה אליהם:\n" + "\n".join(lines) + "\n(לוח בקרה מפקח > לוח זמנים מול תשלומים)")
+            f"שלהם לפני שהעבודה מגיעה אליהם:\n" + "\n".join(lines) + "\n(ביצוע וכסף > מול הלוח)")
     for contact, mode in recipients_for_event(site_id):
         if contact["site_role"] in SUPERVISOR_ROLES:
             enqueue(site_id, contact, text, mode)
@@ -17652,7 +17685,7 @@ def invoice_refine(site_id):
         return redirect(url_for("site_today", site_id=site_id))
     row = next((x for x in invoice_check(site_id)["rows"] if x["no"] == no), None)
     done = db().execute("SELECT * FROM invoice_reviews WHERE site_id=? AND invoice_no=?", (site_id, no)).fetchone()
-    return page(f"דיוק חשבון {no}", REFINE_TPL, s=s, no=no, month=f"{month[5:]}/{month[:4]}", qs=qs, row=row, done=done,
+    return page(f"דיוק חשבון {no}", REFINE_TPL, s=s, tabs=money_pages.tabs(site_id, "site_payments"), no=no, month=f"{month[5:]}/{month[:4]}", qs=qs, row=row, done=done,
                 ch=invoice_changes(site_id, hist), pending=len(pending_chapters(site_id)))
 
 
@@ -17669,7 +17702,7 @@ REFINE_TPL = """
 @media (max-width:999px){.rf .ok,.rf .chg{order:-1}}
 .rf .go{display:flex;gap:10px;flex-wrap:wrap;align-items:center;border-top:1px solid #EEF0F3;margin-top:16px;padding-top:14px}
 </style>
-<div class="rf">
+{{ tabs }}<div class="rf">
 <div class="ok{{ ' no' if row and row.issues }}">{% if row and row.issues %}חשבון {{ no }} ({{ month }}) נקלט, וכדאי לבדוק: {{ row.issues|join(' · ') }}{% else %}✓ חשבון {{ no }} ({{ month }}) נקלט.{% if row and row.match %} סכום הסעיפים מתאים לסיכום החשבון.{% endif %}{% endif %}</div>
 <form method="post" class="bx"><input type="hidden" name="invoice" value="{{ no }}">
 <h2>{% if qs|length > 1 %}{{ qs|length }} שאלות לדיוק{% elif qs %}שאלה אחת לדיוק{% else %}אין שאלות החודש{% endif %}</h2>
@@ -17698,6 +17731,23 @@ def plan_headline(pvp):
     return f"הפרויקט {'מקדים את הלוח' if pvp['ahead'] > 0 else 'מאחר אחרי הלוח'} ב{'-' if n > 2 else ''}{span}"
 
 
+def plan_groups(pvp):
+    """The chapters of the comparison in the order to read them: behind, then ahead or on time, and folded at the end the
+    ones finished and the ones whose time has not come."""
+    if not pvp:
+        return []
+    def kind(r):
+        if r["paid"] >= 99.5:
+            return 2
+        if (r["ahead"] or 0) < 0 or (r["ahead"] is None and r["plan"] - r["paid"] >= PAY_MIN_STEP):
+            return 0
+        return 3 if not r["paid"] and r["plan"] < PAY_MIN_STEP else 1
+    out = [{"name": n, "fold": i > 1, "rows": [r for r in pvp["rows"] if kind(r) == i]}
+           for i, n in enumerate(("מאחרים", "מקדימים או לפי הלוח", "שולמו במלואם", "עוד לא הגיע זמנם"))]
+    out[0]["rows"].sort(key=lambda r: (r["ahead"] is None, r["ahead"] or 0))
+    return [g for g in out if g["rows"]]
+
+
 @app.route("/sites/<int:site_id>/plan-vs-paid")
 def plan_vs_paid_page(site_id):
     s = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
@@ -17706,10 +17756,10 @@ def plan_vs_paid_page(site_id):
     pvp = plan_vs_paid(site_id)
     procs = next_processes(site_id, pvp) if pvp else []
     curve = _curve_svg(pvp) if pvp else None
-    return page("לוח זמנים מול תשלומים", """
+    return page("מול הלוח", """
 <style>
 .pvp .kp{display:flex;flex-wrap:wrap;gap:10px 44px;margin:0 0 10px}
-.pvp .kp b{font-size:1.375rem;display:block;line-height:1.3;white-space:nowrap}.pvp .kp small{color:var(--gray);font-size:.875rem}
+.pvp .kp>div{flex:1 1 auto}@media (max-width:640px){.pvp .kp{display:grid;grid-template-columns:auto auto;gap:8px 14px}}.pvp .kp b{font-size:min(1.25rem,5.8vw);display:block;line-height:1.3;white-space:nowrap}.pvp .kp small{color:var(--gray);font-size:.875rem}
 .pvp #next-h{margin:0;font-size:1.125rem}@media (min-width:1000px){.pvp #next-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
 .pvp details summary{cursor:pointer;color:var(--gray);min-height:36px;display:flex;align-items:center}
 .pvp .rem li,.pvp .cl{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.pvp .rem ul{list-style:none}.pvp .rem li{padding:5px 0;border-bottom:1px solid #EEF0F3}
@@ -17720,21 +17770,19 @@ def plan_vs_paid_page(site_id):
 .pvp .nx{border-top:1px solid #EEF0F3;padding:10px 0}.pvp .nx:first-of-type{border-top:0}.pvp .nx b{display:block}
 .pvp .rem{margin-top:6px;font-size:0.9375rem}
 .pvp .rem ul{margin:2px 0 4px;padding:0}.pvp .col{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}.pvp .box>.nx{padding:0}
-.pvp .row{display:grid;grid-template-columns:minmax(0,11rem) minmax(0,1fr) 7.5rem;gap:4px 14px;align-items:center;padding:8px 0;border-top:1px solid #EEF0F3}
-.pvp .bars{display:flex;flex-direction:column;gap:3px}.pvp .bar{height:9px;background:#E8ECF1;border-radius:5px;overflow:hidden}.pvp .bar i{display:block;height:100%}
-.pvp .bar.pl i{background:#9AA8BA}.pvp .bar.pd i{background:#1D4E89}
+.pvp .gh{margin:10px 0 4px;font-size:1rem}.pvp .gh:first-child{margin-top:0}
+.pvp .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;align-items:center;padding:8px 0;border-top:1px solid #EEF0F3}.pvp .row small,.pvp .row .b2{grid-column:1/-1}.pvp .b2{position:relative;display:block;height:8px;border-radius:4px;background:#E8ECF1;margin:3px 0}.pvp .b2 i{position:absolute;inset-block:0;inset-inline-start:0;border-radius:4px;background:#1D4E89}.pvp .b2 em{position:absolute;inset-block:-3px;width:3px;border-radius:2px;background:#16202B;margin-inline-start:-1px}
 .pvp .c2{display:inline-block;padding:1px 9px;border-radius:999px;font-size:0.8125rem;white-space:nowrap;background:#F1F2F4;color:#4A5568}.pvp .c2.ok{background:#E7F4EC;color:#1E7A46}.pvp .c2.hot{background:#FEF0E6;color:#B54708}
-@media (max-width:700px){.pvp .row{grid-template-columns:minmax(0,1fr) 6.875rem}.pvp .bars{grid-column:1/-1}}
 </style>
 <div class="pvp cw">
-<nav class="btnrow" aria-label="דפי ביצוע וכסף"><a class="btn" href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a><a class="btn" href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a><a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
-{% if pvp and pvp.reach_month %}<p class="note" style="margin:0 0 10px">לוח זמנים מול תשלומים · מה ששולם היה אמור להגיע {{ 'רק' if pvp.ahead > 0 else 'כבר' if pvp.ahead < 0 else '' }} ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}</p>{% endif %}
+{{ tabs }}
+{% if pvp and pvp.reach_month %}<p class="note" style="margin:0 0 10px">מה ששולם עד עכשיו היה אמור להגיע {{ 'רק' if pvp.ahead > 0 else 'כבר' if pvp.ahead < 0 else '' }} ב-{{ pvp.reach_month[5:] }}/{{ pvp.reach_month[:4] }}</p>{% endif %}
 {% if not pvp %}<p class="note">צריך חשבון מאושר ולוח זמנים כדי להשוות. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
 {% else %}
 <div class="cwg side-m"><div class="col"><div class="box">
 <div class="kp"><div><small>שולם בפועל</small><b>{{ '{:,.0f}'.format(pvp.paid_now) }} ₪</b></div>
-<div><small>מתוכנן לפי הלוח עד {{ pvp.month[5:] }}/{{ pvp.month[:4] }}</small><b>{{ '{:,.0f}'.format(pvp.plan_now) }} ₪</b></div>
-<div><small>{{ 'התשלום מקדים את הלוח' if pvp.paid_now >= pvp.plan_now else 'התשלום מאחר אחרי הלוח' }} ב-</small><b style="color:{{ '#1E7A46' if pvp.paid_now >= pvp.plan_now else '#B54708' }}">{{ '{:,.0f}'.format((pvp.paid_now - pvp.plan_now)|abs) }} ₪</b></div></div>
+<div><small>לפי הלוח עד {{ pvp.month[5:] }}/{{ pvp.month[:4] }}</small><b>{{ '{:,.0f}'.format(pvp.plan_now) }} ₪</b></div>
+<div><small>{{ 'מקדים את הלוח' if pvp.paid_now >= pvp.plan_now else 'מאחר אחרי הלוח' }} ב-</small><b style="color:{{ '#1E7A46' if pvp.paid_now >= pvp.plan_now else '#B54708' }}">{{ '{:,.0f}'.format((pvp.paid_now - pvp.plan_now)|abs) }} ₪</b></div></div>
 <h2 id="curve-h" style="margin:0 0 6px;font-size:1.125rem">מתוכנן מול שולם, חודש אחרי חודש</h2>
 <svg viewBox="0 0 {{ curve.w }} {{ curve.h }}" role="img" aria-label="עקומת מתוכנן מול שולם">
 <line x1="{{ curve.pad }}" x2="{{ curve.w - curve.pad }}" y1="{{ curve.h - curve.pad }}" y2="{{ curve.h - curve.pad }}" stroke="#E3E6EB"/>
@@ -17744,20 +17792,20 @@ def plan_vs_paid_page(site_id):
 <polyline fill="none" stroke="#1D4E89" stroke-width="5" points="{{ curve.paid }}"/>
 <text x="{{ curve.pad }}" y="{{ curve.top_y - 12 }}" font-size="20" fill="#4C5D70" direction="rtl" text-anchor="end">{{ 'בסוף הלוח מתוכנן' if pvp.plan[-1] >= curve.top - 1 else 'הסכום הגבוה בתרשים' }} {{ '{:,.0f}'.format(curve.top) }} ₪</text></svg>
 <div class="legend"><span>מתוכנן לפי הלוח החוזי</span><span class="p">שולם בפועל</span><span class="t">החשבון האחרון</span></div>
-<p class="note" style="margin:4px 0 0">רק פרקים שמחוברים ללוח (לפי המקצוע ולפי הבניין), ובלי סעיפי מקדמה (כנגד ערבות, הזמנה, שופ דרואינג) שמשולמים לפני העבודה בשטח. הלוח החוזי לא מתעדכן, ולכן הפער הוא מדד ולא אזעקה. הניבוי נשען על התשלום ועל סדר העבודות.{% if pvp.unlinked %} לא מחוברים ללוח: {{ pvp.unlinked|join(', ') }}.{% endif %}</p>
-{% if pvp.bridge and (pvp.bridge.advance >= 1 or pvp.bridge.other) %}<details class="note"><summary>איך הגענו ל"שולם בפועל"</summary>מצטבר בחשבון {{ '{:,.0f}'.format(pvp.bridge.total) }} ₪{% if pvp.bridge.advance >= 1 %}, פחות מקדמות {{ '{:,.0f}'.format(pvp.bridge.advance) }} ₪{% endif %}{% if pvp.bridge.other %}, פחות {{ '{:,.0f}'.format(pvp.bridge.other) }} ₪ בפרקים שאינם בלוח{% if pvp.bridge.other_names %} ({{ pvp.bridge.other_names|join(', ') }}){% endif %}{% endif %} = {{ '{:,.0f}'.format(pvp.paid_now) }} ₪. הסכומים במחירי החוזה, בלי הצמדות למדד, כמו הלוח.</details>{% endif %}</div>
-<div><h2 id="rows-h" style="margin:0 0 8px;font-size:1.125rem">לפי פרק <span class="note" style="font-weight:400">בסדר הלוח</span></h2>
-<div class="box">{% for r in pvp.rows %}<div class="row"><div><b>{{ r.label or 'ללא פרק' }}</b><small class="note" style="display:block">{{ r.acts }} פעילויות בלוח{% if r.advances %} · בלי מקדמות: {{ r.advances|join(', ') }}{% endif %}</small></div>
-<div class="bars"><span class="bar pl" title="מתוכנן"><i style="width:{{ r.plan }}%"></i></span><span class="bar pd" title="שולם"><i style="width:{{ r.paid }}%"></i></span><small class="note">מתוכנן {{ r.plan }}% · שולם {{ r.paid }}%</small></div>
-<div>{% if r.ahead and r.ahead > 0 %}<span class="c2 ok">מקדים {{ r.ahead }} חודשים</span>{% elif r.ahead and r.ahead < 0 %}<span class="c2 hot">מאחר {{ -r.ahead }} חודשים</span>{% elif r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</div></div>{% endfor %}</div></div></div>
+<details class="note"><summary>איך זה מחושב</summary>רק פרקים שמחוברים ללוח (לפי המקצוע ולפי הבניין), ובלי סעיפי מקדמה (כנגד ערבות, הזמנה, שופ דרואינג) שמשולמים לפני העבודה בשטח. הלוח החוזי לא מתעדכן, ולכן הפער הוא מדד ולא אזעקה. הניבוי נשען על התשלום ועל סדר העבודות.{% if pvp.unlinked %} לא מחוברים ללוח: {{ pvp.unlinked|join(', ') }}.{% endif %}
+{% if pvp.bridge and (pvp.bridge.advance >= 1 or pvp.bridge.other) %}<p style="margin:8px 0 0"><b>איך הגענו ל"שולם בפועל".</b> מצטבר בחשבון {{ '{:,.0f}'.format(pvp.bridge.total) }} ₪{% if pvp.bridge.advance >= 1 %}, פחות מקדמות {{ '{:,.0f}'.format(pvp.bridge.advance) }} ₪{% endif %}{% if pvp.bridge.other %}, פחות {{ '{:,.0f}'.format(pvp.bridge.other) }} ₪ בפרקים שאינם בלוח{% if pvp.bridge.other_names %} ({{ pvp.bridge.other_names|join(', ') }}){% endif %}{% endif %} = {{ '{:,.0f}'.format(pvp.paid_now) }} ₪. הסכומים במחירי החוזה, בלי הצמדות למדד, כמו הלוח.</p>{% endif %}</details></div>
+{% macro prow(r) %}<div class="row"><b>{{ r.label or 'ללא פרק' }}</b><span>{% if r.ahead and r.ahead > 0 %}<span class="c2 ok">מקדים {{ months_words(r.ahead) }}</span>{% elif r.ahead and r.ahead < 0 %}<span class="c2 hot">מאחר {{ months_words(-r.ahead) }}</span>{% elif r.ahead is none and not r.paid and r.plan >= 5 %}<span class="c2 hot">עוד לא התחיל</span>{% elif r.paid - r.plan >= 5 %}<span class="c2 ok">מקדים {{ r.paid - r.plan }}%</span>{% elif r.plan - r.paid >= 5 %}<span class="c2 hot">מאחר {{ r.plan - r.paid }}%</span>{% else %}<span class="c2">לפי הלוח</span>{% endif %}</span>
+<span class="b2" aria-hidden="true"><i style="width:{{ r.paid }}%"></i><em style="inset-inline-start:{{ r.plan }}%"></em></span><small class="note">שולם {{ r.paid }}% · לפי הלוח {{ r.plan }}%{% if r.advances %} <span title="בלי מקדמות: {{ r.advances|join(', ') }}">· בלי מקדמות</span>{% endif %}</small></div>{% endmacro %}
+<div><h2 id="rows-h" style="margin:0 0 8px;font-size:1.125rem">לפי פרק <span class="note" style="font-weight:400">המאחרים קודם. הפס הוא מה ששולם, והקו הוא המתוכנן לפי הלוח</span></h2>
+<div class="box">{% for g in groups %}{% if g.fold %}<details><summary>{{ g.name }} ({{ g.rows|length }})</summary>{% for r in g.rows %}{{ prow(r) }}{% endfor %}</details>{% else %}<h3 class="gh">{{ g.name }} <span class="note">{{ g.rows|length }}</span></h3>{% for r in g.rows %}{{ prow(r) }}{% endfor %}{% endif %}{% endfor %}</div></div></div>
 <div class="col"><h2 id="next-h">התהליכים הבאים</h2>
-{% for p in procs %}<div class="box"><div class="nx"><b style="font-size:1.125rem">{{ p.title }}</b><span class="note">{{ p.why }}</span>
-<div class="rem">{% if p.n_tasks %}{{ p.n_tasks ~ ' משימות פתוחות' if p.n_tasks > 1 else 'משימה פתוחה אחת' }} בנושא {{ p.topics|join(', ') }}:<ul>{% for t in p.tasks %}<li>{{ t['text'] }}{% if t['status'] in ('לידיעה', 'למעקב') %} <span class="c2">{{ t['status'] }}</span>{% endif %}</li>{% endfor %}</ul>{% elif p.topics %}<span class="cl" title="{{ p.topics|join(', ') }}">אין משימות פתוחות בנושא {{ p.topics|join(', ') }}.</span>{% else %}לא נמצא נושא בפרוטוקולים שמקושר לפרק הזה.{% endif %}
-{% if p.n_records %}<div class="rec"><b>לפני הביצוע, החלטות ולידיעה{% if p.mains %} ({{ p.mains|join(', ') }}){% endif %}: {{ p.n_records }}</b><ul>{% for t in p.records[:2] %}<li><span class="c2">{{ t['status'] if t['status'] in ('החלטה', 'לידיעה') else 'החלטה' }}</span> {{ (t['closed_at'] or t['created_at'] or '')[:10]|ddmmyy }} {{ t['text'] }}</li>{% endfor %}</ul>{% if p.n_records > 2 %}<a href="{{ url_for('recipient_file', site_id=s['id']) }}">כל ההחלטות באינדקס</a>{% endif %}</div>{% endif %}</div></div></div>
+{% for p in procs %}<div class="box" id="next-{{ loop.index }}"><div class="nx"><b style="font-size:1.125rem">{{ p.title }}</b><span class="note">{{ p.why }}</span>
+<div class="rem">{% if p.n_tasks %}{{ p.n_tasks ~ ' משימות פתוחות' if p.n_tasks > 1 else 'משימה פתוחה אחת' }} בנושא {{ p.topics|join(', ') }}:<ul>{% for t in p.tasks %}<li><a href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['text'] }}</a>{% if t['status'] in ('לידיעה', 'למעקב') %} <span class="c2">{{ t['status'] }}</span>{% endif %}</li>{% endfor %}</ul>{% elif p.topics %}<span class="cl" title="{{ p.topics|join(', ') }}">אין משימות פתוחות בנושא {{ p.topics|join(', ') }}.</span>{% else %}לא נמצא נושא בפרוטוקולים שמקושר לפרק הזה.{% endif %}
+{% if p.n_records %}<div class="rec"><b>לפני הביצוע, החלטות ולידיעה{% if p.mains %} ({{ p.mains|join(', ') }}){% endif %}: {{ p.n_records }}</b><ul>{% for t in p.records[:2] %}<li><span class="c2">{{ t['status'] if t['status'] in ('החלטה', 'לידיעה') else 'החלטה' }}</span> {{ (t['closed_at'] or t['created_at'] or '')[:10]|ddmmyy }} <a href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['text'] }}</a></li>{% endfor %}</ul>{% if p.n_records > 2 %}<a href="{{ url_for('recipient_file', site_id=s['id']) }}">כל ההחלטות באינדקס</a>{% endif %}</div>{% endif %}</div></div></div>
 {% else %}<p class="note">אין תהליך שמתקרב לפי החשבון האחרון.</p>{% endfor %}
 <p class="note" style="margin:8px 0 0">אחרי ה-5 בכל חודש, כשהחשבון של החודש הקודם כבר הועלה, הרשימה הזאת נשלחת כתזכורת למפקח.</p></div></div>
 {% endif %}
-</div>""", s=s, pvp=pvp, procs=procs, curve=curve, headline=plan_headline(pvp))
+</div>""", s=s, tabs=money_pages.tabs(site_id, "plan_vs_paid_page"), pvp=pvp, procs=procs, curve=curve, groups=plan_groups(pvp), months_words=months_words, headline=plan_headline(pvp))
 
 
 MAP_STATE_LABEL = {"done": "שולם במלואו", "now": "בביצוע לפי החשבון", "next": "הבא בתור", "": "טרם"}
@@ -17831,7 +17879,7 @@ def building_map_page(site_id):
         towers[b["name"]] = row
     return page("מפת בניינים", """
 <style>
-.bm{max-width:none}
+.bm{max-width:none}.bm .key>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--brand);font-weight:600}
 .bm .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:0.8125rem;color:var(--gray);margin:0 0 10px;align-items:center}
 .bm .lg{display:inline-block;width:18px;height:12px;border-radius:3px;vertical-align:middle;margin-inline-end:5px;box-sizing:border-box}
 .bm .blds{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
@@ -17878,15 +17926,15 @@ def building_map_page(site_id):
 @media (prefers-reduced-motion:reduce){.bm .w-next{animation:none;box-shadow:0 0 8px 1px rgba(96,165,250,.6)}}
 </style>
 <div class="bm">
-<nav class="btnrow" aria-label="דפי ביצוע וכסף"><a class="btn" href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a><a class="btn" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a><a class="btn" href="{{ url_for('supervisor_board', site_id=s['id']) }}">לוח בקרה מפקח</a></nav>
+{{ tabs }}
 {% if not bm %}<p class="note">צריך חשבון מאושר שמפרט את השלד לפי בניין וקומה. <a href="{{ url_for('site_payments', site_id=s['id']) }}">להעלאה ואישור</a></p>
 {% else %}
-<p class="note" style="margin:0 0 8px">לפי חשבון {{ bm.month[5:] }}/{{ bm.month[:4] }}, בלי מקדמות. לחיצה על משבצת מציגה את הסעיפים שלה ואת ההחלטות והנושאים לידיעה שיחזרו כשהעבודה תגיע אליה.</p>
-<p class="note" style="margin:0 0 8px">{% if view == 'led' %}<a href="{{ url_for('building_map_page', site_id=s['id'], view='table') }}">לתצוגת טבלה</a>{% else %}<a href="{{ url_for('building_map_page', site_id=s['id']) }}">לתצוגת מגדלים מוארים</a>{% endif %}</p>
-{% if view == 'led' %}<div class="legend"><span><i class="lg" style="background:#2DD4BF;box-shadow:0 0 6px rgba(45,212,191,.7)"></i>שולם במלואו</span><span><i class="lg" style="background:linear-gradient(to left,#FBBF24 50%,#3A2F12 50%);border:1px solid #FBBF24"></i>בביצוע (מתמלא לפי האחוז)</span><span><i class="lg" style="background:#0E1A33;border:2px solid #60A5FA"></i>הבא בתור</span><span><i class="lg" style="background:#1E293B"></i>טרם</span><span><i class="lg" style="border:1px dashed #94A3B8"></i>אין סעיף לקומה</span><span><i class="lg" style="background:#60A5FA;width:10px;height:10px;border-radius:50%"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#FB923C;width:10px;height:10px;border-radius:50%"></i>יש נושא לידיעה</span><span><i class="lg" style="border:2px solid #2DD4BF"></i>מקצוע שעובד עכשיו</span><span><i class="lg area"></i>נמדד לפי אזור, לא לפי קומה</span></div>
+<p class="note" style="margin:0 0 8px">לפי חשבון {{ bm.month[5:] }}/{{ bm.month[:4] }}, בלי מקדמות. לחיצה על משבצת פותחת את הסעיפים וההחלטות שלה.</p>
+<details class="key"><summary>מקרא, ואיך מחושב האחוז</summary>{% if view == 'led' %}<div class="legend"><span><i class="lg" style="background:#2DD4BF;box-shadow:0 0 6px rgba(45,212,191,.7)"></i>שולם במלואו</span><span><i class="lg" style="background:linear-gradient(to left,#FBBF24 50%,#3A2F12 50%);border:1px solid #FBBF24"></i>בביצוע (מתמלא לפי האחוז)</span><span><i class="lg" style="background:#0E1A33;border:2px solid #60A5FA"></i>הבא בתור</span><span><i class="lg" style="background:#1E293B"></i>טרם</span><span><i class="lg" style="border:1px dashed #94A3B8"></i>אין סעיף לקומה</span><span><i class="lg" style="background:#60A5FA;width:10px;height:10px;border-radius:50%"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#FB923C;width:10px;height:10px;border-radius:50%"></i>יש נושא לידיעה</span><span><i class="lg" style="border:2px solid #2DD4BF"></i>מקצוע שעובד עכשיו</span><span><i class="lg area"></i>נמדד לפי אזור, לא לפי קומה</span></div>
 {% else %}<div class="legend"><span><i class="lg c-done"></i>שולם במלואו</span><span><i class="lg c-now"></i>בביצוע לפי החשבון</span><span><i class="lg c-next" style="border:2px dashed #334155"></i>הבא בתור</span><span><i class="lg c-"></i>טרם</span><span><i class="lg" style="background:repeating-linear-gradient(45deg,#ECECEA,#ECECEA 3px,#fff 3px,#fff 6px);border:1px solid #E3E3E0"></i>אין סעיף לקומה</span>
 <span><i class="lg" style="background:#1D4ED8;width:11px;height:11px;transform:rotate(45deg)"></i>יש החלטה שתחזור</span><span><i class="lg" style="background:#C2410C;width:11px;height:11px;transform:rotate(45deg)"></i>יש נושא לידיעה</span><span><i class="lg area"></i>נמדד לפי אזור, לא לפי קומה</span></div>{% endif %}
-<p class="how"><b>איך מחושב האחוז.</b> משבצת: הסכום ששולם מתוך סכום החוזה, רק בסעיפי החשבון של הקומה הזאת.{% if view == 'led' %} האחוז שבראש מגדל: ממוצע פשוט של הקומות שיש להן סעיף, כל קומה שווה.{% endif %} לכן הוא שונה מהאחוז ב<a href="{{ url_for('site_payments', site_id=s['id']) }}">דף התשלומים</a>, ששם פרק נמדד לפי כסף. משבצת עם פינה מסומנת: החשבון אינו מפרט את המקצוע לפי קומה, והאחוז שלה הוא של כל האזור (מרתפים, דירות, קרקע או גגות).</p>
+<p class="how"><b>איך מחושב האחוז.</b> משבצת: הסכום ששולם מתוך סכום החוזה, רק בסעיפי החשבון של הקומה הזאת.{% if view == 'led' %} האחוז שבראש מגדל: ממוצע פשוט של הקומות שיש להן סעיף, כל קומה שווה.{% endif %} לכן הוא שונה מהאחוז ב<a href="{{ url_for('site_payments', site_id=s['id']) }}">דף החשבונות</a>, ששם פרק נמדד לפי כסף. משבצת עם פינה מסומנת: החשבון אינו מפרט את המקצוע לפי קומה, והאחוז שלה הוא של כל האזור (מרתפים, דירות, קרקע או גגות).</p>
+<p class="note" style="margin:0 0 8px">{% if view == 'led' %}<a href="{{ url_for('building_map_page', site_id=s['id'], view='table') }}">לתצוגת טבלה</a>{% else %}<a href="{{ url_for('building_map_page', site_id=s['id']) }}">לתצוגת מגדלים מוארים</a>{% endif %}</p></details>
 {% if view == 'led' %}<div class="led">{% for b in bm.buildings %}<section class="ledb" aria-label="בניין {{ b.name }}"><h2>{% if b.name %}{{ bm.label.get(b.chapter, b.chapter)|replace('עבודות בטון ', '') }}{% else %}הבניין{% endif %}</h2>
 <div class="twrow"><div class="fln" aria-hidden="true"><div class="th"></div>{% for f in b.floors %}{% if _floor_zone(f.key) == 'basement' and (loop.first or _floor_zone(loop.previtem.key) != 'basement') %}<div class="gl"></div>{% endif %}<div class="fn">{{ f.label }}</div>{% endfor %}<div class="tn"></div></div>
 {% for t in towers[b.name] %}<div class="tw t-{{ t.state }}"><div class="th" title="ממוצע של {{ t.n }} קומות{% if t.area %}, מהן {{ t.area }} לפי אזור{% endif %}"><b>{{ t.pct }}%</b><small>{{ tower_label[t.state] }}{% if t.area == t.n %} · לפי אזור{% endif %}</small></div>
@@ -17908,7 +17956,7 @@ def building_map_page(site_id):
 <p class="note">כל משבצת לפי סעיפי החשבון שנוקבים בקומה (קומה 2, ק"ב, מרתף -1, ק"ק). מקצוע שהחשבון מפרט רק לפי אזור (מרתפים, דירות, קרקע, גגות) מקבל אותו אחוז בכל קומות האזור, ורק בקומה שהשלד שלה הושלם; הכנות ביציקה שלא נוקבות בקומה הולכות עם השלד שלה. באתר עם בניין אחד, השלד הוא כל פרקי השלד והבטון יחד. הנושאים מקושרים לפרקים לפי השם, כמו בלוח הבקרה.</p>
 {% endif %}
 </div>""", s=s, bm=bm, cols=cols, sel=sel, state_label=MAP_STATE_LABEL,
-                view=view, towers=towers, tower_label=TOWER_LABEL, _floor_zone=_floor_zone)
+                view=view, tabs=money_pages.tabs(site_id, "building_map_page"), towers=towers, tower_label=TOWER_LABEL, _floor_zone=_floor_zone)
 
 
 # ---------- the supervisor's week and the next meeting (option א of the site structure by role) ----------
@@ -18061,13 +18109,8 @@ def supervisor_board(site_id):
     fc = topic_forecast(site_id, tasks, topic_of)
     for t in fc["now"]:
         t["url"] = sv(f="all", topic=TRADE_VIEW + t["name"])
-    watch = {"gone": [], "paid_open": []}
+    watch = site_pay_watch(site_id, tasks, untreated, topic_of, fc["topic_codes"], fc["state"])
     if fc["topic_codes"]:
-        pending = {r[0] for r in db().execute(
-            "SELECT p.task_id FROM task_closure_pending p JOIN tasks t ON t.id = p.task_id WHERE t.site_id=?",
-            (site_id,))}
-        watch = pay_watch(tasks, topic_of, {t["id"] for t in open_t} - pending - set(untreated),
-                          pending | set(untreated), fc["topic_codes"], fc["state"])
         tiles.append({"n": len(watch["gone"]), "label": "נעלמו לפני תשלום", "tone": "hot" if watch["gone"] else "",
                       "sub": "ירדו מהפרוטוקולים והעבודה עוד משולמת", "url": "#stage-h"})
     awaiting = protocols_waiting(site_id) if can_approve_protocols(me, site_id) else 0
@@ -18096,7 +18139,7 @@ def supervisor_board(site_id):
 {% if awaiting %}<a href="{{ url_for('protocol_desk', site_id=s['id']) }}" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">{{ 'פרוטוקול חדש ממתין לאישורך' if awaiting == 1 else awaiting ~ ' פרוטוקולים ממתינים לאישורך' }}<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if chapters_wait %}<a href="{{ url_for('site_payments', site_id=s['id']) }}#approve-h" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin-bottom:10px">יש לאשר את החלוקה של החשבון לפרקים, כדי שישמש בניבוי<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
 {% if due %}{{ due }}
-{% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">לוח זמנים מול תשלומים</a> · <a href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a> · <a href="{{ url_for('site_payments', site_id=s['id']) }}">חשבונות ולוח זמנים</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
+{% else %}<p class="note" style="margin:0 0 8px"><a href="{{ url_for('site_money', site_id=s['id']) }}">ביצוע וכסף</a> · העלאת החשבון החודשי משפרת את הניבוי</p>{% endif %}
 <div class="tiles">{% for x in tiles %}<a class="tile" href="{{ x.url }}"><b class="{{ x.tone }}">{{ x.n }}</b><span>{{ x.label }}</span>{% if x.sub %}<small>{{ x.sub }}</small>{% endif %}</a>{% endfor %}</div>
 
 {% if trades_n %}<a href="{{ url_for('topic_model_view', site_id=s['id']) }}#trades" style="display:flex;gap:10px;align-items:center;background:#FEF0E6;color:#16202B;border-radius:12px;padding:12px 14px;text-decoration:none;font-weight:600;margin:10px 0">{{ 'משימה אחת מחכה' if trades_n == 1 else trades_n ~ ' משימות מחכות' }} לאישור תחום, כדי שהניבוי יאמר במה מדובר<span style="margin-inline-start:auto;background:#B54708;color:#fff;border-radius:8px;padding:6px 12px">לאישור</span></a>{% endif %}
@@ -18630,7 +18673,7 @@ def site_today(site_id):
     if pos:
         groups.insert(1, {"key": "behind", "title": "פרקי עבודה בפיגור", "why": f"מול לוח הזמנים, לפי חשבון {pos['month']}"
                           + (". עיכוב בנתיב הקריטי דוחה את סיום הפרויקט" if pos.get("critical") else ""),
-                          "rows": [], "n": len(pos["behind"]), "more_label": "לדף התשלומים",
+                          "rows": [], "n": len(pos["behind"]), "more_label": "כל הפרקים מול הלוח",
                           "more_url": url_for("plan_vs_paid_page", site_id=site_id) if may_open(me, site_id, "plan_vs_paid_page") else "",
                           "links": [{"name": c, "crit": crit, "hot": months_words(n) if n else "עוד לא התחיל"} for c, n, crit in pos["behind"]]})
     last = db().execute("SELECT MAX(meeting_date) FROM meetings WHERE site_id=? AND status='published'", (site_id,)).fetchone()[0]
@@ -18692,6 +18735,7 @@ bar_news.register(sys.modules[__name__])
 tasks_page.register(sys.modules[__name__])
 protocols_page.register(sys.modules[__name__])
 home_status.register(sys.modules[__name__])
+money_pages.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
 role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])

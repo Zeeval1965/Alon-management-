@@ -57,7 +57,7 @@ READ = {
     "recipient_file": "index", "recipient_file_pdf": "index",
     "topic_summaries_view": "summaries", "topic_summary_view": "summaries", "topic_summary_pdf": "summaries",
     "site_today": "today", "baskets_view": "today", "supervisor_board": "board",
-    "site_payments": "money", "plan_vs_paid_page": "money", "building_map_page": "money",
+    "site_money": "money", "site_payments": "money", "plan_vs_paid_page": "money", "building_map_page": "money",
     "site_contacts": "contacts", "contact_card": "contacts",
     "meeting_review": "drafts", "intake_status": "drafts",
 }
