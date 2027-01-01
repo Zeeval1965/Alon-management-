@@ -5,6 +5,7 @@ import secrets
 import json
 import os
 import re
+import unicodedata
 import sqlite3
 import sys
 import tempfile
@@ -276,6 +277,9 @@ app.secret_key = _secret_key()
 # CSRF: every POST must carry the token of the signed-in browser, so another site cannot send
 # forms in a user's name. The token lives as long as the session (pages stay open for hours on site).
 app.config["WTF_CSRF_TIME_LIMIT"] = None
+# The token alone decides. The extra check of the address the form came from (the Referer header) refused every form,
+# the sign-in first, of a phone or browser that does not send that header.
+app.config["WTF_CSRF_SSL_STRICT"] = False
 csrf = CSRFProtect(app)
 # Behind Render's proxy: links in messages use https and the real host, and the login cookie travels
 # only over https. Locally (tests, development) nothing changes.
@@ -307,11 +311,12 @@ def _add_csrf_field(resp):
 
 
 @app.errorhandler(CSRFError)
-def _csrf_failed(_):
+def _csrf_failed(e):
     """A form from a page that was open too long (the sign-in ended, the server was updated, or the tab was
     restored after the browser closed). Nothing is saved; instead of a dead end, the person is taken back:
     to the sign-in when they are no longer signed in, otherwise to the page they came from, freshly loaded."""
     msg = "הדף היה פתוח זמן רב ורוענן. בצעו שוב את הפעולה."
+    app.logger.warning("form refused on %s: %s", request.endpoint, e.description)
     if request.headers.get("X-Requested-With") == "fetch":
         return jsonify(ok=False, message="הדף היה פתוח זמן רב. רעננו את הדף ונסו שוב."), 400
     if "cid" not in session or request.endpoint == "login":
@@ -4432,18 +4437,60 @@ def site_home_url(me, site_id):
     return url_for("site_today" if home else "site_view", site_id=site_id)
 
 
+def typed_clean(text):
+    """What was typed or pasted, without spaces around it and without the invisible direction marks that come along when
+    copying an English word out of a Hebrew message."""
+    return "".join(ch for ch in text or "" if unicodedata.category(ch) not in ("Cf", "Cc")).strip()
+
+
+def first_password_ok(row, typed):
+    """A first password, made by temp_password in small letters only: also accepted when it was copied with its caption or
+    invisible marks, or when the keyboard made letters capital. A password a person chose is taken without the marks and the spaces around it only."""
+    pw = typed_clean(typed)
+    return any(check_password_hash(row["password_hash"], x)
+               for x in dict.fromkeys((pw, pw.lower(), pw.split(":")[-1].strip().lower())) if x)
+
+
+def sent_from_here():
+    """The form came from a page of this application, as the browser itself reports. For the forms of signing in, which
+    cannot rely on the token: it is tied to a cookie that a phone drops when the browser closes, while the page stays open,
+    and then a right password only brought the sign-in page back. A browser that reports nothing still needs the token."""
+    from urllib.parse import urlsplit
+    came, origin = request.headers.get("Sec-Fetch-Site"), request.headers.get("Origin") or "null"
+    if came and came != "same-origin" or origin != "null" and urlsplit(origin).netloc != request.host:
+        return False
+    if not came and origin == "null" and app.config.get("WTF_CSRF_ENABLED", True):
+        csrf.protect()
+    return True
+
+
 @app.route("/login", methods=["GET", "POST"])
+@csrf.exempt
 def login():
-    error = ""
+    error = email = ""
+    if request.args.get("signed") and request.method == "GET":
+        me = current_contact()
+        if me is not None:
+            if me["must_change_password"]:
+                note_first_login(me)
+            return redirect(url_for("sites"))  # leads on to each person's own first page
+        error = "הסיסמה נכונה, אבל הדפדפן לא שומר קובצי Cookie לאתר הזה, ולכן הכניסה לא נשמרת. יש לאפשר Cookies בהגדרות הדפדפן"
+    if request.method == "POST" and not sent_from_here():
+        return redirect(url_for("login"))
     if request.method == "POST":
-        email = (request.form.get("email") or "").strip().lower()
+        email = re.sub(r"^mailto:", "", typed_clean(request.form.get("email")).lower())
         pw = request.form.get("password") or ""
-        row = db().execute("SELECT * FROM contacts WHERE lower(email)=?", (email,)).fetchone()
+        # two contacts may hold one address in different letter case: the one with a login is meant
+        row = db().execute("SELECT * FROM contacts WHERE lower(trim(email))=? ORDER BY password_hash IS NULL, id", (email,)).fetchone()
         ok = row and row["password_hash"] and check_password_hash(row["password_hash"], pw)
-        if not ok and row and row["password_hash"] and row["must_change_password"] and pw != pw.strip():
-            ok = check_password_hash(row["password_hash"], pw.strip())  # a first password copied with a space around it
+        if not ok and row and row["password_hash"]:
+            ok = first_password_ok(row, pw) if row["must_change_password"] else \
+                typed_clean(pw) != pw and check_password_hash(row["password_hash"], typed_clean(pw))
         if ok:
+            kept = app.config["SESSION_COOKIE_NAME"] in request.cookies or not request.headers.get("Origin")
             start_session(row["id"])
+            if not kept:  # no cookie came with the form: see that this browser keeps one, and say so if it does not
+                return redirect(url_for("login", signed=1))
             if row["must_change_password"]:
                 note_first_login(row)
                 return redirect(url_for("change_password"))
@@ -4458,10 +4505,14 @@ def login():
             return redirect(url_for("choose_site"))
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
-        PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}<p style="color:#C62828">{{ error }}</p>
-<form method="post"><input name="email" placeholder="דוא״ל" required>
-<input name="password" type="password" placeholder="סיסמה" required>
-<button>כניסה</button></form>""", error=error, expired=request.args.get("expired") == "1")
+        PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}
+{% if error %}<div role="alert" style="max-width:24rem"><p style="color:#C62828;font-weight:700;margin:0 0 6px">{{ error }}</p>
+<p style="margin:0 0 14px"{% if 'Cookie' in error %} hidden{% endif %}>בכניסה ראשונה הסיסמה היא זו שבהזמנה האחרונה שהתקבלה, באנגלית ובאותיות קטנות. מי שכבר בחר סיסמה נכנס רק איתה. אם זה לא עוזר, מנהל המערכת יכול לשלוח סיסמה חדשה.</p></div>{% endif %}
+<form method="post" style="display:flex;flex-direction:column;gap:12px;max-width:24rem">
+<label>דוא״ל<input name="email" value="{{ email }}" required dir="ltr" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
+<label>סיסמה<input id="pw" name="password" type="password" required dir="ltr" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
+<label style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" style="width:20px;height:20px" onchange="document.getElementById('pw').type=this.checked?'text':'password'">הצגת הסיסמה</label>
+<button style="min-height:44px">כניסה</button></form>""", error=error, email=email, expired=request.args.get("expired") == "1")
 
 
 @app.route("/choose-site")
@@ -9279,7 +9330,7 @@ def change_password():
     error = ""
     forced = bool(me["must_change_password"])
     if request.method == "POST":
-        new, again = request.form.get("new") or "", request.form.get("again") or ""
+        new, again = typed_clean(request.form.get("new")), typed_clean(request.form.get("again"))  # no unseen space is saved
         if not forced and not check_password_hash(me["password_hash"] or "", request.form.get("current") or ""):
             error = "הסיסמה הנוכחית שגויה"
         elif len(new) < PASSWORD_MIN:
@@ -9298,10 +9349,11 @@ def change_password():
 {% if forced %}<p class="note">נכנסת עם סיסמה זמנית. לפני שממשיכים, בחר סיסמה משלך.</p>{% endif %}
 {% if error %}<p class="flash">{{ error }}</p>{% endif %}
 <form method="post" class="panel" style="max-width:420px;display:flex;flex-direction:column;gap:10px">
+<input type="text" name="username" value="{{ email }}" autocomplete="username" readonly hidden>{# so the browser replaces the saved password of this address instead of filling in the old one #}
 {% if not forced %}<label>הסיסמה הנוכחית <input name="current" type="password" required autocomplete="current-password"></label>{% endif %}
 <label>סיסמה חדשה ({{ pw_min }} תווים לפחות) <input name="new" type="password" required minlength="{{ pw_min }}" autocomplete="new-password"></label>
 <label>שוב, לאימות <input name="again" type="password" required minlength="{{ pw_min }}" autocomplete="new-password"></label>
-<button>שמירה</button></form>""", forced=forced, error=error, pw_min=PASSWORD_MIN)
+<button>שמירה</button></form>""", forced=forced, error=error, pw_min=PASSWORD_MIN, email=me["email"])
 
 
 @app.route("/contacts/bulk-delete", methods=["POST"])
