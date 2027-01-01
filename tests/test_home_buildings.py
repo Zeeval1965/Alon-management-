@@ -81,7 +81,7 @@ class HomeBuildings(AppTestCase):
             A.db().execute("UPDATE schedule_acts SET planned_start=date(planned_start,'-4 months'), planned_end=date(planned_end,'-4 months')")
             A.db().commit()
         h = self._home("sup@test")
-        self.assertRegex(self._bar(h), "פיגור של .* בלוח הזמנים")
+        self.assertRegex(self._bar(h), "פיגור של .* בשלד של התבור 44, מול הלוח שהועלה")
         bar = h[h.index('<div class="sbar'):h.index('<div class="cw">')]
         self.assertIn('href="#g-behind"', bar)
         self.assertNotIn("plan-vs-paid", bar)

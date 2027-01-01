@@ -78,7 +78,8 @@ def site_money(site_id):
     check = c.invoice_check(site_id) if chapters else None
     buildings = c.db().execute("SELECT 1 FROM schedule_acts WHERE site_id=? LIMIT 1", (site_id,)).fetchone()
     pvp = c.plan_vs_paid(site_id) if chapters else None
-    amount, cum = sum(x["amount"] for x in chapters), sum(x["cum"] or 0 for x in chapters)
+    split = c.paid_split(chapters)  # the percent is of the contract's work; extra works are paid on top of it
+    amount, cum = split["amount"], split["cum"]
     last = check["rows"][-1] if check else None
     before = check["rows"][-2] if check and len(check["rows"]) > 1 else None
     moved = sorted((x for x in chapters if (x["month"] or 0) >= 1), key=lambda x: -x["month"])
@@ -86,9 +87,9 @@ def site_money(site_id):
         x["was"] = round(100 * (x["cum"] - x["month"]) / x["amount"]) if x["amount"] else 0
     builds = [{"label": x["label"], "now": [(c.FLOOR_LABEL(k), dict(x["floors"])[k]) for k in reversed(x["now"])], "next": c.FLOOR_LABEL(x["next"]) if x["next"] else ""}
               for x in c.site_floors(site_id).values()] if chapters else []
-    headline = c.plan_headline(pvp)
-    return c.page("ביצוע וכסף", TPL, s=s, tabs=tabs(site_id, "site_money"), headline=headline, pvp=pvp, last=last, before=before, amount=amount, cum=cum,
-                  pct=round(100 * cum / amount) if amount else 0, was=round(100 * (cum - sum(x["month"] for x in moved)) / amount, 1) if amount else 0,
+    headline = c.plan_headline(pvp, c.floor_pace.worst(site_id))
+    return c.page("ביצוע וכסף", TPL, s=s, tabs=tabs(site_id, "site_money"), headline=headline, pvp=pvp, slabs=c.floor_pace.brief(site_id) if chapters else [], span=c.floor_pace.span, LATE=c.floor_pace.LATE_DAYS, last=last, before=before, amount=amount, cum=cum, split=split,
+                  pct=round(100 * cum / amount) if amount else 0, was=round(100 * (cum - max(0, split["month"])) / amount, 1) if amount else 0,
                   moved=moved, builds=builds, procs=c.next_processes(site_id, pvp) if chapters else [], behind=chapters_behind(site_id, pvp), rows=ROWS, mil=millions,
                   todo=attention(site_id, me, c.pending_chapters(site_id), check, buildings) if chapters else [], has_schedule=bool(buildings),
                   due=c.invoice_banner(site_id, me) if chapters else "", edit=role_caps.can(me, "money_edit", site_id))
@@ -115,9 +116,10 @@ TPL = """
 {% if not last %}<section class="tg"><h2>עוד לא נקלטו חשבונות</h2><p class="note" style="margin:4px 0 10px">אחרי החשבון הראשון ולוח הזמנים יופיעו כאן: כמה שולם, אם מקדימים או מאחרים, מה בביצוע ומה הבא.</p>{% if edit %}<a class="btn primary" href="{{ url_for('site_payments', site_id=s['id']) }}#upload">העלאת חשבון או לוח זמנים</a>{% endif %}</section>
 {% else %}
 <div class="cwg side-m"><div class="col">
-<section class="tg" id="m-paid"><div class="fig"><div><small>שולם עד היום</small><b>{{ mil(cum) }} ₪</b></div>{% if last.month_amount is not none %}<div><small>מזה ב-{{ last.month }}</small><b>{{ mil(last.month_amount) }} ₪</b>{% if before and before.month_amount is not none %}<small>חודש קודם: {{ mil(before.month_amount) }}</small>{% endif %}</div>{% endif %}</div>
+<section class="tg" id="m-paid"><div class="fig"><div><small>שולם עד היום</small><b>{{ mil(cum + split.extra) }} ₪</b></div>{% if last.month_amount is not none %}<div><small>מזה ב-{{ last.month }}</small><b>{{ mil(last.month_amount) }} ₪</b>{% if before and before.month_amount is not none %}<small>חודש קודם: {{ mil(before.month_amount) }}</small>{% endif %}</div>{% endif %}</div>
 <span class="pb" role="img" aria-label="שולם {{ pct }}% מהחוזה"><i style="width:{{ was }}%"></i>{% if moved %}<em style="inset-inline-start:{{ was }}%;width:{{ (100 * cum / amount - was)|round(1) if amount else 0 }}%"></em>{% endif %}</span>
 <div class="hd"><span><b>{{ pct }}%</b> מהחוזה ({{ mil(amount) }} ₪)</span></div>
+{% if split.extra >= 1 %}<div class="r" id="m-extra" style="margin-top:8px"><div class="hd"><b>מזה עבודות נוספות</b><b>{{ mil(split.extra) }} ₪</b></div><small>מעבר לחוזה, ולא נספרות באחוז או מול הלוח</small></div>{% endif %}
 <p class="note" style="margin:6px 0 0">לפי חשבון {{ last.no }}, כולל מקדמות ובלי הצמדות{{ '. מול הלוח סופרים בלי המקדמות' if pvp }}</p>{{ due }}</section>
 {% if todo %}<section class="tg" id="m-todo"><h2>לטיפול</h2>{% for x in todo %}<a class="r go" href="{{ x.url }}"><span><b>{{ x.text }}</b><small>{{ x.why }}</small></span><span class="do">{{ x.do }}</span></a>{% endfor %}</section>{% endif %}
 {% if pvp %}<section class="tg" id="m-behind"><h2>{{ 'מאחרים אחרי הלוח' if behind else 'אין פרק שמאחר אחרי הלוח' }}{% if behind %} <span class="k">{{ behind|length }}</span>{% endif %}<a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}">כל הפרקים</a></h2>
@@ -125,11 +127,14 @@ TPL = """
 <span class="b2" aria-hidden="true"><i style="width:{{ x.paid }}%"></i><em style="inset-inline-start:{{ x.plan }}%"></em></span><small>שולם {{ x.paid }}% · לפי הלוח {{ x.plan }}% (הקו)</small></div>{% endmacro %}
 {% for x in behind[:rows] %}{{ late(x) }}{% endfor %}{% if behind|length > rows %}<details><summary>עוד {{ behind|length - rows }}</summary>{% for x in behind[rows:] %}{{ late(x) }}{% endfor %}</details>{% endif %}</section>{% endif %}
 {% if moved %}<section class="tg last" id="m-moved"><h2>על מה שולם ב-{{ last.month }}<a href="{{ url_for('site_payments', site_id=s['id']) }}">כל הפרקים</a></h2>
-{% for x in moved[:rows] %}<div class="r hd"><span><b>{{ x.label or 'ללא פרק' }}</b><small>{{ 'התחיל, ' ~ x.pct ~ '%' if not x.was else 'מ-' ~ x.was ~ '% ל-' ~ x.pct ~ '%' if x.was != x.pct else x.pct ~ '%' }}</small></span><b>{{ mil(x.month) }} ₪</b></div>{% endfor %}
+{% for x in moved[:rows] %}<div class="r hd"><span><b>{{ x.label or 'ללא פרק' }}</b><small>{{ 'מעבר לחוזה' if x.extra and not x.amount else 'התחיל, ' ~ x.pct ~ '%' if not x.was else 'מ-' ~ x.was ~ '% ל-' ~ x.pct ~ '%' if x.was != x.pct else x.pct ~ '%' }}</small></span><b>{{ mil(x.month) }} ₪</b></div>{% endfor %}
 {% if moved|length > rows %}<p class="note" style="margin:6px 0 0">ועוד {{ mil(moved[rows:]|sum(attribute='month')) }} ₪ ב{{ 'פרק אחד' if moved|length - rows == 1 else '-' ~ (moved|length - rows) ~ ' פרקים' }}</p>{% endif %}</section>{% endif %}
 </div><div class="col">
 {% if builds %}<section class="tg" id="m-floors"><h2>איפה השלד עומד<a href="{{ url_for('building_map_page', site_id=s['id']) }}">מפת בניינים</a></h2>
 {% for b in builds %}<div class="r"><b>{{ b.label }}</b><div class="f">{% for n, p in b.now %}<span>{{ n }}, {{ p }}%</span>{% endfor %}{% if b.next %}<span class="nx">הבאה: {{ b.next }}</span>{% endif %}</div></div>{% endfor %}</section>{% endif %}
+{% if slabs %}<section class="tg" id="m-slabs"><h2>קצב היציקות<a href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}#floors-h">לפי קומות</a></h2>
+{% for b in slabs %}<div class="r"><div class="hd"><b>{{ b.label if b.key else 'איחור מצטבר' }}</b><span{% if b.late is not none and b.late >= LATE %} class="bad"{% endif %}>{{ 'אין נתון' if b.late is none else ('מאחר ' if b.late >= LATE else 'מקדים ' if b.late <= -LATE else 'לפי הלוח') ~ (span(b.late) if b.late|abs >= LATE else '') }}</span></div>
+<small>מול {{ b.bases[0].name }}{% if b.cur %} · עוד לא נוצקה: {{ b.cur.label }}{% endif %}</small>{% if b.step_late is not none %}<small>השלב הנוכחי: {{ 'באיחור של ' ~ span(b.step_late) if b.step_late > 0 else 'בזמן' }}</small>{% endif %}</div>{% endfor %}</section>{% endif %}
 {% if procs %}<section class="tg" id="m-next"><h2>מה מגיע, ומה לסגור לפני</h2>
 {% for p in procs %}<a class="r" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}#next-{{ loop.index }}"><b>{{ p.title }}</b><small>{% if p.n_tasks or p.n_records %}{{ he_count(p.n_tasks, 'משימה פתוחה אחת', 'משימות פתוחות') if p.n_tasks }}{{ ' · ' if p.n_tasks and p.n_records }}{{ he_count(p.n_records, 'החלטה או פריט לידיעה אחד', 'החלטות ופריטים לידיעה') if p.n_records }}{% else %}אין משימות פתוחות בנושא{% endif %}</small></a>{% endfor %}</section>{% endif %}
 </div></div>{% endif %}</div>"""

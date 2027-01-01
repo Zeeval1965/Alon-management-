@@ -63,7 +63,7 @@ READ = {
 }
 WRITE = {
     "closure_bulk": "tasks_close", "task_closure": "tasks_close", "task_cancel": "tasks_close", "inbox_accept": "tasks_close",
-    "site_payments": "money_edit", "invoice_refine": "money_edit", "building_map_page": "remind",  # its only action sends a reminder
+    "site_payments": "money_edit", "invoice_refine": "money_edit", "slab_save": "money_edit", "building_map_page": "remind",  # its only action sends a reminder
     "site_heading_rows": "tasks_close",
     "remind_view": "remind", "remind_opened": "remind", "site_send_links": "remind",
     "missing_people_view": "contacts_edit", "contact_quick_add": "contacts_edit",
