@@ -33,6 +33,7 @@ import threads as thread_engine
 import baskets
 import same_items
 import before_stage
+import explain
 from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, extract_rows_checked,
                              extract_supervision_items, fix_visual, looks_like_heading, scan_tables, extract_mapped,
                              scan_picture_tables, guess_columns)
@@ -9773,7 +9774,7 @@ header.top .mark{background:#fff!important;color:#21557F!important}header.top.ge
 </div></header>
 <div class="shell">
 <main id="main">
-{% if strip_bar %}<div class="sbar{{ ' one' if strip_bar|length == 1 }}" role="group" aria-label="מצב האתר">{% for x in strip_bar %}<{{ 'a' if x.url else 'div' }} class="sb {{ x.tone }}"{% if x.url %} href="{{ x.url }}"{% endif %}><b>{{ x.big }}</b><span>{{ x.small }}</span></{{ 'a' if x.url else 'div' }}>{% endfor %}</div>{% endif %}
+{% if strip_bar %}<div class="sbar{{ ' one' if strip_bar|length == 1 }}" role="group" aria-label="מצב האתר">{% for x in strip_bar %}{% if x.explain %}<div class="sbw">{% endif %}<{{ 'a' if x.url else 'div' }} class="sb {{ x.tone }}"{% if x.url %} href="{{ x.url }}"{% endif %}><b>{{ x.big }}</b><span>{{ x.small }}</span></{{ 'a' if x.url else 'div' }}>{% if x.explain %}{{ x.explain }}</div>{% endif %}{% endfor %}</div>{% endif %}
 {% if crumbs and crumbs|length > 1 %}<nav class="crumbs" aria-label="מיקום">{% for c in crumbs %}{% if not loop.last and c[1] %}<a href="{{ c[1] }}">{{ c[0] }}</a> › {% elif loop.last %}<span aria-current="page">{{ c[0] }}</span>{% endif %}{% endfor %}</nav>{% endif %}
 <h1>{{ heading or title }}</h1>
 {% for m in get_flashed_messages() %}<p class="flash{{ ' ok' if m|string|first == '✓' }}">{{ m }}</p>{% endfor %}
@@ -17816,7 +17817,7 @@ def plan_vs_paid_page(site_id):
 <style>
 .pvp .kp{display:flex;flex-wrap:wrap;gap:10px 44px;margin:0 0 10px}
 .pvp .kp>div{flex:1 1 auto}@media (max-width:640px){.pvp .kp{display:grid;grid-template-columns:auto auto;gap:8px 14px}}.pvp .kp b{font-size:min(1.25rem,5.8vw);display:block;line-height:1.3;white-space:nowrap}.pvp .kp small{color:var(--gray);font-size:.875rem}
-.pvp #next-h{margin:0;font-size:1.125rem}@media (min-width:1000px){.pvp #next-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+.pvp #next-h{margin:0;font-size:1.125rem}
 .pvp details summary{cursor:pointer;color:var(--gray);min-height:36px;display:flex;align-items:center}
 .pvp .rem li,.pvp .cl{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.pvp .rem ul{list-style:none}.pvp .rem li{padding:5px 0;border-bottom:1px solid #EEF0F3}
 .pvp .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
@@ -17856,7 +17857,7 @@ def plan_vs_paid_page(site_id):
 <span class="b2" aria-hidden="true"><i style="width:{{ r.paid }}%"></i><em style="inset-inline-start:{{ r.plan }}%"></em></span><small class="note">שולם {{ r.paid }}% · לפי הלוח {{ r.plan }}%{% if r.advances %} <span title="בלי מקדמות: {{ r.advances|join(', ') }}">· בלי מקדמות</span>{% endif %}</small></div>{% endmacro %}
 <div><h2 id="rows-h" style="margin:0 0 8px;font-size:1.125rem">לפי פרק <span class="note" style="font-weight:400">המאחרים קודם. הפס הוא מה ששולם, והקו הוא המתוכנן לפי הלוח</span></h2>
 <div class="box">{% for g in groups %}{% if g.fold %}<details><summary>{{ g.name }} ({{ g.rows|length }})</summary>{% for r in g.rows %}{{ prow(r) }}{% endfor %}</details>{% else %}<h3 class="gh">{{ g.name }} <span class="note">{{ g.rows|length }}</span></h3>{% for r in g.rows %}{{ prow(r) }}{% endfor %}{% endif %}{% endfor %}</div></div></div>
-<div class="col"><h2 id="next-h">התהליכים הבאים</h2>
+<div class="col"><div class="xh"><h2 id="next-h">התהליכים הבאים</h2>{{ explain("next", s["id"]) }}</div>
 {% for p in procs %}<div class="box" id="next-{{ loop.index }}"><div class="nx"><b style="font-size:1.125rem">{{ p.title }}</b><span class="note">{{ p.why }}</span>
 <div class="rem">{% if p.n_tasks %}{{ p.n_tasks ~ ' משימות פתוחות' if p.n_tasks > 1 else 'משימה פתוחה אחת' }} בנושא {{ p.topics|join(', ') }}:<ul>{% for t in p.tasks %}<li><a href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['text'] }}</a>{% if t['status'] in ('לידיעה', 'למעקב') %} <span class="c2">{{ t['status'] }}</span>{% endif %}</li>{% endfor %}</ul>{% elif p.topics %}<span class="cl" title="{{ p.topics|join(', ') }}">אין משימות פתוחות בנושא {{ p.topics|join(', ') }}.</span>{% else %}לא נמצא נושא בפרוטוקולים שמקושר לפרק הזה.{% endif %}
 {% if p.n_records %}<div class="rec"><b>לפני הביצוע, החלטות ולידיעה{% if p.mains %} ({{ p.mains|join(', ') }}){% endif %}: {{ p.n_records }}</b><ul>{% for t in p.records[:2] %}<li><span class="c2">{{ t['status'] if t['status'] in ('החלטה', 'לידיעה') else 'החלטה' }}</span> {{ (t['closed_at'] or t['created_at'] or '')[:10]|ddmmyy }} <a href="{{ url_for('task_view', task_id=t['id']) }}">{{ t['text'] }}</a></li>{% endfor %}</ul>{% if p.n_records > 2 %}<a href="{{ url_for('recipient_file', site_id=s['id']) }}">כל ההחלטות באינדקס</a>{% endif %}</div>{% endif %}</div></div></div>
@@ -18350,7 +18351,8 @@ def site_bar(me, site_id):
         n = len(pos["behind"])
         pvp = "#g-behind" if n else ""  # the chapters behind, on this page: not the money page (the user, 31.12.2026)
         out.append({"big": pos["words"], "tone": "ok" if pos["ahead"] >= 0 else "bad",
-                    "small": f"לפי הקומה שנוצקה, מול {pos['base']}" if pos.get("base") else f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp})
+                    "small": f"לפי הקומה שנוצקה, מול {pos['base']}" if pos.get("base") else f"הפרויקט בסך הכול מול לוח הזמנים, לפי חשבון {pos['month']}", "url": pvp,
+                    "explain": explain.explain("position", site_id)})
         if n:
             out.append({"big": n, "small": "פרק עבודה בפיגור" if n == 1 else "פרקי עבודה בפיגור", "tone": "bad", "url": pvp})
             if pos.get("critical"):
@@ -18594,8 +18596,8 @@ def with_busy(groups):
 SITE_TODAY_TPL = TODAY_TPL + """<style>
 main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .sbar{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin:0 0 2px}.sbar .sb,.sbar .sb:first-child{flex:none;flex-direction:row;align-items:baseline;gap:5px;padding:4px 0;background:none;box-shadow:none;border-radius:0}
-.sbar .sb+.sb::before{content:"·";color:var(--gray)}.sbar b,.sbar span{font-size:1rem}.sbar .ok span,.sbar .bad span{color:var(--ink)}.sbar .sb:first-child span{display:none}
-@media (max-width:640px){.sbar .sb,.sbar .sb:first-child{padding:0}.sbar .sb:first-child{flex-basis:100%}.sbar .sb:nth-child(2)::before{display:none}}
+.sbw{display:flex;align-items:center;gap:6px;min-width:0}.sbar .sb+.sb::before,.sbar .sbw+.sb::before{content:"·";color:var(--gray)}.sbar b,.sbar span{font-size:1rem}.sbar .ok span,.sbar .bad span{color:var(--ink)}.sbar .sb:first-child span{display:none}
+@media (max-width:640px){.sbar .sb,.sbar .sb:first-child{padding:0}.sbar>.sb:first-child,.sbar>.sbw{flex-basis:100%}.sbar>.sb:nth-child(2)::before{display:none}}
 .home{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}.home .hm,.home .hs{display:contents}.home .td{gap:12px}
 .home .now .tg{border:0;padding:0;border-radius:0}.home .now .tg .why,.home .now h2 a.all{display:none}.home .now #g-late{display:flex;flex-direction:column}.home .now #g-late p:has(.rmdl){order:1;margin:6px 0 10px!important}.home .now #g-late.hot .n{color:#B42318}.home .now #g-late .n{background:none;padding:0;min-width:0}.home .now #g-week h2{font-size:1rem;padding-top:8px;border-top:1px solid #EEF0F3}
 .home .cn{order:1}.home .cf{order:2}.home .cx{order:3}.home .ca{order:4}.home .cb{order:5}.home .cr0{order:8}.home .cs{order:2}.home .cf{order:3}.home .cx{order:4}.home .ca{order:5}.home .ct{order:6}.home .cb{order:7}.home .cp{order:1}
@@ -18619,10 +18621,10 @@ main>h1,.crumbs{position:absolute;width:1px;height:1px;overflow:hidden;clip-path
 <div class="td cr0"><section class="tg wt">{% for g in full if g.key in ('behind', 'docs') %}{{ fold(g) }}{% endfor %}</section></div>
 </div><div class="hs">
 {% if extra.state %}<div class="td cs">{{ extra.state }}</div>{% endif %}
-{% if fc %}<div class="td cf"><section class="tg" id="g-forecast"><h2>צפוי להיתקע בישיבה הבאה{% if fc.n and fc.more_url %}<a class="all" href="{{ fc.more_url }}">הכל</a>{% endif %}</h2>
+{% if fc %}<div class="td cf"><section class="tg" id="g-forecast"><h2>צפוי להיתקע בישיבה הבאה {{ explain("forecast", s["id"]) }}{% if fc.n and fc.more_url %}<a class="all" href="{{ fc.more_url }}">הכל</a>{% endif %}</h2>
 {% for x in fc.topics[:3] %}<a class="fcr" href="{{ x.url }}"><span class="hd"><b>{{ x.name }}</b>{% if x.words %}<span><bdi>{{ x.words[0].who }}</bdi></span>{% endif %}</span>{% for w in x.words %}<span class="ln">{{ w.text }}: {{ w.said }}.</span>{% endfor %}{% if x.stage %}<span class="ln">{{ x.stage }}.</span>{% endif %}</a>{% else %}<p class="why">אין כרגע נושאים שצפויים להיתקע, או שעוד אין מספיק פרוטוקולים כדי לצפות.</p>{% endfor %}
 {% if fc.pct is not none %}<p class="fnote">{{ 'בבדיקה על פרוטוקול קודם אחד' if fc.n_checks == 1 else 'בבדיקה על ' ~ fc.n_checks ~ ' פרוטוקולים קודמים' }}, {{ fc.pct }}% מהנושאים שנצפו אכן נתקעו.{% if board_url %} <a href="{{ board_url }}#check-h">הבדיקה</a>{% endif %}</p>{% endif %}</section></div>{% endif %}
-{% if scene_html or blocks.n %}<div class="td cx"><section class="tg" id="g-next"><h2>שלבי הביצוע</h2>{{ near_html }}
+{% if scene_html or blocks.n %}<div class="td cx"><section class="tg" id="g-next"><h2>שלבי הביצוע{% if scene_html %} {{ explain("stage", s["id"]) }}{% endif %}</h2>{{ near_html }}
 {% if blocks.n %}{{ fold(blocks) }}{% endif %}{% if scene_html %}<details class="fold" id="bld"><summary>הבניין המלא, קומה אחר קומה</summary>{{ scene_html }}</details>{% endif %}</section></div>{% endif %}
 {% if ball and ball.n %}<div class="td cb">{{ tg(ball) }}</div>{% endif %}
 </div></div></div>
@@ -18811,6 +18813,7 @@ role_view.register(app, sys.modules[__name__])
 baskets.register(app, sys.modules[__name__])
 same_items.register(app, sys.modules[__name__])
 before_stage.register(app, sys.modules[__name__])
+explain.register(app, sys.modules[__name__])
 
 # Render (gunicorn) imports this module and never runs the __main__ block,
 # so the database schema must be created here on the server.
