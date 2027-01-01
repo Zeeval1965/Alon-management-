@@ -94,3 +94,20 @@ class EasyLoginTests(AppTestCase):
         with mock.patch.dict("os.environ", {"APP_MAIL_SEND_ENABLED": ""}):
             self.assertNotIn("חד-פעמית", A.app.test_client().get("/login").get_data(as_text=True))
             self.assertEqual(A.app.test_client().get("/login/code").status_code, 302)
+
+    def test_from_another_site_or_an_old_page(self):
+        self.invite()
+        before = A.app.config["WTF_CSRF_ENABLED"]
+        A.app.config["WTF_CSRF_ENABLED"] = True
+        self.addCleanup(A.app.config.__setitem__, "WTF_CSRF_ENABLED", before)
+        c, n = A.app.test_client(), len(self.mail)
+        for headers in ({"Origin": "https://evil.test"}, {}):
+            self.assertEqual(c.post("/login/code", data={"email": "ron@test", "send": "1"}, headers=headers).status_code, 302)
+        self.assertEqual(len(self.mail), n)
+        here = {"Origin": "http://localhost", "Sec-Fetch-Site": "same-origin"}  # the page's cookie is gone
+        c.post("/login/code", data={"email": "ron@test", "send": "1"}, headers=here)
+        code = re.search(r"\d{6}", self.mail[-1][1]).group(0)
+        c = A.app.test_client()
+        r = c.post("/login/code", data={"email": "ron@test", "code": code}, headers=here)
+        c.get(r.headers["Location"])
+        self.assertTrue(self.signed_in(c))

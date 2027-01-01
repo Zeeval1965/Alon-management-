@@ -58,3 +58,59 @@ class LoginInvitedTests(AppTestCase):
         c.post("/change-password", data={"new": "MyOwnPass1 ", "again": "MyOwnPass1"})
         self.assertEqual(self.enter("new@test", "MyOwnPass1").status_code, 302)
         self.assertEqual(self.enter("new@test", PW).status_code, 200)
+
+
+class LoginPageLeftOpenTests(AppTestCase):
+    """With the form token on, as on the live site: the phone kept the page and dropped its cookie."""
+    def setUp(self):
+        super().setUp()
+        before = A.app.config.get("WTF_CSRF_ENABLED", True)
+        A.app.config["WTF_CSRF_ENABLED"] = True
+        self.addCleanup(A.app.config.__setitem__, "WTF_CSRF_ENABLED", before)
+        self.data = {"email": "admin@test", "password": "pw", "csrf_token": "of-a-page-opened-yesterday"}
+
+    def enter(self, **headers):
+        c = A.app.test_client()
+        r = c.post("/login", data=self.data, base_url="https://localhost", headers=headers)
+        return c, r
+
+    def test_right_password_gets_in(self):
+        for headers in ({"Origin": "https://localhost"}, {"Origin": "https://localhost", "Sec-Fetch-Site": "same-origin"}, {"Origin": "null", "Sec-Fetch-Site": "same-origin"}):
+            c, r = self.enter(**headers)
+            self.assertTrue(r.headers["Location"].endswith("/login?signed=1"), headers)
+            self.assertTrue(c.get(r.headers["Location"], base_url="https://localhost").headers["Location"].endswith("/"))
+            self.assertEqual(c.get("/admin", base_url="https://localhost").status_code, 200)
+
+    def test_wrong_password_says_so(self):
+        self.data["password"] = "nope"
+        self.assertIn("פרטי ההתחברות שגויים", self.enter(Origin="https://localhost")[1].get_data(as_text=True))
+
+    def test_another_site_cannot_sign_someone_in(self):
+        for headers in ({"Origin": "https://evil.test"}, {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}, {}):
+            c, r = self.enter(**headers)
+            self.assertIn("login", r.headers["Location"])
+            self.assertEqual(c.get("/admin", base_url="https://localhost").status_code, 302)
+
+    def test_other_forms_still_need_the_token(self):
+        c, _ = self.enter(Origin="https://localhost")
+        r = c.post("/change-password", data={"current": "pw", "new": "another-pass", "again": "another-pass"}, base_url="https://localhost")
+        self.assertEqual(r.status_code, 302)
+        self.data["password"] = "another-pass"
+        self.assertEqual(self.enter(Origin="https://localhost")[1].status_code, 200)
+
+    def test_a_browser_that_sends_no_referrer(self):
+        c = A.app.test_client()
+        page = c.get("/login", base_url="https://localhost").get_data(as_text=True)
+        self.data["csrf_token"] = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+        r = c.post("/login", data=self.data, base_url="https://localhost")
+        self.assertNotIn("login", r.headers["Location"])
+        page = c.get("/change-password", base_url="https://localhost").get_data(as_text=True)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+        r = c.post("/change-password", data={"current": "pw", "new": "another-pass", "again": "another-pass", "csrf_token": token}, base_url="https://localhost")
+        self.data["password"] = "another-pass"
+        self.assertEqual(self.enter(Origin="https://localhost")[1].status_code, 302)
+
+    def test_a_browser_that_keeps_no_cookie_is_told_so(self):
+        c = A.app.test_client(use_cookies=False)
+        r = c.post("/login", data=self.data, base_url="https://localhost", headers={"Origin": "https://localhost"})
+        self.assertIn("Cookies", c.get(r.headers["Location"], base_url="https://localhost").get_data(as_text=True))

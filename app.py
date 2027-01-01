@@ -280,6 +280,9 @@ app.secret_key = _secret_key()
 # CSRF: every POST must carry the token of the signed-in browser, so another site cannot send
 # forms in a user's name. The token lives as long as the session (pages stay open for hours on site).
 app.config["WTF_CSRF_TIME_LIMIT"] = None
+# The token alone decides. The extra check of the address the form came from (the Referer header) refused every form,
+# the sign-in first, of a phone or browser that does not send that header.
+app.config["WTF_CSRF_SSL_STRICT"] = False
 csrf = CSRFProtect(app)
 # Behind Render's proxy: links in messages use https and the real host, and the login cookie travels
 # only over https. Locally (tests, development) nothing changes.
@@ -311,14 +314,15 @@ def _add_csrf_field(resp):
 
 
 @app.errorhandler(CSRFError)
-def _csrf_failed(_):
+def _csrf_failed(e):
     """A form from a page that was open too long (the sign-in ended, the server was updated, or the tab was
     restored after the browser closed). Nothing is saved; instead of a dead end, the person is taken back:
     to the sign-in when they are no longer signed in, otherwise to the page they came from, freshly loaded."""
     msg = "הדף היה פתוח זמן רב ורוענן. בצעו שוב את הפעולה."
+    app.logger.warning("form refused on %s: %s", request.endpoint, e.description)
     if request.headers.get("X-Requested-With") == "fetch":
         return jsonify(ok=False, message="הדף היה פתוח זמן רב. רעננו את הדף ונסו שוב."), 400
-    if "cid" not in session or request.endpoint == "login":
+    if "cid" not in session or request.endpoint in ("login", "login_code"):
         return redirect(url_for("login", expired=1))  # the sign-in page says the earlier sign-in ended
     from urllib.parse import urlsplit
     ref = urlsplit(request.referrer or "")
@@ -4548,10 +4552,22 @@ def login_code_ok(row, code):
     return bool(used)
 
 
+def let_in(row, by_code=False):
+    """Signs the person in, and leads on."""
+    kept = app.config["SESSION_COOKIE_NAME"] in request.cookies or not request.headers.get("Origin")
+    start_session(row["id"], by_code=by_code)
+    if row["must_change_password"] or by_code:
+        note_first_login(row)
+    if not kept:  # no cookie came with the form: see that this browser keeps one, and say so if it does not
+        return redirect(url_for("login", signed=1))
+    return redirect(url_for("change_password") if row["must_change_password"] and not by_code else first_page_of(row))
+
+
 @app.route("/login/code", methods=["GET", "POST"])
+@csrf.exempt
 def login_code():
     """Signing in with a code sent to the person's mail. The page says the same whether or not an address is registered."""
-    if not invite_mail_on():
+    if not invite_mail_on() or request.method == "POST" and not sent_from_here():
         return redirect(url_for("login"))
     email, asked, error = typed_email(request.form.get("email")), False, ""
     if request.method == "POST" and email:
@@ -4560,9 +4576,7 @@ def login_code():
         if "code" in request.form and not request.form.get("send"):
             code = re.sub(r"\D", "", typed_clean(request.form.get("code")))
             if row is not None and login_code_ok(row, code):
-                start_session(row["id"], by_code=True)
-                note_first_login(row)
-                return redirect(first_page_of(row))
+                return let_in(row, by_code=True)
             error = "הקוד שגוי או שכבר לא בתוקף"
         elif row is not None:
             send_login_code(row)
@@ -4582,9 +4596,30 @@ def login_code():
 <p style="margin-top:20px"><a href="{{ url_for('login') }}">כניסה עם סיסמה</a></p>""", email=email, asked=asked, error=error, minutes=CODE_MINUTES, url_for=url_for)
 
 
+def sent_from_here():
+    """The form came from a page of this application, as the browser itself reports. For the forms of signing in, which
+    cannot rely on the token: it is tied to a cookie that a phone drops when the browser closes, while the page stays open,
+    and then a right password only brought the sign-in page back. A browser that reports nothing still needs the token."""
+    from urllib.parse import urlsplit
+    came, origin = request.headers.get("Sec-Fetch-Site"), request.headers.get("Origin") or "null"
+    if came and came != "same-origin" or origin != "null" and urlsplit(origin).netloc != request.host:
+        return False
+    if not came and origin == "null" and app.config.get("WTF_CSRF_ENABLED", True):
+        csrf.protect()
+    return True
+
+
 @app.route("/login", methods=["GET", "POST"])
+@csrf.exempt
 def login():
     error = email = ""
+    if request.args.get("signed") and request.method == "GET":
+        me = current_contact()
+        if me is not None:
+            return redirect(url_for("sites"))  # leads on to each person's own first page
+        error = "הפרטים נכונים, אבל הדפדפן לא שומר קובצי Cookie לאתר הזה, ולכן הכניסה לא נשמרת. יש לאפשר Cookies בהגדרות הדפדפן"
+    if request.method == "POST" and not sent_from_here():
+        return redirect(url_for("login"))
     if request.method == "POST":
         email = typed_email(request.form.get("email"))
         pw = request.form.get("password") or ""
@@ -4594,16 +4629,12 @@ def login():
             ok = first_password_ok(row, pw) if row["must_change_password"] else \
                 typed_clean(pw) != pw and check_password_hash(row["password_hash"], typed_clean(pw))
         if ok:
-            start_session(row["id"])
-            if row["must_change_password"]:
-                note_first_login(row)
-                return redirect(url_for("change_password"))
-            return redirect(first_page_of(row))
+            return let_in(row)
         error = "פרטי ההתחברות שגויים"
     return render_template_string(
         PAGE_CSS + """<h1>כניסה</h1>{% if expired %}<p class="note">הכניסה הקודמת הסתיימה. יש להיכנס שוב.</p>{% endif %}
 {% if error %}<div role="alert" style="max-width:24rem"><p style="color:#C62828;font-weight:700;margin:0 0 6px">{{ error }}</p>
-<p style="margin:0 0 14px">בכניסה ראשונה הסיסמה היא זו שבהזמנה האחרונה שהתקבלה, באנגלית ובאותיות קטנות. מי שכבר בחר סיסמה נכנס רק איתה. {% if mail_on %}אפשר גם להיכנס בלי סיסמה, בכניסה חד-פעמית.{% else %}אם זה לא עוזר, מנהל המערכת יכול לשלוח סיסמה חדשה.{% endif %}</p></div>{% endif %}
+<p style="margin:0 0 14px"{% if 'Cookie' in error %} hidden{% endif %}>בכניסה ראשונה הסיסמה היא זו שבהזמנה האחרונה שהתקבלה, באנגלית ובאותיות קטנות. מי שכבר בחר סיסמה נכנס רק איתה. {% if mail_on %}אפשר גם להיכנס בלי סיסמה, בכניסה חד-פעמית.{% else %}אם זה לא עוזר, מנהל המערכת יכול לשלוח סיסמה חדשה.{% endif %}</p></div>{% endif %}
 <form method="post" style="display:flex;flex-direction:column;gap:12px;max-width:24rem">
 <label>דוא״ל<input name="email" value="{{ email }}" required dir="ltr" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
 <label>סיסמה<input id="pw" name="password" type="password" required dir="ltr" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" style="display:block;width:100%;box-sizing:border-box;min-height:44px"></label>
