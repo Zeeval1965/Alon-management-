@@ -9,7 +9,7 @@ import plan_docs
 TABS = (
     ("home", "ראשי", ("desk", "site_today", "site_view")),
     ("task", "משימות", ("site_search", "my_items")),
-    ("money", "ביצוע וכסף", ("site_payments",)),
+    ("money", "ביצוע וכסף", ("site_money",)),
     ("plan", "תוכניות", ("plans_view",)),
     ("pic", "תמונות", ("site_images",)),
 )
@@ -31,13 +31,13 @@ BELONGS = {
                       "site_split_repair", "progress_board", "catch_up", "catch_up_check", "review_columns",
                       "yellow_view", "site_gmail_check", "site_heading_rows"),
     "plans_view": plan_docs.ENDPOINTS,
-    "site_payments": ("plan_vs_paid_page", "building_map_page", "invoice_refine", "progress_view"),
+    "site_money": ("site_payments", "plan_vs_paid_page", "building_map_page", "invoice_refine", "progress_view"),
     "sites": ("choose_site",),
 }
 BELONGS["site_protocols"] = BELONGS["protocol_desk"]
 BELONGS["my_items"] = ("site_search", "task_desk") + BELONGS["site_search"]  # whose "משימות" is their own list
 BELONGS["site_contacts"] = ("contact_card", "contact_edit", "contacts_import")
-BELONGS["progress_view"] = ("site_payments",)
+BELONGS["progress_view"] = ("site_money", "site_payments")
 
 
 def arrange(side, endpoint):

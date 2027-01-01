@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS bar_visits (  -- when each person last opened a page 
   PRIMARY KEY(site_id, contact_id, page)
 );
 """
-PAGES = ("site_today", "site_search", "plans_view", "protocol_desk", "recipient_file", "site_payments")
+PAGES = ("site_today", "site_search", "plans_view", "protocol_desk", "recipient_file", "site_money")
 VISIT_MINUTES = 30  # openings within this time are one visit: what was new when it began stays marked
 DAYS_AT_FIRST = 7   # whoever never opened the plans since this was added sees what came in the last week
 INDEXED = ("החלטה", "לידיעה")  # these are shown in the decisions index, all the rest among the tasks
@@ -104,7 +104,7 @@ def _rows(page, site_id, me, mark):
     if page in ("site_search", "recipient_file"):
         joined = page == "site_search" and core.may_open(me, site_id, "recipient_file")
         return _task_rows(site_id, me, mark, page == "recipient_file") + (_task_rows(site_id, me, mark, True) if joined else [])
-    return {"site_today": _today_rows, "protocol_desk": _protocol_rows, "site_payments": _money_rows}[page](site_id, me, mark)
+    return {"site_today": _today_rows, "protocol_desk": _protocol_rows, "site_money": _money_rows}[page](site_id, me, mark)
 
 
 def _page_of(endpoint, site_id, me):

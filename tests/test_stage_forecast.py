@@ -542,7 +542,7 @@ class PlanVsPaidTests(AppTestCase):
         self.assertIn("התהליכים הבאים", h)
         self.assertIn("דוגמת גוון", h)
         self.assertIn("<polyline", h)
-        self.assertIn("לוח זמנים מול תשלומים", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
+        self.assertIn("מול הלוח", self.login("sup@test").get("/sites/1/payments").get_data(as_text=True))
     def test_decisions_come_before_their_stage(self):
         """A decision of the trade (by its protocol topic or its main topic) is named with the next process."""
         with A.app.app_context():
