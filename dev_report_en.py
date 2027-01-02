@@ -7,6 +7,10 @@ import re
 import scan_reader
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+# the consultants' fields of a site that is still planned: (name, words that tell it in a topic, English)
+TRADES = (("קונסטרוקציה", ("קונסטרוק", "ביסוס", "דיפון"), "Structure"), ("מיזוג אוויר", ("מיזוג",), "HVAC"), ("אינסטלציה", ("אינסטלציה", "ביוב", "סניטר"), "Plumbing"),
+          ("חשמל", ("חשמל",), "Electricity"), ("מיגון", ("מיגון", "ממ\"ד"), "Protected space"), ("בטיחות", ("בטיחות", "כיבוי"), "Safety"),
+          ("אדריכלות", ("אדריכל",), "Architecture"), ("אקוסטיקה", ("אקוסטי",), "Acoustics"), ("נגישות", ("נגישות",), "Accessibility"))
 HEBREW = re.compile("[א-ת]")
 PROMPT = """Translate each Hebrew text below into English. They belong to a one-page monthly report that a construction supervisor
 sends to the project's developers (the owners who pay for the building).
@@ -64,6 +68,9 @@ def plain(text):
     """The English of a text that needs no translating (no Hebrew letters; '05.02' is a day), else None."""
     if HEBREW.search(text or ""):
         return None
+    m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", (text or "").strip())
+    if m and 1 <= int(m[2]) <= 12:
+        return f"{int(m[1])} {MONTHS[int(m[2]) - 1]} {m[3]}"
     m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})", (text or "").strip())
     return f"{int(m[1])} {MONTHS[int(m[2]) - 1][:3]}" if m and 1 <= int(m[2]) <= 12 else text
 
