@@ -1216,21 +1216,40 @@ class AdminAndDeleteTests(AppTestCase):
         self.assertEqual(self.login("owner@test").get("/admin").status_code, 403)
         self.assertEqual(self.login("admin@test").get("/admin").status_code, 200)
 
-    def test_site_deletion_waits_for_approval_link(self):
+    def test_site_deletion_needs_the_name_and_clears_everything(self):
         tid = self._site_with_task()
-        self.login("admin@test").post("/admin/sites/1/delete")
+        folder = os.path.join(A.UPLOAD_DIR, "task_files", "1")
+        os.makedirs(folder, exist_ok=True)
+        with A.app.app_context():
+            A.db().execute("UPDATE sites SET name='אתר למחיקה' WHERE id=1")
+            other = A.db().execute("INSERT INTO sites(name) VALUES ('אתר שנשאר')").lastrowid
+            A.db().execute("INSERT INTO tasks(site_id, public_no, text, status) VALUES (?,'K1','נשארת','פתוחה')", (other,))
+            A.db().execute("INSERT INTO mail_inbox(message_id, site_id) VALUES ('m1',1)")
+            A.db().execute("INSERT INTO check_docs(id, site_id, doc_id) VALUES (5,1,1)")
+            A.db().execute("INSERT INTO check_items(id, check_id, doc_id, key, title) VALUES (6,5,1,'k','t')")
+            A.db().execute("INSERT INTO check_cuts(item_id, file) VALUES (6,'x.png')")
+            for key in ("perm:1", "invoice_reminder:1:2026-12", f"perm:{other}", "perm:11"):
+                A.db().execute("INSERT INTO app_settings(key, value) VALUES (?,'{}')", (key,))
+            A.db().commit()
+        people = self.db_val("SELECT COUNT(*) FROM contacts")
+        self.assertEqual(self.login("sup@test").get("/admin/sites/1/delete").status_code, 403)
+        self.assertEqual(self.login("sup@test").post("/admin/sites/1/delete", data={"confirm": "אתר למחיקה"}).status_code, 403)
+        admin = self.login("admin@test")
+        self.assertIn("/admin/sites/1/delete", admin.get("/admin").get_data(as_text=True))
+        self.assertIn("אי אפשר לשחזר", admin.get("/admin/sites/1/delete").get_data(as_text=True))
+        self.assertEqual(admin.post("/admin/sites/1/delete", data={"confirm": "אתר"}).status_code, 400)
         self.assertEqual(self.db_val("SELECT COUNT(*) FROM sites WHERE id=1"), 1)
-        mail = self.db_val("SELECT o.body FROM outbox o WHERE o.mode='מחיקת אתר' ORDER BY o.id DESC LIMIT 1")
-        self.assertEqual(self.db_val("SELECT c.email FROM outbox o JOIN contacts c ON c.id=o.contact_id WHERE o.mode='מחיקת אתר' ORDER BY o.id DESC LIMIT 1"),
-                         A.DEV_EMAIL)
-        token = re.search(r"/admin/approve-delete/([\w-]+)", mail).group(1)
-        anon = A.app.test_client()
-        self.assertEqual(anon.get(f"/admin/approve-delete/{token}").status_code, 200)
-        self.assertEqual(self.db_val("SELECT COUNT(*) FROM sites WHERE id=1"), 1)
-        anon.post(f"/admin/approve-delete/{token}")
-        self.assertEqual(self.db_val("SELECT COUNT(*) FROM sites WHERE id=1"), 0)
-        self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE id=?", (tid,)), 0)
-        self.assertEqual(self.db_val("SELECT COUNT(*) FROM task_status_log WHERE task_id=?", (tid,)), 0)
+        self.assertEqual(admin.post("/admin/sites/1/delete", data={"confirm": " אתר  למחיקה "}).status_code, 302)
+        for sql in ("sites WHERE id=1", f"tasks WHERE id={tid}", f"task_status_log WHERE task_id={tid}", "memberships WHERE site_id=1",
+                    "check_items", "check_cuts", "app_settings WHERE key IN ('perm:1','invoice_reminder:1:2026-12')", "audit_log WHERE site_id=1"):
+            self.assertEqual(self.db_val(f"SELECT COUNT(*) FROM {sql}"), 0, sql)
+        self.assertFalse(os.path.exists(folder))
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM mail_inbox WHERE message_id='m1' AND site_id IS NULL"), 1)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM contacts"), people)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM tasks WHERE public_no='K1'"), 1)
+        self.assertEqual(self.db_val("SELECT COUNT(*) FROM app_settings WHERE key IN (?, 'perm:11')", (f"perm:{other}",)), 2)
+        self.assertEqual(self.db_val("SELECT detail FROM audit_log WHERE action='מחיקת אתר'"), "אתר למחיקה")
+        self.assertEqual(admin.get("/").status_code, 200)
 
     def test_existing_login_users_become_administrators_once(self):
         with A.app.app_context():

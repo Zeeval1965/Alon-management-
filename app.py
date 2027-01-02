@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import secrets
+import shutil
 import json
 import os
 import re
@@ -3651,7 +3652,7 @@ SECTION_OF = {
     "progress_view": "progress", "progress_save": "progress",
 }
 # task_link_view is open to anyone holding a valid link; it shows and changes only that one task
-PUBLIC_ENDPOINTS = {"login", "login_code", "logout", "static", "task_link_view", "admin_site_delete_approve", "guest_enter", "mail_poll",
+PUBLIC_ENDPOINTS = {"login", "login_code", "logout", "static", "task_link_view", "guest_enter", "mail_poll",
                     "tasks_auto_merge_all", "pwa_manifest", "pwa_service_worker"}  # both scheduled runs are protected by their own token
 # contact import and editing: administrator and supervisors (deleting field values: administrator only)
 MANAGER_ENDPOINTS = {"contacts_import", "contacts_import_preview", "contacts_import_confirm", "contact_edit",
@@ -7360,7 +7361,7 @@ AUDITED = {
     "task_hygiene_reject": "סימון לא לאחד", "inbox_queue_action": "הכרעה", "inbox_queue_complete": "הכרעה",
     "inbox_accept": "הכרעה: קבלת כל ההצעות", "task_closure": "הכרעת סגירה", "closure_bulk": "הכרעת סגירה לכמה משימות",
     "admin_queue_review_decide": "הכרעה", "contact_delete": "מחיקת איש קשר", "contacts_bulk_delete": "מחיקת אנשי קשר",
-    "mail_review_dismiss": "התעלמות מקובץ", "site_held_dismiss": "התעלמות מקבצים", "admin_site_delete_approve": "מחיקת אתר",
+    "mail_review_dismiss": "התעלמות מקובץ", "site_held_dismiss": "התעלמות מקבצים",
 }
 
 
@@ -12194,10 +12195,22 @@ PROTOCOL_STEPS = ["העלאת מסמך", "פענוח תוכן", "השוואה ל
 STEPPER_TPL = """<div class="stepper">{% for n in range(1, 7) %}<span class="step {% if n < active %}done{% elif n == active %}active{% endif %}">{{ n }}. {{ step_names[n-1] }}</span>{% endfor %}</div>"""
 
 
+# the folders under UPLOAD_DIR that keep each site's files in a folder of its own
+SITE_FOLDERS = ("protocol_images", "protocol_originals", "task_files", "intake_queue", "plans", "checks")
+
+
 def delete_site_data(site_id):
     """Remove a site and every record that belongs to it. Child rows (by task) go first,
     while the tasks still exist; then rows that carry site_id; then the site itself."""
     d = db()
+    held = [r[0] for r in d.execute("SELECT file_path FROM mail_review WHERE site_id=?", (site_id,)) if r[0]]
+    # rows that know neither the site nor its tasks: left behind, they would join a later record that gets the same id
+    d.execute("DELETE FROM check_cuts WHERE item_id IN (SELECT i.id FROM check_items i JOIN check_docs c ON c.id=i.check_id WHERE c.site_id=?)", (site_id,))
+    d.execute("DELETE FROM check_items WHERE check_id IN (SELECT id FROM check_docs WHERE site_id=?)", (site_id,))
+    d.execute("DELETE FROM task_attachment_captions WHERE attachment_id IN (SELECT a.id FROM task_attachments a "
+              "JOIN tasks t ON t.id=a.task_id WHERE t.site_id=?)", (site_id,))
+    d.execute("DELETE FROM app_settings WHERE key GLOB ? OR key GLOB ?", (f"*:{site_id}", f"*_reminder:{site_id}:*"))
+    d.execute("UPDATE mail_inbox SET site_id=NULL WHERE site_id=?", (site_id,))  # kept, so its old mails are not taken in again
     tables = [r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
     for t in tables:
         cols = [r[1] for r in d.execute(f"PRAGMA table_info({t})").fetchall()]
@@ -12209,6 +12222,13 @@ def delete_site_data(site_id):
             d.execute(f"DELETE FROM {t} WHERE site_id=?", (site_id,))
     d.execute("DELETE FROM sites WHERE id=?", (site_id,))
     d.commit()
+    for folder in SITE_FOLDERS:
+        shutil.rmtree(os.path.join(UPLOAD_DIR, folder, str(site_id)), ignore_errors=True)
+    for path in filter(None, map(upload_file, held)):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 @app.route("/admin")
@@ -12272,7 +12292,7 @@ def admin_overview():
 <table class="cards"><tr><th>אתר</th><th>פתוחות</th><th>נסגרו</th><th>אחוז סגירה</th><th>פרוטוקולים שפורסמו</th><th>מחיקה</th></tr>
 {% for r in rows %}<tr><td data-label="אתר"><a href="{{ url_for('site_view', site_id=r['s']['id']) }}">{{ r['s']['name'] }}</a> · <a href="{{ url_for('site_manage', site_id=r['s']['id']) }}">ניהול אתר</a> <form method="post" action="{{ url_for('admin_site_rename', site_id=r['s']['id']) }}" style="margin-top:4px"><input name="name" value="{{ r['s']['name'] }}" maxlength="60" required style="width:70%"><button>שנה שם</button></form></td>
 <td data-label="פתוחות">{{ r['kp']['open'] }}</td><td data-label="נסגרו">{{ r['kp']['closed'] }}</td><td data-label="אחוז סגירה">{{ r['pct'] }}%</td><td data-label="פרוטוקולים">{{ r['meetings'] }}</td>
-<td data-label="מחיקה"><form method="post" action="{{ url_for('admin_site_delete_request', site_id=r['s']['id']) }}" onsubmit="return confirm('לשלוח בקשת מחיקה לאישור? האתר יימחק רק לאחר אישור בקישור שיישלח לבעל הפרויקט.')"><button>בקשת מחיקה</button></form></td></tr>{% endfor %}</table>
+<td data-label="מחיקה"><a href="{{ url_for('admin_site_delete', site_id=r['s']['id']) }}">מחיקת האתר</a></td></tr>{% endfor %}</table>
 <h3 id="admins">מנהלי מערכת ({{ admins|length }})</h3>
 <p class="note">רק האנשים האלה רואים ומנהלים את כל האתרים.</p>
 <table class="cards"><tr><th>שם</th><th>דוא"ל</th></tr>{% for u in admins %}<tr><td data-label="שם">{{ u.name }}</td><td data-label='דוא"ל'><bdi>{{ u.email }}</bdi></td></tr>{% endfor %}</table>
@@ -14400,43 +14420,39 @@ def admin_site_rename(site_id):
     return redirect(url_for("admin_overview"))
 
 
-@app.route("/admin/sites/<int:site_id>/delete", methods=["POST"])
-def admin_site_delete_request(site_id):
-    """Deleting a site needs approval: a link goes to the owner's mailbox and nothing is deleted yet."""
-    me = current_contact()
-    if not me["is_admin"]:
+@app.route("/admin/sites/<int:site_id>/delete", methods=["GET", "POST"])
+def admin_site_delete(site_id):
+    """Deleting a site for good: the page says what goes, and the site's name has to be typed."""
+    if not current_contact()["is_admin"]:
         abort(403)
-    s_row = db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
-    token = secrets.token_urlsafe(24)
-    now = dt.datetime.now()
-    db().execute("INSERT INTO site_delete_requests(token_hash, site_id, requested_by, created_at, expires_at) VALUES (?,?,?,?,?)",
-                 (hashlib.sha256(token.encode()).hexdigest(), site_id, me["email"],
-                  now.isoformat(timespec="minutes"), (now + dt.timedelta(days=2)).isoformat(timespec="minutes")))
-    link = url_for("admin_site_delete_approve", token=token, _external=True)
-    body = (f'בקשה למחיקת האתר "{s_row["name"]}" נשלחה על ידי {me["email"]}. '
-            f"כל נתוני האתר יימחקו לצמיתות לאחר אישור. לאישור פתחו את הקישור (בתוקף יומיים): {link}")
-    enqueue(site_id, dev_contact(), body, "מחיקת אתר", channel="email")
-    db().commit()
-    return page("בקשת המחיקה נשלחה", '<p>הבקשה נשלחה לאישור בעל הפרויקט. האתר לא יימחק לפני האישור.</p><p><a href="/admin">חזרה לניהול כללי</a></p>')
-
-
-@app.route("/admin/approve-delete/<token>", methods=["GET", "POST"])
-def admin_site_delete_approve(token):
-    row = db().execute("SELECT * FROM site_delete_requests WHERE token_hash=?",
-                       (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
-    if row is None or row["expires_at"] < dt.datetime.now().isoformat(timespec="minutes"):
-        abort(404)
-    s_row = db().execute("SELECT * FROM sites WHERE id=?", (row["site_id"],)).fetchone()
-    name = s_row["name"] if s_row else ""
+    d = db()
+    s_row = d.execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone() or abort(404)
+    name = s_row["name"].strip()
+    wrong = False
     if request.method == "POST":
-        if s_row is not None:
-            delete_site_data(row["site_id"])
-        return page("האתר נמחק", f'<p>האתר "{name}" וכל נתוניו נמחקו.</p>')
-    if s_row is None:
-        abort(404)
-    return page("אישור מחיקת אתר", """
-<p>לאישור מחיקת האתר "{{ name }}" וכל נתוניו (משימות, פרוטוקולים, תוכניות ויומנים) לחצו על האישור. הפעולה אינה הפיכה.</p>
-<form method="post"><button>אישור מחיקה סופית</button></form>""", name=name)
+        if " ".join(request.form.get("confirm", "").split()) == " ".join(name.split()):
+            delete_site_data(site_id)
+            audit(None, "מחיקת אתר", name)  # after the deletion, and of no site: the site's own log goes with it
+            d.commit()
+            flash(f'✓ האתר "{name}" נמחק.')
+            return redirect(url_for("admin_overview"))
+        wrong = True
+    n = lambda sql: d.execute(sql, (site_id,)).fetchone()[0]
+    what = [("משימות", n("SELECT COUNT(*) FROM tasks WHERE site_id=?")),
+            ("פרוטוקולים וטיוטות", n("SELECT COUNT(*) FROM meetings WHERE site_id=?")),
+            ("תוכניות", n("SELECT COUNT(*) FROM plan_docs WHERE site_id=?")),
+            ("חשבונות", n("SELECT COUNT(*) FROM invoices WHERE site_id=?")),
+            ("אנשים שמשויכים לאתר", n("SELECT COUNT(DISTINCT contact_id) FROM memberships WHERE site_id=?"))]
+    return page(f"מחיקת האתר {name}", """
+<div class="panel" style="max-width:36rem">
+<p><b>המחיקה סופית. אי אפשר לשחזר את האתר אחריה.</b></p>
+<table>{% for label, count in what %}<tr><td>{{ label }}</td><td><b>{{ count }}</b></td></tr>{% endfor %}</table>
+<p>יימחקו כל נתוני האתר, כולל התמונות והקבצים שלו באפליקציה. אנשי הקשר עצמם נשארים, ורק השיוך שלהם לאתר הזה נמחק. אתרים אחרים וקבצים ב-Google Drive לא משתנים.</p>
+{% if wrong %}<p role="alert" style="color:#B71C1C;font-weight:600">השם שנכתב אינו שם האתר. לא נמחק דבר.</p>{% endif %}
+<form method="post"><label for="del-name">כדי לאשר, יש לכתוב את שם האתר: <b>{{ name }}</b></label>
+<input id="del-name" name="confirm" autocomplete="off" required style="width:100%;margin:8px 0">
+<button class="danger">מחיקה סופית של האתר</button> <a href="{{ url_for('admin_overview') }}">ביטול</a></form></div>""",
+                name=name, what=what, wrong=wrong, url_for=url_for), 400 if wrong else 200
 
 
 def reset_site_protocols(site_id):
