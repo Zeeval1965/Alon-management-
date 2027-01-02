@@ -41,6 +41,7 @@ from protocol_parser import (COLUMN_FIELDS, COLUMN_FIELD_LABELS, extract_rows, e
 import bar_news
 import nav_bar
 import home_status
+import dev_report
 import floor_pace
 import money_pages
 import protocols_page
@@ -781,6 +782,7 @@ def init_db():
     c.executescript(bar_news.SCHEMA)
     c.executescript(remind.SCHEMA)
     c.executescript(before_stage.SCHEMA)
+    c.executescript(dev_report.SCHEMA)
     _seed_topic_equivalences(c)
     _drop_site_copies_of_general_pending(c)
     c.execute("UPDATE tasks SET status='בוטלה' WHERE status='לא רלוונטי'")
@@ -3641,7 +3643,7 @@ SECTION_OF = {
     "set_responsible": "tasks", "add_responsible": "tasks", "toggle_cc": "tasks", "site_contacts": "tasks", "cc_report": "tasks",
     "site_warnings": "tasks", "site_audit": "tasks", "task_closure": "tasks", "task_main_topic_set": "tasks", "closure_bulk": "tasks",
     "task_comment_add": "tasks", "task_doc_add": "tasks", "site_send_links": "tasks", "site_protocol_search": "protocols", "site_protocols": "protocols", "intake_enqueue": "protocols", "intake_status": "protocols", "intake_retry": "protocols", "intake_remove": "protocols", "site_protocols_publish": "protocols", "meeting_update": "protocols", "meeting_delete": "protocols", "site_drafts_delete": "protocols", "site_equivalences": "protocols", "equivalence_add": "protocols", "equivalence_decide": "protocols", "progress_board": "protocols", "topic_threads_view": "tasks", "mail_review_ingest": "protocols", "mail_review_dismiss": "protocols", "site_held_dismiss": "protocols", "site_held_retry_dates": "protocols", "protocol_image": "protocols", "site_images": "protocols", "assignments_rematch": "tasks", "contact_card": "tasks", "task_triage": "tasks", "site_heading_rows": "tasks", "inbox_queue_action": "tasks", "inbox_queue_complete": "tasks", "site_inbox": "tasks", "inbox_accept": "tasks",
-    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_money": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "slab_save": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
+    "site_search": "tasks", "task_print_flag": "tasks", "site_print": "tasks", "site_print_clear": "tasks", "site_tasks_pdf": "tasks", "topic_summaries_view": "tasks", "topic_summary_pdf": "tasks", "recipient_file": "tasks", "supervisor_board": "tasks", "site_today": "tasks", "next_meeting_view": "tasks", "site_money": "tasks", "developer_report": "tasks", "developer_report_pdf": "tasks", "site_payments": "tasks", "plan_vs_paid_page": "tasks", "invoice_refine": "tasks", "slab_save": "tasks", "building_map_page": "tasks", "recipient_file_pdf": "tasks", "topic_summary_view": "tasks",
     "task_edit": "tasks", "task_view": "tasks", "task_cancel": "tasks", "task_defer": "tasks", "task_reminder": "tasks", "remind_view": "tasks", "remind_opened": "tasks", "task_place": "tasks", "task_blocks": "tasks", "task_stage": "tasks", "task_unsure": "tasks", "baskets_view": "tasks", "task_basket": "tasks", "task_kind": "tasks", "task_dash_flag": "tasks", "task_release": "tasks", "task_desk": "tasks",
     "assign_task": "tasks", "task_target": "tasks", "task_subitems_link": "tasks", "site_duplicates": "tasks", "repeat_duplicates": "tasks", "same_items_view": "tasks", "site_schedule": "tasks", "continuity_view": "tasks", "site_split_repair": "tasks", "split_repair_date": "tasks", "protocol_dates": "protocols", "topic_model_view": "tasks",
     "decisions_view": "decisions",
@@ -9952,6 +9954,7 @@ SITE_HUB = [
         ("מה כל תפקיד רואה ועושה", "role_view", "לכל תפקיד: מה מותר לו לראות ובמה לטפל, ושינוי ההרשאות", None),
     ]),
     ("דוחות ומסמכים", [
+        ("דוח חודשי ליזמים", "developer_report", "דף אחד לחודש, אחרי קליטת החשבון ואישור מפקח. בעברית ובאנגלית", None),
         ("החלטות לפי נושא", "decisions_view", "רישום החלטות, כל אחת פעם אחת", None),
         ("פיקוח", "supervision_view", "", None),
         ("תוכניות", "plans_view", "", None),
@@ -18823,6 +18826,7 @@ protocols_page.register(sys.modules[__name__])
 home_status.register(sys.modules[__name__])
 money_pages.register(sys.modules[__name__])
 floor_pace.register(sys.modules[__name__])
+dev_report.register(sys.modules[__name__])
 remind.register(app, sys.modules[__name__])
 role_caps.register(sys.modules[__name__])
 role_view.register(app, sys.modules[__name__])

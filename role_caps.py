@@ -58,12 +58,13 @@ READ = {
     "topic_summaries_view": "summaries", "topic_summary_view": "summaries", "topic_summary_pdf": "summaries",
     "site_today": "today", "baskets_view": "today", "supervisor_board": "board",
     "site_money": "money", "site_payments": "money", "plan_vs_paid_page": "money", "building_map_page": "money",
+    "developer_report": "money", "developer_report_pdf": "money",
     "site_contacts": "contacts", "contact_card": "contacts",
     "meeting_review": "drafts", "intake_status": "drafts",
 }
 WRITE = {
     "closure_bulk": "tasks_close", "task_closure": "tasks_close", "task_cancel": "tasks_close", "inbox_accept": "tasks_close",
-    "site_payments": "money_edit", "invoice_refine": "money_edit", "slab_save": "money_edit", "building_map_page": "remind",  # its only action sends a reminder
+    "site_payments": "money_edit", "invoice_refine": "money_edit", "slab_save": "money_edit", "developer_report": "money_edit", "building_map_page": "remind",  # its only action sends a reminder
     "site_heading_rows": "tasks_close",
     "remind_view": "remind", "remind_opened": "remind", "site_send_links": "remind",
     "missing_people_view": "contacts_edit", "contact_quick_add": "contacts_edit",
