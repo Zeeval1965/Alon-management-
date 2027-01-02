@@ -31,7 +31,7 @@ BELONGS = {
                       "site_split_repair", "progress_board", "catch_up", "catch_up_check", "review_columns",
                       "yellow_view", "site_gmail_check", "site_heading_rows"),
     "plans_view": plan_docs.ENDPOINTS,
-    "site_money": ("site_payments", "plan_vs_paid_page", "building_map_page", "invoice_refine", "progress_view"),
+    "site_money": ("site_payments", "plan_vs_paid_page", "building_map_page", "invoice_refine", "progress_view", "developer_report"),
     "sites": ("choose_site",),
 }
 BELONGS["site_protocols"] = BELONGS["protocol_desk"]
