@@ -92,7 +92,7 @@ def site_money(site_id):
                   pct=round(100 * cum / amount) if amount else 0, was=round(100 * (cum - max(0, split["month"])) / amount, 1) if amount else 0,
                   moved=moved, builds=builds, procs=c.next_processes(site_id, pvp) if chapters else [], behind=chapters_behind(site_id, pvp), rows=ROWS, mil=millions,
                   todo=attention(site_id, me, c.pending_chapters(site_id), check, buildings) if chapters else [], has_schedule=bool(buildings),
-                  due=c.invoice_banner(site_id, me) if chapters else "", edit=role_caps.can(me, "money_edit", site_id), report=c.dev_report.status(site_id, me) if last else "")
+                  due=c.invoice_banner(site_id, me) if chapters else "", edit=role_caps.can(me, "money_edit", site_id), report=c.dev_report.status(site_id, me) if last or c.dev_report.planning_days(site_id) else "")
 
 
 TPL = """
@@ -113,7 +113,8 @@ TPL = """
 .mn .f{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}.mn .f span{border-radius:9px;padding:3px 10px;font-size:.9375rem;background:#FFE3C2;color:#5A3200}.mn .f .nx{background:#fff;border:1px dashed #1D4E89;color:#1D4E89;padding:2px 9px}
 </style>
 <div class="mn cw">{{ tabs }}
-{% if not last %}<section class="tg"><h2>עוד לא נקלטו חשבונות</h2><p class="note" style="margin:4px 0 10px">אחרי החשבון הראשון ולוח הזמנים יופיעו כאן: כמה שולם, אם מקדימים או מאחרים, מה בביצוע ומה הבא.</p>{% if edit %}<a class="btn primary" href="{{ url_for('site_payments', site_id=s['id']) }}#upload">העלאת חשבון או לוח זמנים</a>{% endif %}</section>
+{% macro rep() %}<section class="tg" id="m-report"><a class="r go" style="border-top:0;padding:0" href="{{ url_for('developer_report', site_id=s['id']) }}"><span><b>דוח חודשי ליזמים</b><small>{{ report }}</small></span><span class="do">לדוח</span></a></section>{% endmacro %}
+{% if not last %}{% if report %}<div style="margin-bottom:12px">{{ rep() }}</div>{% endif %}<section class="tg"><h2>עוד לא נקלטו חשבונות</h2><p class="note" style="margin:4px 0 10px">אחרי החשבון הראשון ולוח הזמנים יופיעו כאן: כמה שולם, אם מקדימים או מאחרים, מה בביצוע ומה הבא.</p>{% if edit %}<a class="btn primary" href="{{ url_for('site_payments', site_id=s['id']) }}#upload">העלאת חשבון או לוח זמנים</a>{% endif %}</section>
 {% else %}
 <div class="cwg side-m"><div class="col">
 <section class="tg" id="m-paid"><div class="fig"><div><small>שולם עד היום</small><b>{{ mil(cum + split.extra) }} ₪</b></div>{% if last.month_amount is not none %}<div><small>מזה ב-{{ last.month }}</small><b>{{ mil(last.month_amount) }} ₪</b>{% if before and before.month_amount is not none %}<small>חודש קודם: {{ mil(before.month_amount) }}</small>{% endif %}</div>{% endif %}</div>
@@ -137,5 +138,5 @@ TPL = """
 <small>מול {{ b.bases[0].name }}{% if b.cur %} · עוד לא נוצקה: {{ b.cur.label }}{% endif %}</small>{% if b.step_late is not none %}<small>השלב הנוכחי: {{ 'באיחור של ' ~ span(b.step_late) if b.step_late > 0 else 'בזמן' }}</small>{% endif %}</div>{% endfor %}</section>{% endif %}
 {% if procs %}<section class="tg" id="m-next"><h2>מה מגיע, ומה לסגור לפני</h2>
 {% for p in procs %}<a class="r" href="{{ url_for('plan_vs_paid_page', site_id=s['id']) }}#next-{{ loop.index }}"><b>{{ p.title }}</b><small>{% if p.n_tasks or p.n_records %}{{ he_count(p.n_tasks, 'משימה פתוחה אחת', 'משימות פתוחות') if p.n_tasks }}{{ ' · ' if p.n_tasks and p.n_records }}{{ he_count(p.n_records, 'החלטה או פריט לידיעה אחד', 'החלטות ופריטים לידיעה') if p.n_records }}{% else %}אין משימות פתוחות בנושא{% endif %}</small></a>{% endfor %}</section>{% endif %}
-<section class="tg" id="m-report"><a class="r go" style="border-top:0;padding:0" href="{{ url_for('developer_report', site_id=s['id']) }}"><span><b>דוח חודשי ליזמים</b><small>{{ report }}</small></span><span class="do">לדוח</span></a></section>
+{{ rep() }}
 </div></div>{% endif %}</div>"""

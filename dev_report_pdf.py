@@ -89,7 +89,10 @@ def _draw(r, k):
     if r.get("draft"):
         w = p.end(say["draft"], LEFT + 8, p.y - 16 * k, 11, True, ORANGE) + 16
         p.box(LEFT, p.y - 3 * k, w, 18 * k, None, ORANGE)
-    p.put(r["under"], RIGHT, p.y - 34 * k, 10.5, color=GRAY)
+    small = 10.5
+    while small > 7.5 and p.c.stringWidth(r["under"], FONT, small * k) > WIDE:
+        small -= .25  # one line, also for a long name in English
+    p.put(r["under"], RIGHT, p.y - 34 * k, small, color=GRAY)
     p.y -= 42 * k
     p.rule(LEFT, RIGHT, p.y, BLUE, 1.6)
     p.y = p.block(r["lead"], RIGHT, p.y - 8 * k, WIDE, 13.5, True) - 6 * k if r["lead"] else p.y - gap
@@ -113,7 +116,7 @@ def _draw(r, k):
 
     # the skeleton
     if r["floors"]:
-        p.y = head(say["floors"])
+        p.y = head(r.get("floors_title") or say["floors"])
         for b in r["floors"]:
             if len(r["floors"]) > 1 or b["note"]:
                 p.y = p.block(" · ".join(x for x in (b["label"], b["note"]) if x), RIGHT, p.y, WIDE, 9.5, True, GRAY)

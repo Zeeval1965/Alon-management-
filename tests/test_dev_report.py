@@ -192,6 +192,78 @@ class DevReportTests(_Base):
             self.assertIn("ארוך מדף אחד", self.approve().get_data(as_text=True))
         self.assertIsNone(self.db_val("SELECT approved_at FROM dev_reports"))
 
+    def planned(self, *days, kind="תכנון להיתר"):
+        """Site 1 as one before its permit: no invoices, no start date, and protocols of these days."""
+        for q in ("DELETE FROM invoice_chapters", "DELETE FROM invoice_items", "DELETE FROM invoices", "DELETE FROM meetings", "UPDATE sites SET land_date=NULL, delivery_date=NULL"):
+            self.sql(q)
+        for d in days:
+            self.sql("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,?,?,'published')", kind, d)
+
+    PLAN = {"month": "2026-12", "lead": "הבקשה להיתר עוד לא נפתחה.", "key_name_0": "תיק מידע", "key_value_0": "10.01.2027", "stage": "1", "stage_text": "ממתינים לעירייה",
+            "cons_name_0": "קונסטרוקציה", "cons_text_0": "חלופות ביסוס", "cons_state_0": "now"}
+
+    def test_planned_site_opens_with_its_coordination_protocol(self):
+        self.planned()
+        self.assertIn("אחרי אישור פרוטוקול מסוג", self.page())
+        self.planned("2026-12-24", kind="ביצוע")
+        self.assertIn("אחרי אישור פרוטוקול מסוג", self.page())
+        self.planned("2026-12-02", "2026-12-24")
+        self.assertIn("הדרך להיתר", self.page())
+        self.assertNotIn("משפט על מצב השלד", self.page())
+        self.assertIn("אפשר להפיק את הדוח של דצמבר 2026", self.sup.get("/sites/1/money").get_data(as_text=True))
+        self.assertEqual(self.sup.get(URL + "?month=2026-11").status_code, 404)
+        self.sql("UPDATE meetings SET status='draft'")
+        self.assertNotIn("הדרך להיתר", self.page())
+        self.planned("2026-12-24")
+        self.sql("UPDATE sites SET land_date='2026-12-26'")  # work has started: from now on the report waits for an invoice
+        self.assertNotIn("הדרך להיתר", self.page())
+
+    def test_planned_site_page(self):
+        self.planned("2026-12-02", "2026-12-24")
+        self.sql("DELETE FROM tasks")
+        for no, topic, day in (("1", "קונסטרוקציה", "2026-12-15"), ("2", "קונסטרוקציה", None), ("3", "מיזוג אוויר", "2026-12-24")):
+            self.sql("INSERT INTO tasks(site_id, public_no, topic, text, status, target_date) VALUES (1,?,?,'לבדוק חלופות','פתוחה',?)", no, topic, day)
+        self.assertIn("2 נושאים פתוחים", self.page())
+        self.write(**self.PLAN)
+        t = self.sup.get(URL + ".pdf?month=2026-12")
+        pages = PdfReader(io.BytesIO(t.data)).pages
+        self.assertEqual(len(pages), 1)
+        with A.app.test_request_context():
+            d = R.document({"name": "x"}, "2026-12", R.load(1, "2026-12"))
+        self.assertEqual([f["value"] for f in d["figures"]], ["10.01.2027", "1"])
+        self.assertEqual([c["state"] for c in d["floors"][0]["cells"]], ["done", "now", "", "", ""])
+        self.assertEqual(d["floors"][1]["cells"][0]["text"], "חלופות ביסוס")
+        self.assertIn("02.12.2026 ומ-24.12.2026", d["sources"])
+        self.assertEqual(d["money"], [])
+
+    def test_planned_site_english_and_approval(self):
+        self.planned("2026-12-24")
+        self.write(**self.PLAN)
+        out = self.sup.post(URL, data={"month": "2026-12", "do": "english", "en_site": "Synagogue", "en_lead": "Not opened yet.", "en_title_0": "Waterproofing", "en_text_0": "Late", "en_next_0": "Casting",
+                                       "en_key_name_0": "Information file", "en_stage_text": "Waiting for the municipality", "en_cons_name_0": "Structure", "en_cons_text_0": "Alternatives"}, follow_redirects=True).get_data(as_text=True)
+        self.assertIn("האנגלית נשמרה", out)
+        t = " ".join(PdfReader(io.BytesIO(self.sup.get(URL + ".pdf?month=2026-12&lang=en").data)).pages[0].extract_text().split())
+        for x in ("10 January 2027", "The way to the permit", "Structure", "coordination meeting of 24 December 2026"):
+            self.assertIn(x, t)
+        self.assertFalse(R.en.HEBREW.search(t), t)
+        self.approve(month="2026-12")
+        self.assertTrue(self.db_val("SELECT approved_at FROM dev_reports"))
+        # the next month begins with the stage, figures and consultants of the month before; the approved month stays
+        self.sql("INSERT INTO meetings(site_id, kind, meeting_date, status) VALUES (1,'תכנון להיתר','2027-01-01','published')")
+        page = self.page(q="?month=2027-01")
+        self.assertIn("ממתינים לעירייה", page)
+        self.assertNotIn("הבקשה להיתר עוד לא נפתחה", page)
+        self.assertEqual(self.sup.get(URL + "?month=2026-12").status_code, 200)
+
+    def test_planned_site_longest_texts_make_one_page(self):
+        self.planned("2026-12-24")
+        full = {**self.PLAN, "lead": "מילה " * 44, "ask": "מילה " * 60, "stage_text": "מילה " * 8}
+        for i in range(5):
+            full |= {f"title_{i}": "כותרת ארוכה מאוד " * 2, f"text_{i}": "מילה " * 51, f"next_{i}": "משהו צפוי " * 6, f"when_{i}": "20.01", f"cons_name_{i}": "תחום ארוך מאוד", f"cons_text_{i}": "מילה " * 8,
+                     f"key_name_{i}": "מילה " * 6, f"key_value_{i}": "מילה " * 4, f"key_note_{i}": "מילה " * 10}
+        self.assertNotIn("ארוך מדף אחד", self.write(**full))
+        self.assertEqual(self.sup.get(URL + ".pdf?month=2026-12").mimetype, "application/pdf")
+
     def test_money_page_says_where_it_stands(self):
         money = lambda: self.sup.get("/sites/1/money").get_data(as_text=True)
         self.assertIn("אפשר להפיק את הדוח של אוקטובר 2026", money())

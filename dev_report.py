@@ -2,7 +2,10 @@
 2.1.2027). The figures come from what the app already works out (invoices, schedule, skeleton by floors); the sentences are
 proposed from the site's tasks and written by the supervisor, because a protocol's wording is not meant for developers as it is.
 The user's rules (2.1.2027): a month's report opens only once its invoice was taken in; it is a draft until the supervisor approves
-it, and any change after that makes it a draft again; it can be had in English too. The app sends it to nobody."""
+it, and any change after that makes it a draft again; it can be had in English too. The app sends it to nobody.
+
+A site that is still planned, before its permit, has no invoice: its month opens with the month's planning coordination protocol, and
+instead of skeleton and money the page shows the way to the permit and where the consultants' design stands (asked for on 2.1.2027)."""
 import datetime as dt
 import json
 import re
@@ -23,9 +26,13 @@ CREATE TABLE IF NOT EXISTS dev_reports (  -- the monthly report for the develope
 """
 MONTHS = ("ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר")
 ITEMS, NEXT, MORE = 4, 4, 8  # rows of each list on the page; how many more tasks are offered
-LIMIT = {"lead": 220, "note": 220, "title": 45, "text": 260, "next": 70, "when": 12, "ask": 300}
+LIMIT = {"lead": 220, "note": 220, "title": 45, "text": 260, "next": 70, "when": 12, "ask": 300,
+         "key_name": 30, "key_value": 24, "key_note": 50, "stage_text": 40, "cons_name": 20, "cons_text": 40}
 DEVELOPER_ROLES = ("יזם", "נציגות", "בעלי דירות")
 APPROVER = "מפקח"
+PLANNING = "תכנון להיתר"  # the kind of protocol that opens the report of a site before its permit
+KEYS, CONS = 2, 5  # a planned site: key figures written by hand, and consultants in the strip
+STATES = {"now": "בעבודה", "done": "הושלם", "": "עוד לא התחיל"}
 MONEY_WORDS = re.compile("₪|ש\"ח|תשלום|תוספת|דריש|תביע|הסכם|חריג|הארכ")
 
 
@@ -65,17 +72,40 @@ def pick(x, lang):
     return [pick(v, lang) for v in x] if isinstance(x, list) else x
 
 
+STAGES = (both("מדידה ותיעוד", "Survey and site record"), both("תיק מידע", "Information file"), both("פתיחת בקשה", "Application opened"),
+          both("מכון בקרה", "Control Institute"), both("היתר בנייה", "Building permit"))  # the way to the permit, in order
+
+
 # ---------- when a report can be made, and by whom ----------
 
 def last_invoice(site_id):
     return core.db().execute("SELECT * FROM invoices WHERE site_id=? ORDER BY month DESC, invoice_no DESC LIMIT 1", (site_id,)).fetchone()
 
 
+def planning_days(site_id, today=None):
+    """The days of the approved planning coordination protocols, oldest first; empty once the site is built: it has an invoice, its
+    start date has come, or protocols of execution came after those of the planning."""
+    c, today = core, (today or dt.date.today()).isoformat()
+    land = c.db().execute("SELECT land_date FROM sites WHERE id=?", (site_id,)).fetchone()[0]
+    if last_invoice(site_id) or (land and land[:10] <= today):
+        return []
+    rows = c.db().execute("SELECT DISTINCT substr(meeting_date,1,10), kind FROM meetings WHERE site_id=? AND status='published' AND meeting_date IS NOT NULL "
+                          "AND substr(meeting_date,1,10)<=? ORDER BY 1", (site_id, today)).fetchall()
+    days = {k: [r[0] for r in rows if c.norm_kind(r[1]) == k] for k in (PLANNING, "ביצוע")}
+    return days[PLANNING] if days[PLANNING] and max(days["ביצוע"], default="") <= days[PLANNING][-1] else []
+
+
 def gate(site_id):
-    """{"month", "no", "open", "why"}: the one month whose report can be made now, that of the last invoice, once its chapters are approved."""
+    """{"month", "no", "open", "why"}: the one month whose report can be made now, that of the last invoice, once its chapters are
+    approved, or for a planned site that of its last planning protocol."""
     inv = last_invoice(site_id)
     if not inv:
-        return {"month": None, "no": None, "open": False, "why": "הדוח נפתח אחרי קליטת החשבון הראשון של האתר."}
+        days = planning_days(site_id)
+        if days:
+            return {"month": days[-1][:7], "no": None, "open": True,
+                    "why": f"אם יאושר עוד פרוטוקול תיאום של {month_name(days[-1][:7])}, אפשר לעדכן את הדוח. הדוח הבא ייפתח עם פרוטוקול התיאום הראשון של חודש חדש."}
+        return {"month": None, "no": None, "open": False,
+                "why": f"הדוח נפתח אחרי קליטת החשבון הראשון של האתר. באתר שלפני היתר הוא נפתח אחרי אישור פרוטוקול מסוג \"{PLANNING}\"."}
     wait = bool(core.pending_chapters(site_id))
     return {"month": inv["month"], "no": inv["invoice_no"], "open": not wait,
             "why": f"חשבון {inv['invoice_no']} נקלט, ונשאר לאשר את הפרקים שלו. אחרי האישור ייפתח הדוח של {month_name(inv['month'])}." if wait
@@ -137,6 +167,9 @@ def facts(site_id, today=None):
     """What the app knows for the report on the day it is made, in both languages: figures, skeleton, money, and the two
     sentences that follow from them."""
     c, today = core, today or dt.date.today()
+    days = planning_days(site_id, today)
+    if days:
+        return planning_facts(site_id, days, today)
     s = c.db().execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone()
     pace, chapters, inv = c.floor_pace.buildings(site_id, today), c.invoice_chapter_table(site_id), last_invoice(site_id)
     try:
@@ -215,6 +248,20 @@ def facts(site_id, today=None):
             "sources": both(f"מקורות: {src['he']}.{calc['he']} הסכומים לפני מע״מ.", f"Sources: {src['en']}.{calc['en']} Amounts are before VAT.")}
 
 
+def planning_facts(site_id, days, today):
+    """The facts of a site before its permit, in the shape of facts(): all is as of the last planning protocol, so the page does
+    not change from one day to the next."""
+    last, month = days[-1], [dt.date.fromisoformat(d) for d in days if d[:7] == days[-1][:7]]
+    late = sum(1 for t in open_tasks(site_id) if t["target_date"] and t["target_date"][:10] < last)
+    dates = both(" ומ-".join(", ".join(d.strftime("%d.%m.%Y") for d in month).rsplit(", ", 1)), " and ".join(", ".join(en.day(d) for d in month).rsplit(", ", 1)))
+    no = both("", "")
+    return {"day": today.isoformat(), "planning": last, "invoice": None, "floors": [], "lead": no, "note": no, "money": [], "money_title": no, "money_note": no,
+            "figures": [{"name": both("נושאים שהיעד שלהם עבר", "Topics past their target date"), "value": str(late), "bad": late > 0,
+                         "note": both("מתוך המשימות הפתוחות", "of the open tasks")}],
+            "sources": both(f"מקורות: {'פרוטוקולי' if len(month) > 1 else 'פרוטוקול'} תיאום התכנון מ-{dates['he']}. המועדים הם צפי ולא התחייבות.",
+                            f"Sources: planning coordination protocol{'s' if len(month) > 1 else ''} of {dates['en']}. Dates are expected, not a commitment.")}
+
+
 def same_figures(a, b):
     """Whether two readings of the facts say the same; the day they were read and the last protocol are not figures."""
     strip = lambda f: {k: v for k, v in json.loads(json.dumps(f)).items() if k not in ("day", "sources")}
@@ -223,13 +270,36 @@ def same_figures(a, b):
 
 # ---------- the sentences ----------
 
+def open_tasks(site_id):
+    c = core
+    names = set(c.task_status_names("open"))
+    return [t for t in c.outside_plans(site_id, c.db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND parent_task_id IS NULL", (site_id,)).fetchall())
+            if t["status"] in names and t["status"] != c.DEFERRED_STATUS and (t["text"] or "").strip() and not t["text"].strip().startswith("Executive Summary")]
+
+
+def planning_start(site_id, month):
+    """What a planned site's new report begins with: the key figures, stage and consultants of its report before, which change
+    slowly; with none before, only the consultants whose subjects have open tasks."""
+    for r in core.db().execute("SELECT data FROM dev_reports WHERE site_id=? AND month<? ORDER BY month DESC", (site_id, month)):
+        data = json.loads(r["data"])
+        if data["facts"].get("planning"):
+            return {k: data["texts"][k] for k in ("key", "stage", "stage_text", "cons")}
+    count = {}
+    for t in open_tasks(site_id):
+        topic = core.clean_topic(t["topic"])
+        name = next((he for he, words, _en in en.TRADES if any(w in topic for w in words)), None)
+        if name:
+            count[name] = count.get(name, 0) + 1
+    rows = sorted(count.items(), key=lambda x: -x[1])[:CONS]
+    return {"key": [], "stage": None, "stage_text": "", "cons": [{"name": k, "text": "נושא אחד פתוח" if n == 1 else f"{n} נושאים פתוחים", "state": "now"} for k, n in rows]}
+
+
 def proposals(site_id, today=None):
     """What the open tasks suggest: {"items": the tasks most likely to matter to the developers, "next": targets of the coming
     month, "ask": what waits for the developers themselves}. Only a start for whoever writes the report."""
     c, today = core, today or dt.date.today()
     names, floors = set(c.task_status_names("open")), c.site_floors(site_id)
-    tasks = [t for t in c.outside_plans(site_id, c.db().execute("SELECT * FROM tasks WHERE site_id=? AND merged_into IS NULL AND parent_task_id IS NULL", (site_id,)).fetchall())
-             if t["status"] in names and t["status"] != c.DEFERRED_STATUS and (t["text"] or "").strip()]
+    tasks = open_tasks(site_id)
     seen = dict(c.db().execute("SELECT o.task_id, COUNT(DISTINCT o.meeting_id) FROM task_occurrences o JOIN meetings m ON m.id=o.meeting_id "
                                "WHERE m.site_id=? AND m.status='published' GROUP BY o.task_id", (site_id,)).fetchall())
     marks = ",".join("?" * len(DEVELOPER_ROLES))
@@ -245,22 +315,31 @@ def proposals(site_id, today=None):
     coming = [(dt.date.fromisoformat(t["target_date"][:10]), short(t["text"], LIMIT["next"])) for t in tasks
               if t["target_date"] and today.isoformat() < t["target_date"][:10] <= until.isoformat()]
     coming = sorted(coming)[:NEXT - 1]
-    month = next_month(last_invoice(site_id)["month"])
-    while c.invoice_deadline(month) <= today:
+    inv = last_invoice(site_id)
+    month = inv and next_month(inv["month"])
+    while month and c.invoice_deadline(month) <= today:
         month = next_month(month)
-    if c.invoice_deadline(month) <= until:
+    if month and c.invoice_deadline(month) <= until:
         coming.append((c.invoice_deadline(month), f"חשבון {MONTHS[int(month[5:]) - 1]} אמור להתקבל"))
     return {"items": [{"title": short(c.clean_topic(t["topic"]), LIMIT["title"]), "text": short(t["text"], LIMIT["text"])} for t in ranked[:ITEMS + MORE]],
             "next": [{"text": text, "when": day.strftime("%d.%m")} for day, text in sorted(coming)],
             "ask": short(" ".join(short(t["text"], 150).rstrip(".") + "." for t in tasks if t["id"] in theirs), LIMIT["ask"])}
 
 
-def typed(form):
+def typed(form, planning=False):
     """The texts as sent, each cut to its limit; rows without words are dropped."""
     one = lambda name, limit: " ".join(form.get(name, "").split())[:limit]
     items = [{"title": one(f"title_{i}", LIMIT["title"]), "text": one(f"text_{i}", LIMIT["text"])} for i in range(ITEMS)]
     nxt = [{"text": one(f"next_{i}", LIMIT["next"]), "when": one(f"when_{i}", LIMIT["when"])} for i in range(NEXT)]
-    return {"lead": one("lead", LIMIT["lead"]), "note": one("note", LIMIT["note"]), "ask": one("ask", LIMIT["ask"]),
+    more = {}
+    if planning:
+        rows = lambda n, **names: [{k: one(f"{f}_{i}", LIMIT[f]) for k, f in names.items()} for i in range(n)]
+        cons = [{**x, "state": form.get(f"cons_state_{i}", "")} for i, x in enumerate(rows(CONS, name="cons_name", text="cons_text"))]
+        stage = form.get("stage", "")
+        more = {"key": [x for x in rows(KEYS, name="key_name", value="key_value", note="key_note") if x["name"] and x["value"]],
+                "stage": int(stage) if stage in map(str, range(len(STAGES) + 1)) else None, "stage_text": one("stage_text", LIMIT["stage_text"]),
+                "cons": [{**x, "state": x["state"] if x["state"] in STATES else ""} for x in cons if x["name"]]}
+    return {**more, "lead": one("lead", LIMIT["lead"]), "note": one("note", LIMIT["note"]), "ask": one("ask", LIMIT["ask"]),
             "items": [x for x in items if x["title"] or x["text"]], "next": [x for x in nxt if x["text"]]}
 
 
@@ -269,6 +348,11 @@ def typed(form):
 def slots(site_name, t):
     """[(place, its name, the Hebrew)] of every text that needs an English one."""
     rows = [("site", "שם האתר", site_name), ("lead", "השורה התחתונה", t["lead"]), ("note", "משפט על מצב השלד", t["note"])]
+    for i, x in enumerate(t.get("key", [])):
+        rows += [(f"key_name_{i}", f"נתון {i + 1}", x["name"]), (f"key_value_{i}", f"ערך {i + 1}", x["value"]), (f"key_note_{i}", f"הסבר {i + 1}", x["note"])]
+    rows.append(("stage_text", "מצב השלב הנוכחי", t.get("stage_text", "")))
+    for i, x in enumerate(t.get("cons", [])):
+        rows += [(f"cons_name_{i}", f"יועץ {i + 1}", x["name"]), (f"cons_text_{i}", f"מצב היועץ {i + 1}", x["text"])]
     for i, x in enumerate(t["items"]):
         rows += [(f"title_{i}", f"נושא {i + 1}", x["title"]), (f"text_{i}", f"פירוט {i + 1}", x["text"])]
     for i, x in enumerate(t["next"]):
@@ -282,6 +366,8 @@ def known_english(site_id, f):
     for r in core.db().execute("SELECT data FROM dev_reports WHERE site_id=? ORDER BY month", (site_id,)):
         out.update(json.loads(r["data"])["en"])
     out.update({f"חשבון {he} אמור להתקבל": f"The {name} invoice is due" for he, name in zip(MONTHS, en.MONTHS)})
+    out.update({he: english for he, _w, english in en.TRADES} | {x["he"]: x["en"] for x in STAGES})
+    out.update({"נושא אחד פתוח": "1 open topic"} | {f"{n} נושאים פתוחים": f"{n} open topics" for n in range(2, 100)})
     return {**out, f["lead"]["he"]: f["lead"]["en"], f["note"]["he"]: f["note"]["en"]}
 
 
@@ -297,6 +383,15 @@ def document(site, month, data, lang="he"):
     ok = ok and dt.date.fromisoformat(ok[:10])
     under = (f"{name}. הופק ב-{made.strftime('%d.%m.%Y')}, אחרי קליטת חשבון {f['invoice']}." + (f" אושר ב-{ok.strftime('%d.%m.%Y')}." if ok else "")) if he else (
         f"{name}. Issued {en.day(made)}, after invoice no. {f['invoice']} was received." + (f" Approved {en.day(ok)}." if ok else ""))
+    if f.get("planning"):
+        at, blank = dt.date.fromisoformat(f["planning"]), both("", "")
+        under = (f"{name}. שלב תכנון לפני היתר. נכון לפגישת התיאום של {at.strftime('%d.%m.%Y')}." + (f" אושר ב-{ok.strftime('%d.%m.%Y')}." if ok else "")) if he else (
+            f"{name}. Planning stage, before the permit. As of the coordination meeting of {en.day(at)}." + (f" Approved {en.day(ok)}." if ok else ""))
+        way = [{"name": x[lang], "text": say(t["stage_text"]) if i == t["stage"] else "", "state": "done" if i < t["stage"] else "now" if i == t["stage"] else ""}
+               for i, x in enumerate(STAGES)] if t["stage"] is not None else []
+        strip = ((both("הדרך להיתר", "The way to the permit"), way), (both("תכנון היועצים", "Consultants' design"), [{**x, "name": say(x["name"]), "text": say(x["text"])} for x in t["cons"]]))
+        f = {**f, "figures": [{k: say(v) for k, v in x.items()} for x in t["key"]] + f["figures"], "floors_title": "איפה עומד התכנון" if he else "Where the planning stands",
+             "floors": [{"label": label[lang], "note": blank[lang], "cells": cells} for label, cells in strip if cells]}
     return {**f, "lang": lang, "title": f"דוח חודשי ליזמים, {month_name(month)}" if he else f"Monthly report for the developers, {en.month_name(month)}",
             "site": name, "under": under, "draft": not ok, "lead": say(t["lead"]), "note": say(t["note"]), "ask": say(t["ask"]),
             "items": [{k: say(v) for k, v in x.items()} for x in t["items"]], "next": [{k: say(v) for k, v in x.items()} for x in t["next"]]}
@@ -343,7 +438,7 @@ def _post(s, month, old, live, me):
     site_id, do = s["id"], request.form.get("do")
     if do == "draft":
         now = facts(site_id) if live else old["facts"]  # a month that is over keeps the figures it was saved with
-        texts, known = typed(request.form), known_english(site_id, now)
+        texts, known = typed(request.form, bool(now.get("planning"))), known_english(site_id, now)
         rows = slots(s["name"], texts)
         english = {he: known[he] for _p, _n, he in rows if known.get(he)}
         was = {**old.get("was", {}), **{p: old["en"][he] for p, _n, he in slots(s["name"], old["texts"]) if he in old["en"]}} if old else {}
@@ -426,10 +521,13 @@ def view(site_id):
         more = [x for x in offer["items"] if x["text"] not in used][:MORE]
     else:
         t = {"lead": now["lead"]["he"], "note": now["note"]["he"], "items": offer["items"][:ITEMS], "next": offer["next"][:NEXT], "ask": offer["ask"]}
+        if now.get("planning"):
+            t |= planning_start(site_id, month)
         more = offer["items"][ITEMS:]
     pad = lambda x, n: (x + [{}] * n)[:n]
     return c.page("דוח חודשי ליזמים", TPL, s=s, month=month, name=month_name(month), g=g, edit=True, saved=[x for x in saved if x["month"] != month], old=old, f=pick(now, "he"), t=t,
-                  made=dt.date.fromisoformat(now["day"]).strftime("%d.%m.%Y"), items=pad(t["items"], ITEMS), nxt=pad(t["next"], NEXT), more=more, L=LIMIT,
+                  made=dt.date.fromisoformat(now["day"]).strftime("%d.%m.%Y"), items=pad(t["items"], ITEMS), nxt=pad(t["next"], NEXT), key=pad(t.get("key", []), KEYS), cons=pad(t.get("cons", []), CONS), STAGES=[x["he"] for x in STAGES], STATES=STATES,
+                  PLAN=now.get("planning") and dt.date.fromisoformat(now["planning"]).strftime("%d.%m.%Y"), more=more, L=LIMIT,
                   moved=bool(old) and not same_figures(now, old["facts"]), approver=may_approve(me, site_id), auto=en.available(),
                   approved=old and old["approved_at"] and c._ddmmyy_dot(old["approved_at"][:10]), en_ok=bool(old) and english_ready(s["name"], old),
                   rows=[{"p": p, "name": n, "he": he, "en": old["en"].get(he) or old["was"].get(p, ""), "stale": he not in old["en"] and p in old["was"]} for p, n, he in slots(s["name"], old["texts"])] if old else [])
@@ -456,6 +554,7 @@ SAVED = """{% if saved %}<section class="tg"><h2>{{ 'דוחות קודמים' if
 <span class="lk">{% if edit %}<a href="{{ url_for('developer_report', site_id=s['id'], month=x.month) }}">פתיחה</a>{% endif %}{{ get(x.month, x.en) }}</span></div>{% endfor %}</section>{% endif %}"""
 CSS = """<style>
 .dr{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);max-width:52rem}.dr .tg{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0;scroll-margin-top:80px}
+.dr .k3{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.dr .k3>:last-child{grid-column:1/-1}.dr select{width:100%;min-height:44px;font-size:1rem;margin:0}
 .dr h2{margin:0 0 6px;font-size:1.125rem}.dr .tg>.note{margin:0 0 8px}.dr label{display:block;font-weight:600;font-size:.9375rem;margin:8px 0 3px}
 .dr input[type=text],.dr textarea{width:100%;box-sizing:border-box;font-size:1rem;min-height:44px;margin:0}.dr textarea{resize:vertical;line-height:1.45;field-sizing:content}
 .dr .it{border-top:1px solid #EEF0F3;padding:10px 0 12px;display:grid;gap:6px}.dr .it:first-of-type{border-top:0}
@@ -478,11 +577,19 @@ TPL = GET + CSS + """<div class="dr">
 {% elif approver %}{% if not moved %}<form method="post"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="seen" value="{{ old.saved_at }}">
 <p class="note" style="margin:0 0 8px">הדוח לא יוצא ליזמים לפני אישור. כדאי לפתוח את ה-PDF ולקרוא.{% if not en_ok %} כרגע האישור יחול על העברית בלבד.{% endif %}</p><div class="do"><button class="primary" name="do" value="approve">אישור הדוח</button></div></form>{% endif %}
 {% else %}<p class="note" style="margin:0">הדוח מחכה לאישור המפקח.</p>{% endif %}</section>{% endif %}
-<section class="tg"><h2>המספרים בדוח, {{ name }}</h2><p class="note">מתוך המערכת, נכון ל-{{ made }}, אחרי קליטת חשבון {{ f.invoice }}.</p>
+<section class="tg"><h2>המספרים בדוח, {{ name }}</h2><p class="note">מתוך המערכת, נכון ל-{{ made }}, {{ "לפי פרוטוקול התיאום של " ~ PLAN if PLAN else "אחרי קליטת חשבון " ~ f.invoice }}.</p>
 <div class="figs">{% for x in f.figures %}<div><small>{{ x.name }}</small><b{% if x.bad %} class="bad"{% endif %}>{{ x.value }}</b><small>{{ x.note }}</small></div>{% endfor %}</div></section>
 <form method="post" class="dr" id="dr-f"><input type="hidden" name="month" value="{{ month }}">
 <section class="tg"><h2>השורה התחתונה</h2><textarea name="lead" rows="2" maxlength="{{ L.lead }}" aria-label="השורה התחתונה">{{ t.lead }}</textarea>
-<label for="dr-note">משפט על מצב השלד</label><textarea id="dr-note" name="note" rows="2" maxlength="{{ L.note }}">{{ t.note }}</textarea></section>
+{% if not PLAN %}<label for="dr-note">משפט על מצב השלד</label><textarea id="dr-note" name="note" rows="2" maxlength="{{ L.note }}">{{ t.note }}</textarea>{% endif %}</section>
+{% if PLAN %}<section class="tg"><h2>נתונים מרכזיים</h2><p class="note">עד שניים, בראש הדף. למשל: תיק מידע, 10.01.2027, מועד צפוי.</p>
+{% for x in key %}<div class="it k3"><input type="text" name="key_name_{{ loop.index0 }}" value="{{ x.name or '' }}" maxlength="{{ L.key_name }}" placeholder="מה" aria-label="נתון {{ loop.index }}"><input type="text" name="key_value_{{ loop.index0 }}" value="{{ x.value or '' }}" maxlength="{{ L.key_value }}" placeholder="תאריך או מצב" aria-label="ערך {{ loop.index }}">
+<input type="text" name="key_note_{{ loop.index0 }}" value="{{ x.note or '' }}" maxlength="{{ L.key_note }}" placeholder="הסבר קצר" aria-label="הסבר {{ loop.index }}"></div>{% endfor %}</section>
+<section class="tg"><h2>הדרך להיתר</h2><label for="dr-stage">השלב הנוכחי</label><select id="dr-stage" name="stage"><option value="">לא נבחר, החלק לא יופיע</option>{% for x in STAGES %}<option value="{{ loop.index0 }}"{% if t.stage == loop.index0 %} selected{% endif %}>{{ x }}</option>{% endfor %}<option value="{{ STAGES|length }}"{% if t.stage == STAGES|length %} selected{% endif %}>ההיתר התקבל</option></select>
+<label for="dr-st">מה המצב בשלב הזה</label><input type="text" id="dr-st" name="stage_text" value="{{ t.stage_text }}" maxlength="{{ L.stage_text }}" placeholder="למשל: הוגש, ממתינים לעירייה"></section>
+<section class="tg"><h2>תכנון היועצים</h2><p class="note">עד חמישה. שורה בלי שם לא תופיע.</p>
+{% for x in cons %}<div class="it k3"><input type="text" name="cons_name_{{ loop.index0 }}" value="{{ x.name or '' }}" maxlength="{{ L.cons_name }}" placeholder="תחום" aria-label="תחום {{ loop.index }}"><select name="cons_state_{{ loop.index0 }}" aria-label="מצב {{ loop.index }}">{% for k, v in STATES.items() %}<option value="{{ k }}"{% if x.state == k %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+<input type="text" name="cons_text_{{ loop.index0 }}" value="{{ x.text or '' }}" maxlength="{{ L.cons_text }}" placeholder="מה המצב, במילים קצרות" aria-label="מה המצב {{ loop.index }}"></div>{% endfor %}</section>{% endif %}
 <section class="tg"><h2>מה חשוב לדעת</h2><p class="note">עד ארבעה נושאים.{% if not old %} ההצעות נלקחו מהמשימות הפתוחות, בנוסח הפרוטוקול. כדאי לנסח אותן ליזמים.{% endif %}</p>
 {% for x in items %}<div class="it"><input type="text" name="title_{{ loop.index0 }}" value="{{ x.title or '' }}" maxlength="{{ L.title }}" placeholder="נושא" aria-label="נושא {{ loop.index }}">
 <textarea name="text_{{ loop.index0 }}" rows="3" maxlength="{{ L.text }}" placeholder="מה היזמים צריכים לדעת" aria-label="פירוט {{ loop.index }}">{{ x.text or '' }}</textarea></div>{% endfor %}
